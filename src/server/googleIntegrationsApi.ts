@@ -1070,7 +1070,8 @@ async function merchantFetchWithRecovery(
   // 3. Token IS valid & has content scope! Google Merchant API v1 returns 401 when GCP project is not yet registered to the Merchant account.
   const cleanHint = String(merchantIdHint || '').replace(/[^0-9]/g, '');
   if (cleanHint) {
-    const devEmail = String(ctxAuth.row?.account_handle || tokenInfo.email || ctxAuth.userEmail || '').trim();
+    const cleanFallbackUserEmail = String(ctxAuth.userEmail || '').replace(/::branch::.*$/, '');
+    const devEmail = String(ctxAuth.row?.account_handle || tokenInfo.email || cleanFallbackUserEmail || '').trim();
     const reg = await registerMerchantGcpProject(cleanHint, ctxAuth.authHeaders, devEmail);
     if (reg.ok) {
       await new Promise((r) => setTimeout(r, 450));
@@ -1206,10 +1207,45 @@ function parseMerchantProductStatus(rawProduct: any, fallback?: Record<string, a
   };
 }
 
+function normalizeMerchantFeedLabel(raw: unknown, fallback = 'UG'): string {
+  const clean = String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 20);
+  if (clean) return clean;
+  const fb = String(fallback || 'UG')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 20);
+  return fb || 'UG';
+}
+
+function normalizeMerchantContentLanguage(raw: unknown, fallback = 'en'): string {
+  const normalized = String(raw ?? '')
+    .trim()
+    .replace(/_/g, '-')
+    .toLowerCase()
+    .replace(/[^a-z-]/g, '');
+  const isoMatch = normalized.match(/^([a-z]{2})(?:-([a-z]{2}))?$/);
+  if (isoMatch) {
+    return isoMatch[1];
+  }
+  const fb = String(fallback || 'en')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z]/g, '')
+    .slice(0, 2);
+  return fb.length === 2 ? fb : 'en';
+}
+
 async function resolveMerchantProductEnvironment(
   ctxAuth: MerchantAuthContext,
   configuredMerchantId: string | undefined,
-  countryCode: string
+  countryCode: string,
+  contentLanguage = 'en',
+  feedLabel?: string
 ): Promise<{
   ok: boolean;
   merchantId?: string;
@@ -1223,6 +1259,14 @@ async function resolveMerchantProductEnvironment(
   noMerchantAccount?: boolean;
 }> {
   const cleanCfgId = String(configuredMerchantId || '').replace(/[^0-9]/g, '');
+  const normalizedCountry =
+    String(countryCode || 'UG')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z]/g, '')
+      .slice(0, 2) || 'UG';
+  const normalizedFeedLabel = normalizeMerchantFeedLabel(feedLabel || normalizedCountry, normalizedCountry);
+  const normalizedLang = normalizeMerchantContentLanguage(contentLanguage, 'en');
 
   const accCall = await merchantFetchWithRecovery(
     ctxAuth,
@@ -1268,7 +1312,7 @@ async function resolveMerchantProductEnvironment(
   }
 
   // Ensure GBP links and dataSources are checked with recovery (auto-registers GCP if needed)
-  let dsCall = await merchantFetchWithRecovery(
+  const dsCall = await merchantFetchWithRecovery(
     ctxAuth,
     activeMerchantId,
     'Could not load Merchant Center product data sources.',
@@ -1279,14 +1323,15 @@ async function resolveMerchantProductEnvironment(
       )
   );
 
-  if (!dsCall.ok && (dsCall.needsMerchantReauth || dsCall.needsMerchantApiEnable)) {
+  if (!dsCall.ok) {
     return {
       ok: false,
       merchantId: activeMerchantId,
       merchantAccounts,
-      error: dsCall.error,
+      error: dsCall.error || 'Could not load Merchant Center product data sources.',
       needsMerchantReauth: dsCall.needsMerchantReauth,
       needsMerchantApiEnable: dsCall.needsMerchantApiEnable,
+      needsMerchantId: dsCall.needsMerchantId,
     };
   }
 
@@ -1303,23 +1348,37 @@ async function resolveMerchantProductEnvironment(
   }
 
   let dataSourceName = '';
-  if (dsCall.ok) {
-    const sources: any[] = Array.isArray(dsCall.data?.dataSources) ? dsCall.data.dataSources : [];
-    const apiPrimarySources = sources.filter(
-      (s) => s?.primaryProductDataSource && (!s?.input || s.input === 'API')
-    );
-    const countryMatch = apiPrimarySources.find((s) => {
-      const dsCountry = String(s?.primaryProductDataSource?.feedLabel || '').toUpperCase();
-      const countries: string[] = Array.isArray(s?.primaryProductDataSource?.countries)
-        ? s.primaryProductDataSource.countries.map((c: any) => String(c).toUpperCase())
-        : [];
-      return dsCountry === countryCode || countries.includes(countryCode);
-    });
-    const chosen = countryMatch || apiPrimarySources[0];
-    if (chosen?.name) dataSourceName = String(chosen.name);
-  }
+  const sources: any[] = Array.isArray(dsCall.data?.dataSources) ? dsCall.data.dataSources : [];
+  const apiPrimarySources = sources.filter(
+    (s) => s?.primaryProductDataSource && (!s?.input || s.input === 'API') && Boolean(s?.name)
+  );
+  const countryCompatible = (s: any) => {
+    const countries: string[] = Array.isArray(s?.primaryProductDataSource?.countries)
+      ? s.primaryProductDataSource.countries.map((c: any) => String(c).toUpperCase())
+      : [];
+    return countries.length === 0 || countries.includes(normalizedCountry);
+  };
+  const exactMatch = apiPrimarySources.find((s) => {
+    const dsFeedLabel = String(s?.primaryProductDataSource?.feedLabel || '').trim().toUpperCase();
+    const dsLang = String(s?.primaryProductDataSource?.contentLanguage || '').trim().toLowerCase();
+    return dsFeedLabel === normalizedFeedLabel && dsLang === normalizedLang && countryCompatible(s);
+  });
+  const unrestrictedMatch = apiPrimarySources.find((s) => {
+    const dsFeedLabel = String(s?.primaryProductDataSource?.feedLabel || '').trim();
+    const dsLang = String(s?.primaryProductDataSource?.contentLanguage || '').trim();
+    return !dsFeedLabel && !dsLang && countryCompatible(s);
+  });
+  const chosen = exactMatch || unrestrictedMatch;
+  if (chosen?.name) dataSourceName = String(chosen.name);
 
   if (!dataSourceName) {
+    // Google Merchant API requires feedLabel and contentLanguage to be either both set or both omitted.
+    // Creating an unrestricted API primary data source with `{}` lets each product specify its own
+    // feedLabel and contentLanguage so one data source works across businesses, countries, and languages.
+    const createDsPayload = {
+      displayName: 'Briivu Products',
+      primaryProductDataSource: {},
+    };
     const createDsCall = await merchantFetchWithRecovery(
       ctxAuth,
       activeMerchantId,
@@ -1330,13 +1389,7 @@ async function resolveMerchantProductEnvironment(
           {
             method: 'POST',
             headers,
-            body: JSON.stringify({
-              displayName: `Briivu Products (${countryCode})`,
-              primaryProductDataSource: {
-                countries: [countryCode],
-                feedLabel: countryCode,
-              },
-            }),
+            body: JSON.stringify(createDsPayload),
           }
         )
     );
@@ -3611,6 +3664,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
               .toUpperCase()
               .replace(/[^A-Z]/g, '')
               .slice(0, 2) || 'UG';
+          const feedLabel = normalizeMerchantFeedLabel(payload.feedLabel || regionCode, regionCode);
+          const contentLanguage = normalizeMerchantContentLanguage(payload.contentLanguage, 'en');
           const requestedMerchantId =
             typeof payload.merchantId === 'string' && payload.merchantId.trim()
               ? payload.merchantId.replace(/[^0-9]/g, '')
@@ -3629,7 +3684,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const envInfo = await resolveMerchantProductEnvironment(
             merchantCtx,
             requestedMerchantId,
-            regionCode
+            regionCode,
+            contentLanguage,
+            feedLabel
           );
           if (!envInfo.ok || !envInfo.merchantId) {
             return sanitizeJsonResponse(
@@ -3687,8 +3744,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const products = rawProducts.map((p) =>
             parseMerchantProductStatus(p, {
               dataSource: envInfo.dataSourceName,
-              feedLabel: regionCode,
-              contentLanguage: 'en',
+              feedLabel,
+              contentLanguage,
             })
           );
 
@@ -3771,18 +3828,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const merchantId = String(payload.merchantId || cfg.merchantId || '').replace(/[^0-9]/g, '');
           const offerId = String(payload.offerId || '').trim();
           const dataSource = String(payload.dataSource || '').trim();
-          const contentLanguage =
-            String(payload.contentLanguage || 'en')
-              .trim()
-              .toLowerCase()
-              .replace(/[^a-z-]/g, '')
-              .slice(0, 8) || 'en';
-          const feedLabel =
-            String(payload.feedLabel || 'UG')
-              .trim()
-              .toUpperCase()
-              .replace(/[^A-Z]/g, '')
-              .slice(0, 2) || 'UG';
+          const contentLanguage = normalizeMerchantContentLanguage(payload.contentLanguage, 'en');
+          const feedLabel = normalizeMerchantFeedLabel(payload.feedLabel || payload.regionCode, 'UG');
           if (!merchantId || !offerId || !dataSource) {
             return sanitizeJsonResponse({ ok: false, error: 'Missing product identifier or data source.' }, 400, corsHeaders);
           }
@@ -3846,6 +3893,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
               .toUpperCase()
               .replace(/[^A-Z]/g, '')
               .slice(0, 2) || 'UG';
+          const feedLabel = normalizeMerchantFeedLabel(payload.feedLabel || regionCode, regionCode);
+          const contentLanguage = normalizeMerchantContentLanguage(payload.contentLanguage, 'en');
           const requestedMerchantId =
             typeof payload.merchantId === 'string' && payload.merchantId.trim()
               ? payload.merchantId.replace(/[^0-9]/g, '')
@@ -3864,7 +3913,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
           const envInfo = await resolveMerchantProductEnvironment(
             merchantCtx,
             requestedMerchantId,
-            regionCode
+            regionCode,
+            contentLanguage,
+            feedLabel
           );
           if (!envInfo.ok || !envInfo.merchantId || !envInfo.dataSourceName) {
             return sanitizeJsonResponse(
@@ -4019,8 +4070,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
           const productInputBody: Record<string, any> = {
             offerId,
-            contentLanguage: 'en',
-            feedLabel: regionCode,
+            contentLanguage,
+            feedLabel,
             productAttributes: {
               title: productName,
               description:
@@ -4072,7 +4123,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
 
           // Best-effort local store inventory push if location has a storeCode
           const cleanStoreCode = String(payload.storeCode || '').trim();
-          const encodedProductId = encodeURIComponent(`en~${regionCode}~${offerId}`);
+          const encodedProductId = encodeURIComponent(`${contentLanguage}~${feedLabel}~${offerId}`);
           if (cleanStoreCode) {
             await fetch(
               `https://merchantapi.googleapis.com/inventories/v1/accounts/${envInfo.merchantId}/products/${encodedProductId}/localInventories:insert`,
@@ -4108,7 +4159,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
           }
 
           const normalizedProduct = parseMerchantProductStatus(liveProductData || {}, {
-            name: String(insertData?.product || `accounts/${envInfo.merchantId}/products/en~${regionCode}~${offerId}`),
+            name: String(
+              insertData?.product || `accounts/${envInfo.merchantId}/products/${contentLanguage}~${feedLabel}~${offerId}`
+            ),
             offerId,
             title: productName,
             category,
@@ -4118,7 +4171,8 @@ export async function handleGoogleIntegrationsRoutes(params: {
             imageUrl: productImageUrl,
             landingUrl: cleanLandingUrl,
             dataSource: envInfo.dataSourceName,
-            feedLabel: regionCode,
+            contentLanguage,
+            feedLabel,
             lastUpdateDate: nowIso,
           });
 

@@ -22,6 +22,12 @@ import {
 import { PublicStockProduct, PublicStockProductVariant, QRCodeHostedPage } from '../types';
 import { formatCurrency } from '../utils/currencies';
 import { TouchZoomLightbox, LightboxImageItem } from './TouchZoomLightbox';
+import {
+  buildPathDrilldownRows,
+  buildPathTreeFromItems,
+  itemMatchesCategoryPath,
+  pathKey,
+} from '../utils/categoryTree';
 
 interface PublicStockStoreViewProps {
   page: QRCodeHostedPage;
@@ -199,16 +205,16 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
     );
   }, [page.stockItems]);
 
-  const categories = useMemo<string[]>(() => {
-    const set = new Set<string>();
-    for (const p of products) {
-      const cat = (p.category || 'General').trim();
-      if (cat && cat.toLowerCase() !== 'all') set.add(cat);
-    }
-    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
-  }, [products]);
+  const categoryTree = useMemo(
+    () => buildPathTreeFromItems(products),
+    [products]
+  );
 
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const categories = useMemo<string[]>(() => {
+    return ['All', ...categoryTree.roots.map((n) => n.name)];
+  }, [categoryTree]);
+
+  const [selectedCategoryPath, setSelectedCategoryPath] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'featured' | 'price-asc' | 'price-desc' | 'name-asc'>('featured');
   const [selectedProduct, setSelectedProduct] = useState<PublicStockProduct | null>(null);
@@ -252,21 +258,32 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
   };
 
   useEffect(() => {
-    if (!selectedCategory || !categories.includes(selectedCategory)) {
-      setSelectedCategory('All');
+    if (selectedCategoryPath.length > 0 && !categoryTree.byKey.has(pathKey(selectedCategoryPath))) {
+      setSelectedCategoryPath([]);
     }
-  }, [categories, selectedCategory]);
+  }, [categoryTree, selectedCategoryPath]);
+
+  const drilldownRows = useMemo(
+    () => buildPathDrilldownRows(selectedCategoryPath, categoryTree),
+    [selectedCategoryPath, categoryTree]
+  );
+
+  const totalAllQty = useMemo(
+    () => Math.round(products.reduce((sum, p) => sum + Math.max(0, Number(p.quantity || 0)), 0) * 100) / 100,
+    [products]
+  );
 
   const filteredProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let list = products.filter((p) => {
-      if (selectedCategory !== 'All' && (p.category || 'General').trim() !== selectedCategory) return false;
+      if (!itemMatchesCategoryPath(selectedCategoryPath, p)) return false;
       if (!q) return true;
       const inName = p.name.toLowerCase().includes(q);
       const inCat = (p.category || '').toLowerCase().includes(q);
+      const inPath = (p.categoryPath || []).join(' ').toLowerCase().includes(q);
       const inDesc = (p.description || '').toLowerCase().includes(q);
       const inVariants = Array.isArray(p.variants) && p.variants.some((v) => v.name.toLowerCase().includes(q));
-      return inName || inCat || inDesc || inVariants;
+      return inName || inCat || inPath || inDesc || inVariants;
     });
 
     if (sortBy === 'price-asc') {
@@ -277,7 +294,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
       list = [...list].sort((a, b) => a.name.localeCompare(b.name));
     }
     return list;
-  }, [products, selectedCategory, searchQuery, sortBy, currency]);
+  }, [products, selectedCategoryPath, searchQuery, sortBy, currency]);
 
   const cartCount = useMemo(() => cart.reduce((sum, item) => sum + item.quantity, 0), [cart]);
   const cartSubtotal = useMemo(() => cart.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0), [cart]);
@@ -483,7 +500,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              setSelectedCategory('All');
+              setSelectedCategoryPath([]);
               setSearchQuery('');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
@@ -508,12 +525,15 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
           {categories.length > 2 && (
             <nav className="hidden lg:flex items-center gap-5 shrink-0" aria-label="Product categories">
               {navCategories.map((cat) => {
-                const active = selectedCategory === cat;
+                const active =
+                  cat === 'All'
+                    ? selectedCategoryPath.length === 0
+                    : selectedCategoryPath[0]?.toLowerCase() === cat.toLowerCase();
                 return (
                   <button
                     key={cat}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
+                    onClick={() => setSelectedCategoryPath(cat === 'All' ? [] : [cat])}
                     className={`text-sm font-medium whitespace-nowrap shrink-0 transition cursor-pointer ${
                       active
                         ? 'text-[#0E6A33] dark:text-emerald-400 underline underline-offset-8 decoration-2'
@@ -630,23 +650,68 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
             </div>
           </div>
 
-          {categories.length > 1 && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">
-              {categories.map((cat) => {
-                const active = selectedCategory === cat;
+          {drilldownRows.length > 0 && (
+            <div className="space-y-1.5">
+              {drilldownRows.map((row) => {
+                const parentNode = row.parentPath.length > 0 ? categoryTree.byKey.get(pathKey(row.parentPath)) : null;
+                const isExactParentActive =
+                  row.parentPath.length === selectedCategoryPath.length &&
+                  pathKey(row.parentPath) === pathKey(selectedCategoryPath);
                 return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`h-8 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                      active
-                        ? 'bg-[#0E6A33] text-white'
-                        : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-800'
-                    }`}
+                  <div
+                    key={`stock-live-cat-${row.depth}-${row.parentPath.join('>') || 'root'}`}
+                    className="flex items-center gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0"
                   >
-                    {cat}
-                  </button>
+                    {row.depth === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryPath([])}
+                        className={`h-8 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer inline-flex items-center gap-1.5 ${
+                          selectedCategoryPath.length === 0
+                            ? 'bg-[#0E6A33] text-white'
+                            : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span>All</span>
+                        <span className={`px-1.5 rounded-full text-[10px] ${selectedCategoryPath.length === 0 ? 'bg-white/20 text-white' : 'bg-slate-200/80 dark:bg-slate-800'}`}>
+                          {products.length} · {totalAllQty} qty
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryPath(row.parentPath)}
+                        className={`h-8 px-3 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                          isExactParentActive
+                            ? 'bg-[#0B592B] text-white'
+                            : 'bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        All {row.parentName} ({Math.round((parentNode?.totalQty || 0) * 100) / 100} qty)
+                      </button>
+                    )}
+                    {row.nodes.map((node) => {
+                      const active = row.activeKey === node.key;
+                      const nodeQty = Math.round(node.totalQty * 100) / 100;
+                      return (
+                        <button
+                          key={node.key}
+                          type="button"
+                          onClick={() => setSelectedCategoryPath(node.path)}
+                          className={`h-8 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer inline-flex items-center gap-1.5 ${
+                            active
+                              ? 'bg-[#0E6A33] text-white'
+                              : 'bg-slate-100 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{node.name}</span>
+                          <span className={`px-1.5 rounded-full text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                            {node.itemCount} · {nodeQty} qty
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 );
               })}
             </div>
@@ -673,7 +738,7 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
               type="button"
               onClick={() => {
                 setSearchQuery('');
-                setSelectedCategory('All');
+                setSelectedCategoryPath([]);
               }}
               className="text-sm font-semibold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
             >

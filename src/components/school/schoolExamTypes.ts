@@ -11,14 +11,194 @@ export type QuestionDifficulty = 'Easy' | 'Medium' | 'Hard';
 export type ExamPaperSize = 'a4' | 'letter' | 'legal';
 export type ExamPaperStatus = 'Draft' | 'Finalized';
 
+export type ExamInstitutionType =
+  | 'nursery'
+  | 'primary'
+  | 'secondary'
+  | 'university'
+  | 'technical_college'
+  | 'vocational'
+  | 'training_centre'
+  | 'professional';
+
+export type ExamAssessmentMode =
+  | 'written'
+  | 'practical'
+  | 'lab'
+  | 'workshop'
+  | 'competency';
+
+export interface ExamRubricRow {
+  id: string;
+  criterion: string;
+  maxMarks: number;
+  levels?: string;
+}
+
 export interface ExamMatchingPair {
   left: string;
   right: string;
 }
 
+export type VectorToolType =
+  | 'select'
+  | 'draw'
+  | 'highlight'
+  | 'shade'
+  | 'blur'
+  | 'eraser'
+  | 'line'
+  | 'arrow'
+  | 'rect'
+  | 'square'
+  | 'circle'
+  | 'triangle'
+  | 'label';
+
+export interface VectorPoint {
+  x: number;
+  y: number;
+}
+
+export interface VectorFreehandShape {
+  id: string;
+  kind: 'freehand';
+  mode: 'draw' | 'highlight' | 'shade' | 'blur' | 'eraser';
+  points: VectorPoint[];
+  color: string;
+  strokeWidth: number;
+  opacity?: number;
+}
+
+export interface VectorLineShape {
+  id: string;
+  kind: 'line' | 'arrow';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  color: string;
+  strokeWidth: number;
+  dashed?: boolean;
+}
+
+export interface VectorRectShape {
+  id: string;
+  kind: 'rect' | 'square';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  color: string;
+  strokeWidth: number;
+  fill?: string;
+}
+
+export interface VectorCircleShape {
+  id: string;
+  kind: 'circle';
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  color: string;
+  strokeWidth: number;
+  fill?: string;
+}
+
+export interface VectorTriangleShape {
+  id: string;
+  kind: 'triangle';
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  x3: number;
+  y3: number;
+  color: string;
+  strokeWidth: number;
+  fill?: string;
+}
+
+export interface VectorLabelShape {
+  id: string;
+  kind: 'label';
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  fontSize: number;
+}
+
+export type VectorShape =
+  | VectorFreehandShape
+  | VectorLineShape
+  | VectorRectShape
+  | VectorCircleShape
+  | VectorTriangleShape
+  | VectorLabelShape;
+
+export interface ExamDrawingData {
+  width: number;
+  height: number;
+  shapes: VectorShape[];
+  backgroundImageUrl?: string;
+  backgroundLabel?: string;
+}
+
+export type DiagramLabelMode = 'unlabelled' | 'labelled' | 'letter_labelled';
+
+export interface ExamTableCellContent {
+  text?: string;
+  imageDataUrl?: string;
+  drawingData?: ExamDrawingData;
+  imageWidthPct?: number;
+  align?: 'left' | 'center' | 'right';
+}
+
 export interface ExamTableData {
   headers: string[];
   rows: string[][];
+  richCells?: Record<string, ExamTableCellContent>;
+}
+
+export type ExamGraphType =
+  | 'bar'
+  | 'line'
+  | 'pie'
+  | 'histogram'
+  | 'frequency_polygon'
+  | 'coordinate';
+
+export interface ExamGraphSeries {
+  label: string;
+  values: number[];
+  color?: string;
+}
+
+export interface ExamGraphCoordinatePoint {
+  x: number;
+  y: number;
+  label?: string;
+}
+
+export interface ExamGraphData {
+  type: ExamGraphType;
+  title: string;
+  xLabel: string;
+  yLabel: string;
+  labels: string[];
+  series: ExamGraphSeries[];
+  showGrid?: boolean;
+  showLegend?: boolean;
+  showValues?: boolean;
+  yMin?: number | null;
+  yMax?: number | null;
+  yStep?: number | null;
+  xMin?: number | null;
+  xMax?: number | null;
+  coordinatePoints?: ExamGraphCoordinatePoint[];
+  connectPoints?: boolean;
 }
 
 export interface ExamQuestion {
@@ -31,8 +211,14 @@ export interface ExamQuestion {
   correctAnswer?: string;
   matchingPairs?: ExamMatchingPair[];
   mathFormula?: string;
+  mathFormulaSize?: 'sm' | 'md' | 'lg';
   imageDataUrl?: string;
   imageCaption?: string;
+  imageWidthPct?: number;
+  imageSourceId?: string;
+  imageLabelMode?: DiagramLabelMode;
+  drawingData?: ExamDrawingData;
+  graph?: ExamGraphData;
   table?: ExamTableData;
   topic?: string;
   difficulty?: QuestionDifficulty;
@@ -77,6 +263,11 @@ export interface ExamPaperData {
   examinerName: string;
   authorId?: string;
   authorName?: string;
+  institutionType?: ExamInstitutionType;
+  assessmentMode?: ExamAssessmentMode;
+  department?: string;
+  programme?: string;
+  practicalRubric?: ExamRubricRow[];
   status: ExamPaperStatus;
   sections: ExamSection[];
   format: ExamPaperFormatSettings;
@@ -97,6 +288,25 @@ export interface BankQuestionRecord {
   createdAt: string;
   updatedAt: string;
 }
+
+export const INSTITUTION_TYPE_LABELS: Record<ExamInstitutionType, string> = {
+  nursery: 'Nursery / Pre-Primary',
+  primary: 'Primary School',
+  secondary: 'Secondary School',
+  university: 'University',
+  technical_college: 'Technical College',
+  vocational: 'Vocational Institute',
+  training_centre: 'Training Centre',
+  professional: 'Professional Institution',
+};
+
+export const ASSESSMENT_MODE_LABELS: Record<ExamAssessmentMode, string> = {
+  written: 'Written Examination',
+  practical: 'Practical Assessment',
+  lab: 'Laboratory Practical',
+  workshop: 'Workshop Assessment',
+  competency: 'Competency Evaluation',
+};
 
 export const QUESTION_TYPE_LABELS: Record<ExamQuestionType, string> = {
   mcq: 'Multiple Choice',

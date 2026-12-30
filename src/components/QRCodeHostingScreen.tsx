@@ -538,7 +538,8 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
 
   // Auto-restore QR text/menus/socials/items + photos from Cloudflare on mount if local QR page appears unpopulated
   useEffect(() => {
-    if (!ownerEmail) return;
+    const activeBr = StorageService.getActiveBranchId();
+    if (!ownerEmail || (activeBr && activeBr !== 'main' && activeBr !== 'all')) return;
     let cancelled = false;
     const isPageEmpty =
       !activePage ||

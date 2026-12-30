@@ -799,6 +799,7 @@ export interface InventoryDebt {
 export interface ProductCategory {
   id: string;
   branchId?: string;
+  parentCategoryId?: string;
   name: string;
   color?: string; // Optional hex
   createdAt: string;
@@ -1011,6 +1012,8 @@ export interface BusinessBranch {
   id: string;
   name: string;
   code?: string;
+  email?: string;
+  hasPassword?: boolean;
   location?: string;
   address?: string;
   phone?: string;
@@ -1046,6 +1049,7 @@ export type MenuCategoryKind =
 export interface MenuCategory {
   id: string;
   name: string;
+  parentCategoryId?: string;
   kind?: MenuCategoryKind;
   sortOrder: number;
   defaultDepartmentId?: string;
@@ -2138,6 +2142,8 @@ export interface PublicStockProduct {
   itemId?: string;
   name: string;
   category: string;
+  categoryId?: string;
+  categoryPath?: string[];
   description?: string;
   image?: string;
   sizes?: string[];
@@ -2212,6 +2218,7 @@ export interface PublicCustomerMenuItem {
   menuItemId?: string;
   categoryId?: string;
   categoryName: string;
+  categoryPath?: string[];
   name: string;
   description?: string;
   price: number;
@@ -2460,6 +2467,7 @@ export interface BrivuUser {
   cloudflareStoredAt?: string;
   isWorkerSession?: boolean;
   isAssignedAdmin?: boolean;
+  isBranchAccount?: boolean;
   adminMember?: BusinessAdminMember;
   adminRole?: AdminRole;
   adminPermissions?: AdminCrudPermissions;
@@ -2492,6 +2500,7 @@ export interface BrivuAuthSession {
   sessionId?: string;
   isWorkerSession?: boolean;
   isAssignedAdmin?: boolean;
+  adminMemberId?: string;
   workerId?: string;
   businessOwnerEmail?: string;
 }
@@ -2551,7 +2560,8 @@ export type MoreFeatureKey =
   | 'school_terms'
   | 'school_exams'
   | 'school_sports'
-  | 'school_trips';
+  | 'school_trips'
+  | 'school_expenses';
 
 export interface BusinessStore {
   id: string;

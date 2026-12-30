@@ -65,6 +65,17 @@ const STORAGE_ACCOUNT_KEY = 'brivu_google_drive_account';
 const STORAGE_LAST_SYNC_KEY = 'brivu_google_drive_last_sync';
 const STOCK_AUTO_BACKUP_FILENAME = 'brivu_stock_auto_backup.json';
 
+function getScopedDriveKey(baseKey: string): string {
+  try {
+    const raw = localStorage.getItem('brivu_active_branch_id_v1');
+    const parsed = raw ? JSON.parse(raw) : 'main';
+    const branchId = typeof parsed === 'string' && parsed.trim() ? parsed.trim() : 'main';
+    return branchId === 'main' || branchId === 'all' ? baseKey : `${baseKey}__branch_${branchId}`;
+  } catch {
+    return baseKey;
+  }
+}
+
 let stockAutoSyncTimer: ReturnType<typeof setTimeout> | null = null;
 let stockAutoSyncInFlight = false;
 let stockAutoSyncQueued = false;
@@ -198,10 +209,10 @@ export const GoogleDriveService = {
    */
   getStoredAccount(): GoogleDriveAccount | null {
     try {
-      const raw = localStorage.getItem(STORAGE_ACCOUNT_KEY);
+      const raw = localStorage.getItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY));
       if (!raw) return null;
       const acc: GoogleDriveAccount = JSON.parse(raw);
-      const lastSync = localStorage.getItem(STORAGE_LAST_SYNC_KEY) || acc.lastSyncTime || '';
+      const lastSync = localStorage.getItem(getScopedDriveKey(STORAGE_LAST_SYNC_KEY)) || acc.lastSyncTime || '';
       return { ...acc, lastSyncTime: lastSync };
     } catch {
       return null;
@@ -288,7 +299,7 @@ export const GoogleDriveService = {
           );
         }
 
-        const lastSync = localStorage.getItem(STORAGE_LAST_SYNC_KEY) || '';
+        const lastSync = localStorage.getItem(getScopedDriveKey(STORAGE_LAST_SYNC_KEY)) || '';
         const account: GoogleDriveAccount = {
           connected: true,
           email: res.email,
@@ -299,7 +310,7 @@ export const GoogleDriveService = {
           lastSyncTime: lastSync,
         };
 
-        localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+        localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: true, email: account.email } }));
         }
@@ -363,7 +374,7 @@ export const GoogleDriveService = {
               const displayName = userInfo.name || realEmail.split('@')[0];
               const photoUrl = userInfo.picture || '';
 
-              const lastSync = localStorage.getItem(STORAGE_LAST_SYNC_KEY) || '';
+              const lastSync = localStorage.getItem(getScopedDriveKey(STORAGE_LAST_SYNC_KEY)) || '';
               const expiresAt = Date.now() + (parseInt(tokenResponse.expires_in, 10) || 3600) * 1000;
 
               const account: GoogleDriveAccount = {
@@ -376,7 +387,7 @@ export const GoogleDriveService = {
                 lastSyncTime: lastSync,
               };
 
-              localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+              localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
               if (typeof window !== 'undefined') {
                 window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: true, email: account.email } }));
               }
@@ -423,7 +434,7 @@ export const GoogleDriveService = {
           );
         }
 
-        const lastSync = localStorage.getItem(STORAGE_LAST_SYNC_KEY) || '';
+        const lastSync = localStorage.getItem(getScopedDriveKey(STORAGE_LAST_SYNC_KEY)) || '';
         const account: GoogleDriveAccount = {
           connected: true,
           email: res.email,
@@ -434,7 +445,7 @@ export const GoogleDriveService = {
           lastSyncTime: lastSync,
         };
 
-        localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+        localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: true, email: account.email } }));
         }
@@ -483,7 +494,7 @@ export const GoogleDriveService = {
               accessToken: tokenResponse.access_token,
               tokenExpiresAt: expiresAt,
             };
-            localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(updated));
+            localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(updated));
             if (typeof window !== 'undefined') {
               window.dispatchEvent(
                 new CustomEvent('brivu_google_drive_changed', {
@@ -521,7 +532,7 @@ export const GoogleDriveService = {
         if (res?.accessToken) {
           account.accessToken = res.accessToken;
           account.tokenExpiresAt = Date.now() + 3600 * 1000;
-          localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+          localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
           return res.accessToken;
         }
       } catch (e) {
@@ -560,7 +571,7 @@ export const GoogleDriveService = {
         if (res?.accessToken) {
           account.accessToken = res.accessToken;
           account.tokenExpiresAt = Date.now() + 3600 * 1000;
-          localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+          localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
           return res.accessToken;
         }
       } catch (e) {
@@ -651,7 +662,7 @@ export const GoogleDriveService = {
       }
     }
 
-    localStorage.removeItem(STORAGE_ACCOUNT_KEY);
+    localStorage.removeItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_google_drive_changed', { detail: { connected: false } }));
     }
@@ -795,10 +806,10 @@ export const GoogleDriveService = {
 
       const uploadData = await uploadRes.json();
 
-      localStorage.setItem(STORAGE_LAST_SYNC_KEY, formattedSyncTime);
+      localStorage.setItem(getScopedDriveKey(STORAGE_LAST_SYNC_KEY), formattedSyncTime);
       if (account) {
         account.lastSyncTime = formattedSyncTime;
-        localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+        localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
       }
 
       return {
@@ -1307,7 +1318,7 @@ export const GoogleDriveService = {
         if (res?.accessToken) {
           account.accessToken = res.accessToken;
           account.tokenExpiresAt = Date.now() + 3600 * 1000;
-          localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+          localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
           return res.accessToken;
         }
       } catch {
@@ -1419,11 +1430,11 @@ export const GoogleDriveService = {
 
       if (!uploadRes.ok) return false;
 
-      localStorage.setItem(STORAGE_LAST_SYNC_KEY, formattedSyncTime);
+      localStorage.setItem(getScopedDriveKey(STORAGE_LAST_SYNC_KEY), formattedSyncTime);
       const account = this.getStoredAccount();
       if (account) {
         account.lastSyncTime = formattedSyncTime;
-        localStorage.setItem(STORAGE_ACCOUNT_KEY, JSON.stringify(account));
+        localStorage.setItem(getScopedDriveKey(STORAGE_ACCOUNT_KEY), JSON.stringify(account));
       }
       return true;
     } catch {

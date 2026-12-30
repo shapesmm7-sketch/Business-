@@ -4923,10 +4923,23 @@ export async function handleIntegrationsRoutes(params: {
   if (!sessionCheck.ok && sessionCheck.response) {
     return sessionCheck.response;
   }
-  const userEmail = resolveStorageOwnerEmail(sessionCheck.session, claimedEmail);
-  if (!userEmail || !userEmail.includes('@')) {
+  const rawUserEmail = resolveStorageOwnerEmail(sessionCheck.session, claimedEmail);
+  if (!rawUserEmail || !rawUserEmail.includes('@')) {
     return jsonResponse({ ok: false, error: 'Sign in to Briivu to manage integrations.' }, 401, corsHeaders);
   }
+  const rawBranchId = (
+    request.headers.get('X-Brivu-Branch-Id') ||
+    url.searchParams.get('branchId') ||
+    ''
+  ).trim();
+  const safeBranchId =
+    rawBranchId &&
+    rawBranchId !== 'main' &&
+    rawBranchId !== 'all' &&
+    /^[a-zA-Z0-9_-]{1,64}$/.test(rawBranchId)
+      ? rawBranchId
+      : '';
+  const userEmail = safeBranchId ? `${rawUserEmail}::branch::${safeBranchId}` : rawUserEmail;
   if (!db) {
     return jsonResponse({ ok: false, error: 'Database binding unavailable.' }, 503, corsHeaders);
   }
@@ -5032,6 +5045,7 @@ export async function handleIntegrationsRoutes(params: {
     return jsonResponse(
       {
         ok: true,
+        branchId: safeBranchId || 'main',
         efrisConfig,
         efrisMappings,
         efrisInvoices,

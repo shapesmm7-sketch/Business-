@@ -219,10 +219,12 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
     window.addEventListener('brivu_auth_changed', syncFromStorage);
     window.addEventListener('brivu_orders_changed', syncFromStorage);
     window.addEventListener('brivu_facilities_changed', syncFromStorage);
+    window.addEventListener('brivu_branch_changed', syncFromStorage);
     window.addEventListener('storage', syncFromStorage);
 
     const authEmail = StorageService.getAuthenticatedEmail();
-    if (authEmail && StorageService.getRoomsQrItems().length === 0) {
+    const activeBr = StorageService.getActiveBranchId();
+    if (authEmail && (activeBr === 'main' || activeBr === 'all') && StorageService.getRoomsQrItems().length === 0) {
       CloudflareService.pullFromCloudflare(authEmail)
         .then((res) => {
           if (res?.success && StorageService.getRoomsQrItems().length === 0) {
@@ -237,6 +239,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       window.removeEventListener('brivu_auth_changed', syncFromStorage);
       window.removeEventListener('brivu_orders_changed', syncFromStorage);
       window.removeEventListener('brivu_facilities_changed', syncFromStorage);
+      window.removeEventListener('brivu_branch_changed', syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
   }, []);

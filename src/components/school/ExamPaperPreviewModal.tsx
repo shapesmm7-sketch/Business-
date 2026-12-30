@@ -3,11 +3,14 @@ import { createPortal } from 'react-dom';
 import { CheckSquare, Download, FileKey2, Loader2, Printer, X } from 'lucide-react';
 import { BusinessProfile } from '../../types';
 import {
+  ASSESSMENT_MODE_LABELS,
   ExamPaperData,
   ExamPaperSize,
+  INSTITUTION_TYPE_LABELS,
   computeExamTotalMarks,
   computeSectionMarks,
 } from './schoolExamTypes';
+import { graphToDataUrl } from './ExamGraphCreator';
 import { downloadExamPaperPdf } from './schoolExamPdf';
 
 interface ExamPaperPreviewModalProps {
@@ -300,6 +303,27 @@ export const ExamPaperPreviewModal: React.FC<ExamPaperPreviewModalProps> = ({
                   {totalMarks} Marks{effectivePaper.examDate ? `  ·  Date: ${effectivePaper.examDate}` : ''}
                 </span>
               </div>
+              {(effectivePaper.institutionType || effectivePaper.assessmentMode) && (
+                <div>
+                  <span className="font-bold text-slate-500">ASSESSMENT: </span>
+                  <span className="font-bold text-slate-900">
+                    {[
+                      effectivePaper.institutionType ? INSTITUTION_TYPE_LABELS[effectivePaper.institutionType] : '',
+                      effectivePaper.assessmentMode ? ASSESSMENT_MODE_LABELS[effectivePaper.assessmentMode] : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+              )}
+              {(effectivePaper.department || effectivePaper.programme) && (
+                <div>
+                  <span className="font-bold text-slate-500">DEPT / PROGRAMME: </span>
+                  <span className="font-bold text-slate-900">
+                    {[effectivePaper.department, effectivePaper.programme].filter(Boolean).join(' · ')}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* Candidate Info Box */}
@@ -392,7 +416,15 @@ export const ExamPaperPreviewModal: React.FC<ExamPaperPreviewModalProps> = ({
 
                             {/* Formula */}
                             {q.mathFormula?.trim() && (
-                              <div className="ml-6 px-3 py-2 rounded border border-slate-300 bg-slate-50 font-semibold whitespace-pre-line">
+                              <div
+                                className={`ml-6 px-3 py-2 rounded border border-slate-300 bg-slate-50 font-semibold whitespace-pre-line font-mono ${
+                                  q.mathFormulaSize === 'lg'
+                                    ? 'text-[15.5px]'
+                                    : q.mathFormulaSize === 'sm'
+                                    ? 'text-[11px]'
+                                    : 'text-[13px]'
+                                }`}
+                              >
                                 {q.mathFormula.trim()}
                               </div>
                             )}
@@ -403,7 +435,8 @@ export const ExamPaperPreviewModal: React.FC<ExamPaperPreviewModalProps> = ({
                                 <img
                                   src={q.imageDataUrl}
                                   alt={q.imageCaption || `Question ${qNo} figure`}
-                                  className="max-h-56 max-w-full object-contain border border-slate-200 rounded p-1 bg-white"
+                                  className="max-h-64 max-w-full object-contain border border-slate-200 rounded p-1 bg-white"
+                                  style={q.imageWidthPct ? { width: `${q.imageWidthPct}%` } : undefined}
                                 />
                                 {q.imageCaption?.trim() && (
                                   <p className="text-[11px] italic text-slate-500">{q.imageCaption.trim()}</p>
@@ -411,7 +444,18 @@ export const ExamPaperPreviewModal: React.FC<ExamPaperPreviewModalProps> = ({
                               </div>
                             )}
 
-                            {/* Table */}
+                            {/* Generated Graph */}
+                            {q.graph && (
+                              <div className="ml-6">
+                                <img
+                                  src={graphToDataUrl(q.graph)}
+                                  alt={q.graph.title || `Question ${qNo} graph`}
+                                  className="max-h-64 max-w-full object-contain border border-slate-200 rounded p-1 bg-white"
+                                />
+                              </div>
+                            )}
+
+                            {/* Table (supports text + inline pictures/diagrams per cell) */}
                             {q.table && q.table.headers.length > 0 && (
                               <div className="ml-6 overflow-x-auto">
                                 <table className="w-full border-collapse text-[12px]">
@@ -430,11 +474,21 @@ export const ExamPaperPreviewModal: React.FC<ExamPaperPreviewModalProps> = ({
                                   <tbody>
                                     {q.table.rows.map((row, ri) => (
                                       <tr key={ri}>
-                                        {row.map((cell, ci) => (
-                                          <td key={ci} className="border border-slate-300 px-2.5 py-1.5">
-                                            {cell}
-                                          </td>
-                                        ))}
+                                        {row.map((cell, ci) => {
+                                          const rich = q.table?.richCells?.[`${ri}_${ci}`];
+                                          return (
+                                            <td key={ci} className="border border-slate-300 px-2.5 py-1.5 align-top">
+                                              {cell && <div>{cell}</div>}
+                                              {rich?.imageDataUrl && (
+                                                <img
+                                                  src={rich.imageDataUrl}
+                                                  alt=""
+                                                  className="max-h-20 max-w-full object-contain mt-1 bg-white"
+                                                />
+                                              )}
+                                            </td>
+                                          );
+                                        })}
                                       </tr>
                                     ))}
                                   </tbody>
@@ -519,6 +573,35 @@ export const ExamPaperPreviewModal: React.FC<ExamPaperPreviewModalProps> = ({
                 );
               })}
             </div>
+
+            {/* Practical / Competency Rubric (when configured) */}
+            {Array.isArray(effectivePaper.practicalRubric) && effectivePaper.practicalRubric.length > 0 && (
+              <div className="space-y-2 pt-3 border-t border-slate-300">
+                <div className="font-black uppercase text-xs text-[#0E6A33]">
+                  Practical / Competency Assessment Rubric
+                </div>
+                <table className="w-full border-collapse text-[11.5px]">
+                  <thead>
+                    <tr className="bg-slate-100">
+                      <th className="border border-slate-400 px-2.5 py-1 text-left">Assessment Criterion</th>
+                      <th className="border border-slate-400 px-2.5 py-1 text-left">Performance Levels</th>
+                      <th className="border border-slate-400 px-2.5 py-1 text-center w-20">Max Marks</th>
+                      <th className="border border-slate-400 px-2.5 py-1 text-center w-20">Score</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {effectivePaper.practicalRubric.map((row) => (
+                      <tr key={row.id}>
+                        <td className="border border-slate-300 px-2.5 py-1.5 font-semibold">{row.criterion}</td>
+                        <td className="border border-slate-300 px-2.5 py-1.5 text-slate-600">{row.levels || '—'}</td>
+                        <td className="border border-slate-300 px-2.5 py-1.5 text-center font-bold">{row.maxMarks}</td>
+                        <td className="border border-slate-300 px-2.5 py-1.5" />
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             <div className="text-center font-bold text-xs text-slate-600 pt-4">
               *** END OF EXAMINATION ***

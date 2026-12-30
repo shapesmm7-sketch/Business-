@@ -27,6 +27,12 @@ import { CloudflareService } from '../services/cloudflareService';
 import { formatCurrency } from '../utils/currencies';
 import { compressImageFile } from '../utils/imageCompressor';
 import { getProductBaseUnit, getSellableUnits, roundCurrency, roundStockQty } from '../utils/unitConversion';
+import {
+  buildCategoryDrilldownRows,
+  flattenCategoriesIndented,
+  getDescendantCategoryIds,
+  normalizeParentId,
+} from '../utils/categoryTree';
 
 interface MenuManagementSectionProps {
   currency: string;
@@ -65,22 +71,25 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
 }) => {
   const [categories, setCategories] = useState<MenuCategory[]>(() => StorageService.getMenuCategories());
   const [items, setItems] = useState<MenuItem[]>(() => StorageService.getMenuItems());
-  const [departments] = useState<BusinessDepartment[]>(() => StorageService.getDepartments());
+  const [departments, setDepartments] = useState<BusinessDepartment[]>(() => StorageService.getDepartments());
 
   useEffect(() => {
     const syncCatalog = () => {
       setCategories(StorageService.getMenuCategories());
       setItems(StorageService.getMenuItems());
+      setDepartments(StorageService.getDepartments());
     };
     window.addEventListener('brivu_orders_changed', syncCatalog);
     window.addEventListener('brivu_data_refreshed', syncCatalog);
     window.addEventListener('brivu_data_refreshed_menu', syncCatalog);
     window.addEventListener('brivu_data_restored', syncCatalog);
+    window.addEventListener('brivu_branch_changed', syncCatalog);
     return () => {
       window.removeEventListener('brivu_orders_changed', syncCatalog);
       window.removeEventListener('brivu_data_refreshed', syncCatalog);
       window.removeEventListener('brivu_data_refreshed_menu', syncCatalog);
       window.removeEventListener('brivu_data_restored', syncCatalog);
+      window.removeEventListener('brivu_branch_changed', syncCatalog);
     };
   }, []);
 
@@ -93,6 +102,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [catName, setCatName] = useState('');
   const [catKind, setCatKind] = useState<MenuCategoryKind>('food');
   const [catDeptId, setCatDeptId] = useState<string>('dept-kitchen');
+  const [catParentId, setCatParentId] = useState<string>('');
 
   // Menu Item Form State
   const [showItemForm, setShowItemForm] = useState(false);
@@ -137,6 +147,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
   const [showInlineCustomCat, setShowInlineCustomCat] = useState(false);
   const [inlineCustomCatName, setInlineCustomCatName] = useState('');
   const [inlineCustomCatKind, setInlineCustomCatKind] = useState<MenuCategoryKind>('food');
+  const [inlineCustomCatParentId, setInlineCustomCatParentId] = useState<string>('');
   const [isSavingInlineCat, setIsSavingInlineCat] = useState(false);
 
   const reloadLocal = () => {
@@ -160,7 +171,18 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setCatName('');
     setCatKind('food');
     setCatDeptId(departments[0]?.id || 'dept-kitchen');
+    setCatParentId('');
     setShowCatForm(false);
+  };
+
+  const openAddSubCategory = (parentId: string) => {
+    const parentCat = categories.find((c) => c.id === parentId);
+    setEditingCatId(null);
+    setCatName('');
+    setCatKind(parentCat?.kind || 'food');
+    setCatDeptId(parentCat?.defaultDepartmentId || departments[0]?.id || 'dept-kitchen');
+    setCatParentId(parentId);
+    setShowCatForm(true);
   };
 
   const handleSaveCategory = async (e: React.FormEvent) => {
@@ -169,10 +191,18 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setIsSaving(true);
     try {
       const now = new Date().toISOString();
+      const targetId = editingCatId || `mcat-${Date.now()}`;
+      const requestedParent = normalizeParentId(catParentId);
+      const invalidParentIds = editingCatId ? getDescendantCategoryIds(editingCatId, categories) : new Set<string>();
+      const safeParentId =
+        requestedParent && requestedParent !== targetId && !invalidParentIds.has(requestedParent)
+          ? requestedParent
+          : undefined;
       const cat: MenuCategory = {
-        id: editingCatId || `mcat-${Date.now()}`,
+        id: targetId,
         name: catName.trim(),
         kind: catKind,
+        parentCategoryId: safeParentId,
         sortOrder: editingCatId
           ? categories.find((c) => c.id === editingCatId)?.sortOrder || categories.length + 1
           : categories.length + 1,
@@ -269,6 +299,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     setShowInlineCustomCat(false);
     setInlineCustomCatName('');
     setInlineCustomCatKind('food');
+    setInlineCustomCatParentId('');
     setShowItemForm(false);
   };
 
@@ -281,6 +312,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
         id: `mcat-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         name: inlineCustomCatName.trim(),
         kind: inlineCustomCatKind,
+        parentCategoryId: normalizeParentId(inlineCustomCatParentId),
         sortOrder: categories.length + 1,
         defaultDepartmentId: itemDepartmentId || departments[0]?.id || 'dept-kitchen',
         isActive: true,
@@ -304,6 +336,7 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
       setItemCategoryId(cat.id);
       if (cat.defaultDepartmentId) setItemDepartmentId(cat.defaultDepartmentId);
       setInlineCustomCatName('');
+      setInlineCustomCatParentId('');
       setShowInlineCustomCat(false);
       onDataChanged();
       showToast(`Custom category "${cat.name}" created and selected`);
@@ -703,17 +736,33 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
     }
   };
 
+  const indentedCategories = useMemo(() => flattenCategoriesIndented(categories), [categories]);
+  const parentOptionsForCatForm = useMemo(
+    () => flattenCategoriesIndented(categories, editingCatId || undefined),
+    [categories, editingCatId]
+  );
+  const categoryDrilldownRows = useMemo(
+    () => buildCategoryDrilldownRows(selectedCategoryId, categories),
+    [selectedCategoryId, categories]
+  );
+  const getCategoryItemCount = (catId: string) => {
+    const ids = getDescendantCategoryIds(catId, categories);
+    return items.filter((m) => ids.has(m.categoryId)).length;
+  };
+
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const matchingCatIds =
+      selectedCategoryId !== 'all' ? getDescendantCategoryIds(selectedCategoryId, categories) : null;
     return items.filter((m) => {
-      if (selectedCategoryId !== 'all' && m.categoryId !== selectedCategoryId) return false;
+      if (matchingCatIds && !matchingCatIds.has(m.categoryId)) return false;
       if (q) {
         const hay = `${m.name} ${m.description || ''} ${m.categoryName || ''} ${m.departmentName || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [items, selectedCategoryId, searchQuery]);
+  }, [items, categories, selectedCategoryId, searchQuery]);
 
   const selectedProductObj = products.find((p) => p.id === linkedProductId);
   const selectedProductUnits = selectedProductObj ? getSellableUnits(selectedProductObj) : [];
@@ -774,15 +823,35 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <input
               type="text"
               required
               value={catName}
               onChange={(e) => setCatName(e.target.value)}
-              placeholder="Category name (e.g. Grills & Platters)"
+              placeholder={catParentId ? 'Sub-category name (e.g. Sodas, Coca-Cola)' : 'Category name (e.g. Drinks, Grills)'}
               className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white"
             />
+            <select
+              value={catParentId}
+              onChange={(e) => {
+                const pid = e.target.value;
+                setCatParentId(pid);
+                if (pid) {
+                  const p = categories.find((c) => c.id === pid);
+                  if (p?.kind) setCatKind(p.kind);
+                  if (p?.defaultDepartmentId) setCatDeptId(p.defaultDepartmentId);
+                }
+              }}
+              className="min-h-[38px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
+            >
+              <option value="">Main Category (Top Level)</option>
+              {parentOptionsForCatForm.map((opt) => (
+                <option key={opt.category.id} value={opt.category.id}>
+                  Parent: {opt.pathLabel}
+                </option>
+              ))}
+            </select>
             <select
               value={catKind}
               onChange={(e) => setCatKind(e.target.value as MenuCategoryKind)}
@@ -922,9 +991,9 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                 }}
                 className="w-full min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-900 dark:text-white"
               >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
+                {indentedCategories.map((opt) => (
+                  <option key={opt.category.id} value={opt.category.id}>
+                    {opt.indentedLabel}
                   </option>
                 ))}
                 <option value={ADD_CUSTOM_CATEGORY_VALUE}>+ Add Custom Category...</option>
@@ -933,16 +1002,28 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
               {showInlineCustomCat && (
                 <div className="mt-2 p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
                   <div className="text-[10.5px] font-extrabold text-emerald-900 dark:text-emerald-200">
-                    New Custom Menu Category
+                    New Custom Menu Category / Sub-Category
                   </div>
                   <div className="grid grid-cols-1 gap-2">
                     <input
                       type="text"
                       value={inlineCustomCatName}
                       onChange={(e) => setInlineCustomCatName(e.target.value)}
-                      placeholder="e.g. Grills & Platters, Smoothies"
+                      placeholder="e.g. Drinks, Sodas, Coca-Cola"
                       className="w-full min-h-[36px] px-2.5 rounded-lg border border-emerald-200 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-900 dark:text-white"
                     />
+                    <select
+                      value={inlineCustomCatParentId}
+                      onChange={(e) => setInlineCustomCatParentId(e.target.value)}
+                      className="w-full min-h-[36px] px-2.5 rounded-lg border border-emerald-200 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white"
+                    >
+                      <option value="">Main Category (Top Level)</option>
+                      {indentedCategories.map((opt) => (
+                        <option key={opt.category.id} value={opt.category.id}>
+                          Under: {opt.pathLabel}
+                        </option>
+                      ))}
+                    </select>
                     <select
                       value={inlineCustomCatKind}
                       onChange={(e) => setInlineCustomCatKind(e.target.value as MenuCategoryKind)}
@@ -1504,44 +1585,90 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
         </form>
       )}
 
-      {/* Categories Strip & Search */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        <button
-          type="button"
-          onClick={() => setSelectedCategoryId('all')}
-          className={`min-h-[34px] px-3 rounded-xl border text-xs font-bold whitespace-nowrap cursor-pointer ${
-            selectedCategoryId === 'all'
-              ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
-              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-          }`}
-        >
-          All Categories ({items.length})
-        </button>
-        {categories.map((cat) => (
-          <div key={cat.id} className="inline-flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSelectedCategoryId(cat.id)}
-              className={`min-h-[34px] px-3 rounded-xl border text-xs font-bold whitespace-nowrap cursor-pointer ${
-                selectedCategoryId === cat.id
-                  ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
-                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
-              }`}
-            >
-              {cat.name}
-            </button>
-            {canDeleteMenu && !BUILTIN_DEFAULT_CATEGORY_IDS.includes(cat.id) && (
+      {/* Categories Drill-Down Strip & Search */}
+      <div className="space-y-1.5">
+        {categoryDrilldownRows.map((row) => (
+          <div key={`mcat-row-${row.depth}-${row.parent?.id || 'root'}`} className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+            {row.depth === 0 ? (
               <button
                 type="button"
-                onClick={() => handleDeleteCategory(cat)}
-                title={`Delete ${cat.name}`}
-                className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                onClick={() => setSelectedCategoryId('all')}
+                className={`min-h-[32px] px-3 rounded-xl border text-xs font-bold whitespace-nowrap cursor-pointer ${
+                  selectedCategoryId === 'all'
+                    ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                }`}
               >
-                <X className="w-3 h-3" />
+                All ({items.length})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => row.parent && setSelectedCategoryId(row.parent.id)}
+                className={`min-h-[30px] px-2.5 rounded-xl border text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                  selectedCategoryId === row.parent?.id
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                All {row.parent?.name} ({row.parent ? getCategoryItemCount(row.parent.id) : 0})
+              </button>
+            )}
+            {row.categories.map((cat) => {
+              const isInActiveChain = row.selectedIdInRow === cat.id || selectedCategoryId === cat.id;
+              const count = getCategoryItemCount(cat.id);
+              return (
+                <div key={cat.id} className="inline-flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategoryId(cat.id)}
+                    className={`min-h-[32px] px-3 rounded-xl border text-xs font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 ${
+                      isInActiveChain
+                        ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <span>{cat.name}</span>
+                    <span className={`px-1.5 rounded-full text-[10px] ${isInActiveChain ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'}`}>
+                      {count}
+                    </span>
+                  </button>
+                  {canDeleteMenu && !BUILTIN_DEFAULT_CATEGORY_IDS.includes(cat.id) && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCategory(cat)}
+                      title={`Delete ${cat.name}`}
+                      className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {canManageMenus && row.parent && (
+              <button
+                type="button"
+                onClick={() => openAddSubCategory(row.parent!.id)}
+                className="min-h-[30px] px-2.5 rounded-xl border border-dashed border-emerald-400 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-extrabold whitespace-nowrap hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer shrink-0"
+              >
+                + Sub in {row.parent.name}
               </button>
             )}
           </div>
         ))}
+        {canManageMenus && selectedCategoryId !== 'all' && !categoryDrilldownRows.some((r) => r.parent?.id === selectedCategoryId) && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => openAddSubCategory(selectedCategoryId)}
+              className="min-h-[30px] px-3 rounded-xl border border-dashed border-emerald-400 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-extrabold whitespace-nowrap hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer inline-flex items-center gap-1"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Add Sub-Category under {categories.find((c) => c.id === selectedCategoryId)?.name}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="relative">

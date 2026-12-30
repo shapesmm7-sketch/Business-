@@ -71,6 +71,10 @@ import { PdfGenerator } from '../services/pdfGenerator';
 import { AdMobService } from '../services/admobService';
 import { formatCurrency } from '../utils/currencies';
 import { resolveHospitalityVenueType } from '../utils/guestHelpers';
+import {
+  buildCategoryDrilldownRows,
+  getDescendantCategoryIds,
+} from '../utils/categoryTree';
 
 function getPosOfferPrice(basePrice: number, offerPercent?: number): {
   originalPrice: number;
@@ -325,11 +329,13 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     window.addEventListener('brivu_orders_changed', syncHospitalityData);
     window.addEventListener('brivu_facilities_changed', syncHospitalityData);
     window.addEventListener('brivu_data_refreshed_menu', syncHospitalityData);
+    window.addEventListener('brivu_branch_changed', syncAll);
     return () => {
       window.removeEventListener('brivu_inventory_changed', syncAll);
       window.removeEventListener('brivu_orders_changed', syncHospitalityData);
       window.removeEventListener('brivu_facilities_changed', syncHospitalityData);
       window.removeEventListener('brivu_data_refreshed_menu', syncHospitalityData);
+      window.removeEventListener('brivu_branch_changed', syncAll);
     };
   }, []);
 
@@ -378,8 +384,10 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
 
   const filteredMenuItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const matchingCatIds =
+      selectedMenuCategoryId !== 'all' ? getDescendantCategoryIds(selectedMenuCategoryId, menuCategories) : null;
     return availableMenuItems.filter((m) => {
-      if (selectedMenuCategoryId !== 'all' && m.categoryId !== selectedMenuCategoryId) return false;
+      if (matchingCatIds && !matchingCatIds.has(m.categoryId)) return false;
       if (!q) return true;
       const vMatch = (m.variants || []).some((v) => v.name.toLowerCase().includes(q));
       return (
@@ -389,7 +397,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         vMatch
       );
     });
-  }, [availableMenuItems, selectedMenuCategoryId, searchQuery]);
+  }, [availableMenuItems, menuCategories, selectedMenuCategoryId, searchQuery]);
 
   const roomStatusEntries = useMemo(() => {
     const activeStatuses = new Set(['New', 'Pending', 'Assigned', 'Accepted', 'Reserved', 'Checked In']);
@@ -670,10 +678,12 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   // In-stock catalog sorted cleanly
   const catalogProducts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const matchingCatIds =
+      selectedCategoryId !== 'all' ? getDescendantCategoryIds(selectedCategoryId, productCategories) : null;
     return products.filter((p) => {
       const availBase = getProductAvailableBase(p);
       if (!showOutOfStock && availBase <= 0) return false;
-      if (selectedCategoryId !== 'all' && p.categoryId !== selectedCategoryId) return false;
+      if (matchingCatIds && !matchingCatIds.has(p.categoryId || '')) return false;
       if (!q) return true;
       const unitBarcodeMatch = (p.unitConfigs || []).some((u) =>
         String(u.barcode || '').toLowerCase().includes(q)
@@ -1728,76 +1738,181 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
             </div>
 
             {/* Tab-specific Filter Pills */}
-            {posTab === 'stock' && (
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCategoryId('all')}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                      selectedCategoryId === 'all'
-                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                    }`}
-                  >
-                    All In Stock ({inStockCount})
-                  </button>
-                  {productCategories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setSelectedCategoryId(cat.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                        selectedCategoryId === cat.id
-                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                      }`}
-                    >
-                      {cat.name}
-                    </button>
+            {posTab === 'stock' && (() => {
+              const stockRows = buildCategoryDrilldownRows(selectedCategoryId, productCategories);
+              const getStockCatStats = (catId: string) => {
+                const ids = getDescendantCategoryIds(catId, productCategories);
+                let count = 0;
+                let qty = 0;
+                for (const p of products) {
+                  if (p.categoryId && ids.has(p.categoryId)) {
+                    const avail = getProductAvailableBase(p);
+                    if (!showOutOfStock && avail <= 0) continue;
+                    count += 1;
+                    qty += Math.max(0, avail);
+                  }
+                }
+                return { count, qty: Math.round(qty * 100) / 100 };
+              };
+              return (
+                <div className="space-y-1.5">
+                  {stockRows.map((row) => (
+                    <div key={`pos-scat-${row.depth}-${row.parent?.id || 'root'}`} className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                        {row.depth === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCategoryId('all')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                              selectedCategoryId === 'all'
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            All In Stock ({inStockCount})
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => row.parent && setSelectedCategoryId(row.parent.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                              selectedCategoryId === row.parent?.id
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            All {row.parent?.name} ({row.parent ? getStockCatStats(row.parent.id).qty : 0} qty)
+                          </button>
+                        )}
+                        {row.categories.map((cat) => {
+                          const isActive = row.selectedIdInRow === cat.id || selectedCategoryId === cat.id;
+                          const stats = getStockCatStats(cat.id);
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => setSelectedCategoryId(cat.id)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1.5 ${
+                                isActive
+                                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <span>{cat.name}</span>
+                              <span className={`text-[10px] px-1.5 rounded-full ${isActive ? 'bg-white/20 dark:bg-slate-900/20' : 'bg-slate-200/80 dark:bg-slate-700'}`}>
+                                {stats.qty}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {row.depth === 0 && (
+                        <label className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={showOutOfStock}
+                            onChange={(e) => setShowOutOfStock(e.target.checked)}
+                            className="rounded border-slate-300 text-[#0E6A33]"
+                          />
+                          <span>Show out of stock</span>
+                        </label>
+                      )}
+                    </div>
                   ))}
+                  {stockRows.length === 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCategoryId('all')}
+                        className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900"
+                      >
+                        All In Stock ({inStockCount})
+                      </button>
+                      <label className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showOutOfStock}
+                          onChange={(e) => setShowOutOfStock(e.target.checked)}
+                          className="rounded border-slate-300 text-[#0E6A33]"
+                        />
+                        <span>Show out of stock</span>
+                      </label>
+                    </div>
+                  )}
                 </div>
-                <label className="hidden sm:flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={showOutOfStock}
-                    onChange={(e) => setShowOutOfStock(e.target.checked)}
-                    className="rounded border-slate-300 text-[#0E6A33]"
-                  />
-                  <span>Show out of stock</span>
-                </label>
-              </div>
-            )}
+              );
+            })()}
 
-            {posTab === 'menu' && (
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-                <button
-                  type="button"
-                  onClick={() => setSelectedMenuCategoryId('all')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                    selectedMenuCategoryId === 'all'
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  All Menu ({availableMenuItems.length})
-                </button>
-                {menuCategories.map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setSelectedMenuCategoryId(cat.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                      selectedMenuCategoryId === cat.id
-                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {cat.name}
-                  </button>
-                ))}
-              </div>
-            )}
+            {posTab === 'menu' && (() => {
+              const menuRows = buildCategoryDrilldownRows(selectedMenuCategoryId, menuCategories);
+              const getMenuCatCount = (catId: string) => {
+                const ids = getDescendantCategoryIds(catId, menuCategories);
+                return availableMenuItems.filter((m) => ids.has(m.categoryId)).length;
+              };
+              return (
+                <div className="space-y-1.5">
+                  {menuRows.map((row) => (
+                    <div key={`pos-mcat-${row.depth}-${row.parent?.id || 'root'}`} className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+                      {row.depth === 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMenuCategoryId('all')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                            selectedMenuCategoryId === 'all'
+                              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          All Menu ({availableMenuItems.length})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => row.parent && setSelectedMenuCategoryId(row.parent.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                            selectedMenuCategoryId === row.parent?.id
+                              ? 'bg-emerald-700 text-white'
+                              : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          All {row.parent?.name} ({row.parent ? getMenuCatCount(row.parent.id) : 0})
+                        </button>
+                      )}
+                      {row.categories.map((cat) => {
+                        const isActive = row.selectedIdInRow === cat.id || selectedMenuCategoryId === cat.id;
+                        const cnt = getMenuCatCount(cat.id);
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => setSelectedMenuCategoryId(cat.id)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition cursor-pointer inline-flex items-center gap-1.5 ${
+                              isActive
+                                ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            <span>{cat.name}</span>
+                            <span className={`text-[10px] px-1.5 rounded-full ${isActive ? 'bg-white/20 dark:bg-slate-900/20' : 'bg-slate-200/80 dark:bg-slate-700'}`}>
+                              {cnt}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                  {menuRows.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMenuCategoryId('all')}
+                      className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900"
+                    >
+                      All Menu ({availableMenuItems.length})
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {posTab === 'services' && (
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">

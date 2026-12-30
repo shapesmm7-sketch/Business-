@@ -2927,6 +2927,7 @@ export function App() {
             onUpdateSettings={handleUpdateSettings}
             onUpdateBusiness={handleUpdateBusiness}
             onOpenStudentRegistration={() => handleNavigateToSectorWorkspace('students')}
+            onOpenExpenses={() => handleNavigateToInventory('expense', false, 'money')}
             onSellInventoryProduct={(productId) => {
               refreshData();
               setInventoryPreselectSaleProductId(productId);

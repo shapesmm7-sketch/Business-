@@ -981,10 +981,20 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         .trim()
         .toUpperCase()
         .slice(0, 2) || 'UG';
+    const contentLanguage =
+      String(business.language || 'en')
+        .trim()
+        .replace(/_/g, '-')
+        .toLowerCase()
+        .split('-')[0]
+        .replace(/[^a-z]/g, '')
+        .slice(0, 2) || 'en';
     const targetMerchantId = (overrideMerchantId ?? merchantIdActive).replace(/[^0-9]/g, '');
 
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'list_products', {
       regionCode,
+      feedLabel: regionCode,
+      contentLanguage,
       ...(targetMerchantId ? { merchantId: targetMerchantId } : {}),
     });
     if (!silent) setBusy(null);
@@ -1963,11 +1973,19 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         .trim()
         .toUpperCase()
         .slice(0, 2) || 'UG';
+    const defaultContentLanguage =
+      String(business.language || 'en')
+        .trim()
+        .replace(/_/g, '-')
+        .toLowerCase()
+        .split('-')[0]
+        .replace(/[^a-z]/g, '')
+        .slice(0, 2) || 'en';
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'delete_product', {
       merchantId: merchantIdActive || undefined,
       offerId: prod.offerId,
       dataSource: prod.dataSource,
-      contentLanguage: prod.contentLanguage || 'en',
+      contentLanguage: prod.contentLanguage || defaultContentLanguage,
       feedLabel: prod.feedLabel || regionCode,
     });
     setBusy(null);
@@ -2253,11 +2271,21 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         .trim()
         .toUpperCase()
         .slice(0, 2) || 'UG';
+    const contentLanguage =
+      String(business.language || 'en')
+        .trim()
+        .replace(/_/g, '-')
+        .toLowerCase()
+        .split('-')[0]
+        .replace(/[^a-z]/g, '')
+        .slice(0, 2) || 'en';
 
     const res = await IntegrationsService.runGoogleAction('google-business-profile', 'publish_product', {
       accountName: selectedLoc.accountName,
       locationName: selectedLoc.name,
       regionCode,
+      feedLabel: regionCode,
+      contentLanguage,
       storeCode: selectedLoc.storeCode || undefined,
       merchantId: merchantIdActive || undefined,
       offerId: editingOfferId || undefined,

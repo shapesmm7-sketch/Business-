@@ -3,6 +3,12 @@ import { createPortal } from 'react-dom';
 import { saveJsPdf, saveFile, ensureStoragePermission } from '../services/fileSaver';
 import { t } from '../utils/i18n';
 import {
+  buildCategoryDrilldownRows,
+  flattenCategoriesIndented,
+  getDescendantCategoryIds,
+  normalizeParentId,
+} from '../utils/categoryTree';
+import {
   Printer,
   PlusCircle,
   Tag,
@@ -821,6 +827,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const [showProductCategoryForm, setShowProductCategoryForm] = useState<boolean>(false);
   const [newProductCategoryName, setNewProductCategoryName] = useState<string>('');
   const [newProductCategoryColor, setNewProductCategoryColor] = useState<string>('#64748b');
+  const [newProductCategoryParentId, setNewProductCategoryParentId] = useState<string>('');
   const [showAddProductInline, setShowAddProductInline] = useState<boolean>(initialShowAddInline);
   const [isAddProductBarcodeScannerOpen, setIsAddProductBarcodeScannerOpen] = useState<boolean>(false);
   const [isSaleBarcodeScannerOpen, setIsSaleBarcodeScannerOpen] = useState<boolean>(false);
@@ -5678,15 +5685,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       if (stockFilter === 'lost' && !productAdjustmentMap.get(p.id)?.hasLost) return false;
       if (stockFilter === 'returned' && !productAdjustmentMap.get(p.id)?.hasReturned) return false;
 
-      // Filter by productCategoryFilter
+      // Filter by productCategoryFilter (includes all nested sub-categories)
       if (productCategoryFilter !== 'all') {
+        const matchingIds = getDescendantCategoryIds(productCategoryFilter, productCategories);
         const itemCatId = p.categoryId || '';
-        if (itemCatId !== productCategoryFilter) return false;
+        if (!matchingIds.has(itemCatId)) return false;
       }
 
       return true;
     });
-  }, [yearFilteredProducts, stockSearch, stockFilter, productCategoryFilter, productAdjustmentMap]);
+  }, [yearFilteredProducts, stockSearch, stockFilter, productCategoryFilter, productCategories, productAdjustmentMap]);
 
   const handleConfirmRestock = () => {
     if (!restockModalProduct || restockQtyInput <= 0) return;
@@ -5987,16 +5995,24 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
       showToast('Please enter a category name');
       return;
     }
+    const cleanParentId = normalizeParentId(newProductCategoryParentId);
     const exists = productCategories.some(
-      (c) => c.name.toLowerCase() === newProductCategoryName.trim().toLowerCase()
+      (c) =>
+        c.name.toLowerCase() === newProductCategoryName.trim().toLowerCase() &&
+        (normalizeParentId(c.parentCategoryId) || '') === (cleanParentId || '')
     );
     if (exists) {
-      showToast('Category already exists.');
+      showToast('A category with that name already exists at this level.');
       return;
     }
 
-    const created = StorageService.addProductCategory(newProductCategoryName.trim(), newProductCategoryColor);
+    const created = StorageService.addProductCategory(
+      newProductCategoryName.trim(),
+      newProductCategoryColor,
+      cleanParentId
+    );
     setNewProductCategoryName('');
+    setNewProductCategoryParentId('');
     setShowProductCategoryForm(false);
     refreshData();
     showToast(`Category "${created.name}" created & saved to Cloud Storage!`);
@@ -9777,9 +9793,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 className="flex-1 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-sm focus:ring-2 focus:ring-sky-500 focus:outline-none"
               >
                 <option value="">No Category</option>
-                {productCategories.map((cat) => (
-                  <option key={cat.id} value={cat.id}>
-                    {cat.name}
+                {flattenCategoriesIndented(productCategories).map((opt) => (
+                  <option key={opt.category.id} value={opt.category.id}>
+                    {opt.indentedLabel}
                   </option>
                 ))}
               </select>
@@ -12314,9 +12330,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-2 focus:ring-sky-500 focus:outline-none"
                       >
                         <option value="">No Category / General</option>
-                        {productCategories.map((cat) => (
-                          <option key={cat.id} value={cat.id}>
-                            {cat.name}
+                        {flattenCategoriesIndented(productCategories).map((opt) => (
+                          <option key={opt.category.id} value={opt.category.id}>
+                            {opt.indentedLabel}
                           </option>
                         ))}
                       </select>
@@ -14432,7 +14448,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </div>
 
                     <div className="space-y-3">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         <div>
                           <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
                             Category Name *
@@ -14441,10 +14457,28 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             type="text"
                             value={newProductCategoryName}
                             onChange={(e) => setNewProductCategoryName(e.target.value)}
-                            placeholder="e.g. Shoes, Shirts, Electronics..."
+                            placeholder={newProductCategoryParentId ? 'e.g. Sodas, Coca-Cola, Fanta...' : 'e.g. Drinks, Shoes, Electronics...'}
                             className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-1 focus:ring-sky-500"
                             required
                           />
+                        </div>
+
+                        <div>
+                          <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-1">
+                            Parent Category (Optional)
+                          </label>
+                          <select
+                            value={newProductCategoryParentId}
+                            onChange={(e) => setNewProductCategoryParentId(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-1 focus:ring-sky-500"
+                          >
+                            <option value="">Main Category (Top Level)</option>
+                            {flattenCategoriesIndented(productCategories).map((opt) => (
+                              <option key={opt.category.id} value={opt.category.id}>
+                                Under: {opt.pathLabel}
+                              </option>
+                            ))}
+                          </select>
                         </div>
 
                         <div>
@@ -14491,6 +14525,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           onClick={() => {
                             setShowProductCategoryForm(false);
                             setNewProductCategoryName('');
+                            setNewProductCategoryParentId('');
                           }}
                           className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-xs transition"
                         >
@@ -14583,69 +14618,137 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                       </div>
                     </div>
 
-                {/* Product Category Filter Pills */}
-                {productCategories.length > 0 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-2 bg-slate-50/50 dark:bg-slate-900/30 px-2 rounded-xl border border-slate-100 dark:border-slate-800">
-                    <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap mr-1 flex items-center gap-1">
-                      <Tag className="w-3 h-3 text-sky-500" /> Category:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setProductCategoryFilter('all')}
-                      className={`px-3 py-1.5 rounded-xl text-[10px] font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
-                        productCategoryFilter === 'all'
-                          ? 'bg-sky-600 text-white shadow-xs'
-                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span>All Categories</span>
-                      <span className="bg-slate-200/50 dark:bg-slate-700 px-1.5 rounded-full text-[9px]">
-                        {yearFilteredProducts.length}
-                      </span>
-                    </button>
+                {/* Nested Product Category Filter Drill-Down Rows */}
+                {productCategories.length > 0 && (() => {
+                  const rows = buildCategoryDrilldownRows(productCategoryFilter, productCategories);
+                  const getCatStats = (catId: string) => {
+                    const ids = getDescendantCategoryIds(catId, productCategories);
+                    let count = 0;
+                    let totalQty = 0;
+                    for (const prod of yearFilteredProducts) {
+                      if (prod.categoryId && ids.has(prod.categoryId)) {
+                        count += 1;
+                        totalQty += Number(prod.quantity || 0);
+                      }
+                    }
+                    return { count, totalQty: Math.round(totalQty * 100) / 100 };
+                  };
+                  const totalAllQty = Math.round(
+                    yearFilteredProducts.reduce((sum, prod) => sum + Number(prod.quantity || 0), 0) * 100
+                  ) / 100;
+                  return (
+                    <div className="space-y-1.5 py-2 bg-slate-50/50 dark:bg-slate-900/30 px-2 rounded-xl border border-slate-100 dark:border-slate-800">
+                      {rows.map((row) => (
+                        <div key={`pcat-row-${row.depth}-${row.parent?.id || 'root'}`} className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                          {row.depth === 0 ? (
+                            <>
+                              <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider whitespace-nowrap mr-0.5 flex items-center gap-1">
+                                <Tag className="w-3 h-3 text-sky-500" /> Category:
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setProductCategoryFilter('all')}
+                                className={`px-3 py-1.5 rounded-xl text-[10px] font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
+                                  productCategoryFilter === 'all'
+                                    ? 'bg-sky-600 text-white shadow-xs'
+                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60 hover:bg-slate-100'
+                                }`}
+                              >
+                                <span>All</span>
+                                <span className={`px-1.5 rounded-full text-[9px] ${productCategoryFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200/50 dark:bg-slate-700'}`}>
+                                  {yearFilteredProducts.length} · {totalAllQty} qty
+                                </span>
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => row.parent && setProductCategoryFilter(row.parent.id)}
+                              className={`px-2.5 py-1 rounded-xl text-[10px] font-extrabold whitespace-nowrap transition ${
+                                productCategoryFilter === row.parent?.id
+                                  ? 'bg-sky-700 text-white shadow-xs'
+                                  : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
+                              }`}
+                            >
+                              All {row.parent?.name} ({row.parent ? getCatStats(row.parent.id).totalQty : 0} qty)
+                            </button>
+                          )}
 
-                    {productCategories.map((cat) => {
-                      const count = yearFilteredProducts.filter((prod) => prod.categoryId === cat.id).length;
-                      const isSelected = productCategoryFilter === cat.id;
-                      return (
-                        <div key={cat.id} className="flex items-center gap-1 shrink-0">
+                          {row.categories.map((cat) => {
+                            const stats = getCatStats(cat.id);
+                            const isSelected = row.selectedIdInRow === cat.id || productCategoryFilter === cat.id;
+                            return (
+                              <div key={cat.id} className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setProductCategoryFilter(cat.id)}
+                                  className={`px-3 py-1.5 rounded-xl text-[10px] font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
+                                    isSelected
+                                      ? 'text-white shadow-xs font-black'
+                                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60 hover:bg-slate-100'
+                                  }`}
+                                  style={{
+                                    backgroundColor: isSelected ? cat.color || '#0284c7' : undefined,
+                                  }}
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full"
+                                    style={{ backgroundColor: isSelected ? '#ffffff' : cat.color || '#64748b' }}
+                                  />
+                                  <span>{cat.name}</span>
+                                  <span className={`px-1.5 rounded-full text-[9px] ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                                    {stats.count} · {stats.totalQty} qty
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteProductCategory(cat.id, cat.name);
+                                  }}
+                                  className="p-1 rounded-lg bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950 text-slate-400 hover:text-rose-500 transition"
+                                  title={`Delete category ${cat.name}`}
+                                >
+                                  <X className="w-2.5 h-2.5" />
+                                </button>
+                              </div>
+                            );
+                          })}
+
+                          {row.parent && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setNewProductCategoryParentId(row.parent!.id);
+                                setNewProductCategoryName('');
+                                setShowProductCategoryForm(true);
+                              }}
+                              className="px-2.5 py-1 rounded-xl border border-dashed border-sky-400 text-sky-700 dark:text-sky-300 text-[10px] font-extrabold whitespace-nowrap hover:bg-sky-50 dark:hover:bg-sky-950/40 shrink-0"
+                            >
+                              + Sub in {row.parent.name}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {productCategoryFilter !== 'all' && !rows.some((r) => r.parent?.id === productCategoryFilter) && (
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setProductCategoryFilter(cat.id)}
-                            className={`px-3 py-1.5 rounded-xl text-[10px] font-extrabold flex items-center gap-1.5 transition whitespace-nowrap ${
-                              isSelected
-                                ? 'text-white shadow-xs font-black'
-                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/60 dark:border-slate-700/60 hover:bg-slate-100'
-                            }`}
-                            style={{
-                              backgroundColor: isSelected ? cat.color || '#64748b' : undefined,
+                            onClick={() => {
+                              setNewProductCategoryParentId(productCategoryFilter);
+                              setNewProductCategoryName('');
+                              setShowProductCategoryForm(true);
                             }}
+                            className="px-2.5 py-1 rounded-xl border border-dashed border-sky-400 text-sky-700 dark:text-sky-300 text-[10px] font-extrabold whitespace-nowrap hover:bg-sky-50 dark:hover:bg-sky-950/40 inline-flex items-center gap-1"
                           >
-                            <span
-                              className="w-1.5 h-1.5 rounded-full"
-                              style={{ backgroundColor: isSelected ? '#ffffff' : cat.color || '#64748b' }}
-                            />
-                            <span>{cat.name}</span>
-                            <span className={`px-1.5 rounded-full text-[9px] ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
-                              {count}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteProductCategory(cat.id, cat.name);
-                            }}
-                            className="p-1 rounded-lg bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950 text-slate-400 hover:text-rose-500 transition"
-                            title={`Delete category ${cat.name}`}
-                          >
-                            <X className="w-2.5 h-2.5" />
+                            <Plus className="w-3 h-3" />
+                            <span>Add Sub-Category under {productCategories.find((c) => c.id === productCategoryFilter)?.name}</span>
                           </button>
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Search & Filter bar - Compact with View Mode Toggle */}
                 <div className="bg-white dark:bg-slate-900 rounded-xl px-2.5 py-2 shadow-xs border border-sky-100 dark:border-slate-800 space-y-2">
@@ -16733,9 +16836,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           className="flex-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white font-medium text-xs focus:ring-1.5 focus:ring-sky-500 focus:outline-none"
                         >
                           <option value="">No Category / General</option>
-                          {productCategories.map((cat) => (
-                            <option key={cat.id} value={cat.id}>
-                              {cat.name}
+                          {flattenCategoriesIndented(productCategories).map((opt) => (
+                            <option key={opt.category.id} value={opt.category.id}>
+                              {opt.indentedLabel}
                             </option>
                           ))}
                         </select>
@@ -20829,10 +20932,88 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   </div>
 
                   {/* Role / Job Title */}
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 block">
                       Role / Job Title
                     </label>
+                    {isSchoolMode && (
+                      <div className="space-y-1.5">
+                        <select
+                          aria-label="Choose school staff role"
+                          value={
+                            [
+                              'Teacher',
+                              'Bursar',
+                              'Secretary',
+                              'Matron',
+                              'Cleaner',
+                              'Security',
+                              'Driver',
+                              'Headmaster',
+                              'DOS',
+                              'Nurse',
+                              'Director',
+                            ].includes(workerRoleInput.trim())
+                              ? workerRoleInput.trim()
+                              : ''
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setWorkerRoleInput(e.target.value);
+                          }}
+                          className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-semibold text-slate-800 dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                        >
+                          <option value="">Pick a role from list (or type below)...</option>
+                          {[
+                            'Teacher',
+                            'Bursar',
+                            'Secretary',
+                            'Matron',
+                            'Cleaner',
+                            'Security',
+                            'Driver',
+                            'Headmaster',
+                            'DOS',
+                            'Nurse',
+                            'Director',
+                          ].map((roleOpt) => (
+                            <option key={roleOpt} value={roleOpt}>
+                              {roleOpt}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            'Teacher',
+                            'Bursar',
+                            'Secretary',
+                            'Matron',
+                            'Cleaner',
+                            'Security',
+                            'Driver',
+                            'Headmaster',
+                            'DOS',
+                            'Nurse',
+                            'Director',
+                          ].map((roleOpt) => {
+                            const selected = workerRoleInput.trim().toLowerCase() === roleOpt.toLowerCase();
+                            return (
+                              <button
+                                key={roleOpt}
+                                type="button"
+                                onClick={() => setWorkerRoleInput(roleOpt)}
+                                className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                                  selected
+                                    ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                                }`}
+                              >
+                                {roleOpt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                     <div className="relative">
                       <input
                         type="text"
@@ -20840,7 +21021,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         onChange={(e) => setWorkerRoleInput(e.target.value)}
                         placeholder={
                           isSchoolMode
-                            ? 'e.g. Teacher, Bursar, Secretary, Matron, Cleaner'
+                            ? 'Or type custom role manually...'
                             : isServicesMode
                               ? 'e.g. Stylist, Technician, Cleaner, Receptionist'
                               : 'e.g. Cashier, Sales Rep, Storekeeper'

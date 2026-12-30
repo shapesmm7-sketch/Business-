@@ -49,6 +49,9 @@ export const SCHOOL_SECTION_KEYS = {
   MK_SUBJECTS: 'school_mk_subjects',
   MK_SCALES: 'school_mk_scales',
   MK_ENTRIES: 'school_mk_entries',
+  MK_ASSESSMENTS: 'school_mk_assessments',
+  MK_WEIGHTING: 'school_mk_weighting',
+  MK_COMMENTS: 'school_mk_comments',
 
   // 7. Health Department
   HL_PROFILES: 'school_hl_profiles',
@@ -190,7 +193,36 @@ export interface SchoolSubjectInfo {
   fromClasses: boolean;
 }
 
-/** Unified subjects directory pulled from Classes & Teachers + Marks custom subjects (no duplication) */
+export const SCHOOL_STAFF_ROLES = [
+  'Teacher',
+  'Bursar',
+  'Secretary',
+  'Matron',
+  'Cleaner',
+  'Security',
+  'Driver',
+  'Headmaster',
+  'DOS',
+  'Nurse',
+  'Director',
+] as const;
+
+export function getClassSubjects(cls: SectorRecord): string[] {
+  const fromMeta = Array.isArray(cls.schoolMeta?.subjects)
+    ? cls.schoolMeta.subjects.map((s: any) => String(s || '').trim()).filter(Boolean)
+    : [];
+  const fromTeachers = (cls.classTeachers || [])
+    .map((ct) => String(ct.subject || '').trim())
+    .filter((s) => Boolean(s) && s.toLowerCase() !== 'general');
+  const map = new Map<string, string>();
+  for (const s of [...fromMeta, ...fromTeachers]) {
+    const k = s.toLowerCase();
+    if (!map.has(k)) map.set(k, s);
+  }
+  return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+}
+
+/** Unified subjects directory pulled from Home Page Subjects (MK_SUBJECTS) + any legacy class subjects (no duplication) */
 export function getSchoolSubjects(): SchoolSubjectInfo[] {
   const map = new Map<
     string,
@@ -205,8 +237,45 @@ export function getSchoolSubjects(): SchoolSubjectInfo[] {
     }
   >();
 
+  // 1. Central Subjects created from Home Page Subjects section
+  for (const s of getSchoolRecords(SCHOOL_SECTION_KEYS.MK_SUBJECTS)) {
+    const nm = (s.title || '').trim();
+    if (!nm) continue;
+    const key = nm.toLowerCase();
+    map.set(key, {
+      name: nm,
+      code: s.codeOrRef,
+      classes: new Set(
+        s.category && s.category !== 'All Classes' && s.category !== 'All Levels' ? [s.category] : []
+      ),
+      teachers: new Set(),
+      customId: s.id,
+      customClassLabel: s.category || 'All Levels',
+      fromClasses: false,
+    });
+  }
+
+  // 2. Link classes & teachers (and keep legacy subjects visible without losing historical data)
   for (const c of getSchoolClasses()) {
     const classTitle = (c.title || '').trim();
+    const metaSubjects: string[] = Array.isArray(c.schoolMeta?.subjects)
+      ? c.schoolMeta.subjects.map((s: any) => String(s || '').trim()).filter(Boolean)
+      : [];
+    for (const nm of metaSubjects) {
+      const key = nm.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          name: nm,
+          classes: new Set(),
+          teachers: new Set(),
+          fromClasses: true,
+        });
+      }
+      const entry = map.get(key)!;
+      entry.fromClasses = true;
+      if (classTitle) entry.classes.add(classTitle);
+    }
+
     for (const ct of c.classTeachers || []) {
       const nm = (ct.subject || '').trim();
       if (!nm) continue;
@@ -226,32 +295,6 @@ export function getSchoolSubjects(): SchoolSubjectInfo[] {
     }
   }
 
-  for (const s of getSchoolRecords(SCHOOL_SECTION_KEYS.MK_SUBJECTS)) {
-    const nm = (s.title || '').trim();
-    if (!nm) continue;
-    const key = nm.toLowerCase();
-    const existing = map.get(key);
-    if (existing) {
-      existing.code = s.codeOrRef || existing.code;
-      existing.customId = s.id;
-      if (s.category && s.category !== 'All Classes') {
-        existing.classes.add(s.category);
-      } else if (!existing.classes.size) {
-        existing.customClassLabel = s.category || 'All Classes';
-      }
-    } else {
-      map.set(key, {
-        name: nm,
-        code: s.codeOrRef,
-        classes: new Set(s.category && s.category !== 'All Classes' ? [s.category] : []),
-        teachers: new Set(),
-        customId: s.id,
-        customClassLabel: s.category || 'All Classes',
-        fromClasses: false,
-      });
-    }
-  }
-
   return Array.from(map.values())
     .map((entry) => {
       const classList = Array.from(entry.classes);
@@ -260,7 +303,7 @@ export function getSchoolSubjects(): SchoolSubjectInfo[] {
         code: entry.code,
         classes: classList,
         teachers: Array.from(entry.teachers),
-        classLabel: classList.length > 0 ? classList.join(', ') : entry.customClassLabel || 'All Classes',
+        classLabel: classList.length > 0 ? classList.join(', ') : entry.customClassLabel || 'All Levels',
         customId: entry.customId,
         fromClasses: entry.fromClasses,
       };

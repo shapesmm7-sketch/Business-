@@ -284,6 +284,34 @@ function getWorkerBaseUrl(): string {
   return base;
 }
 
+export function getActiveIntegrationBranchId(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = window.localStorage.getItem('brivu_active_branch_id_v1');
+    const parsed = raw ? JSON.parse(raw) : 'main';
+    const branchId = typeof parsed === 'string' ? parsed.trim() : '';
+    if (!branchId || branchId === 'main' || branchId === 'all') return '';
+    return /^[a-zA-Z0-9_-]{1,64}$/.test(branchId) ? branchId : '';
+  } catch {
+    return '';
+  }
+}
+
+export function getGoogleConnectionsCacheKey(): string {
+  const branchId = getActiveIntegrationBranchId();
+  return branchId
+    ? `brivu_google_connections_cache_v1__branch_${branchId}`
+    : 'brivu_google_connections_cache_v1';
+}
+
+function buildIntegrationsApiUrl(pathAndQuery: string): string {
+  const base = getWorkerBaseUrl();
+  const branchId = getActiveIntegrationBranchId();
+  if (!branchId) return `${base}${pathAndQuery}`;
+  const sep = pathAndQuery.includes('?') ? '&' : '?';
+  return `${base}${pathAndQuery}${sep}branchId=${encodeURIComponent(branchId)}`;
+}
+
 async function launchAndAwaitOAuth(opts: {
   authUrl: string;
   windowName: string;
@@ -682,6 +710,10 @@ function getAuthHeaders(): { headers: Record<string, string>; email: string } {
   if (email) {
     headers['X-User-Email'] = email;
   }
+  const branchId = getActiveIntegrationBranchId();
+  if (branchId && typeof window !== 'undefined' && window.location.origin === getWorkerBaseUrl()) {
+    headers['X-Brivu-Branch-Id'] = branchId;
+  }
   return { headers, email };
 }
 
@@ -896,13 +928,28 @@ export const IntegrationsService = {
     const { headers, email } = getAuthHeaders();
     if (!email) return { ok: false, error: 'Sign in required' };
     try {
+      const requestedBranchId = getActiveIntegrationBranchId();
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/status?email=${encodeURIComponent(email)}&_t=${Date.now()}`,
+        buildIntegrationsApiUrl(`/api/integrations/status?email=${encodeURIComponent(email)}&_t=${Date.now()}`),
         { method: 'GET', headers, cache: 'no-store' }
       );
       const data: any = await res.json().catch(() => null);
       if (!res.ok || !data?.ok) {
         return { ok: false, error: data?.error || `HTTP ${res.status}` };
+      }
+
+      if (requestedBranchId && data.branchId !== requestedBranchId) {
+        return {
+          ok: true,
+          efrisConfig: null,
+          efrisMappings: [],
+          efrisInvoices: [],
+          efrisDictionaries: null,
+          socialConnections: [],
+          googleConnections: [],
+          socialPosts: [],
+          configuredProviders: data.configuredProviders,
+        };
       }
 
       if (data.efrisConfig) {
@@ -915,6 +962,18 @@ export const IntegrationsService = {
           hasRsaPrivateKey: Boolean(data.efrisConfig.hasRsaPrivateKey),
           rsaKeyHint: data.efrisConfig.rsaKeyHint || local.rsaKeyHint,
         });
+      } else if ('efrisConfig' in data && data.efrisConfig === null) {
+        const local = StorageService.getEfrisConfig();
+        if (local.connected || local.hasApiSecret || local.hasRsaPrivateKey) {
+          StorageService.saveEfrisConfig({
+            ...local,
+            connected: false,
+            hasApiSecret: false,
+            secretHint: undefined,
+            hasRsaPrivateKey: false,
+            rsaKeyHint: undefined,
+          });
+        }
       }
       if (Array.isArray(data.efrisMappings) && data.efrisMappings.length > 0) {
         const existingMap = new Map(
@@ -955,13 +1014,7 @@ export const IntegrationsService = {
         : [];
       if (typeof window !== 'undefined') {
         try {
-          const activeRaw = window.localStorage.getItem('brivu_active_branch_id_v1');
-          const parsedBranch = activeRaw ? JSON.parse(activeRaw) : 'main';
-          const branchId = typeof parsedBranch === 'string' && parsedBranch.trim() ? parsedBranch.trim() : 'main';
-          const cacheKey = branchId === 'main' || branchId === 'all'
-            ? 'brivu_google_connections_cache_v1'
-            : `brivu_google_connections_cache_v1__branch_${branchId}`;
-          window.localStorage.setItem(cacheKey, JSON.stringify(googleConns));
+          window.localStorage.setItem(getGoogleConnectionsCacheKey(), JSON.stringify(googleConns));
         } catch {}
         window.dispatchEvent(
           new CustomEvent('brivu_google_connections_changed', {
@@ -1030,7 +1083,7 @@ export const IntegrationsService = {
     }
 
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/connect`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/connect'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -1081,7 +1134,7 @@ export const IntegrationsService = {
   }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/test`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/test'), {
         method: 'POST',
         headers,
         body: JSON.stringify({}),
@@ -1127,7 +1180,7 @@ export const IntegrationsService = {
       return { ok: false, mappings: [], message: 'No products selected to sync.' };
     }
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/sync-products`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/sync-products'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ mappings }),
@@ -1183,7 +1236,7 @@ export const IntegrationsService = {
   }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/sync-dictionaries`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/sync-dictionaries'), {
         method: 'POST',
         headers,
         body: JSON.stringify({}),
@@ -1246,7 +1299,7 @@ export const IntegrationsService = {
         limit: String(limit),
       });
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/efris/categories?${qs.toString()}`,
+        buildIntegrationsApiUrl(`/api/integrations/efris/categories?${qs.toString()}`),
         { method: 'GET', headers }
       );
       const data: any = await res.json().catch(() => null);
@@ -1323,7 +1376,7 @@ export const IntegrationsService = {
   ): Promise<{ ok: boolean; taxpayer?: EfrisTinLookupResult; error?: string }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/lookup-tin`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/lookup-tin'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ tin, ninBrn, commodityCategoryCode }),
@@ -1374,7 +1427,7 @@ export const IntegrationsService = {
   }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/inquire-goods`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/inquire-goods'), {
         method: 'POST',
         headers,
         body: JSON.stringify(params),
@@ -1418,7 +1471,7 @@ export const IntegrationsService = {
   }): Promise<{ ok: boolean; message: string; failedItems?: any[] }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/stock-maintain`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/stock-maintain'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -1474,7 +1527,7 @@ export const IntegrationsService = {
   }): Promise<{ ok: boolean; invoice?: EfrisInvoiceRecord; duplicate?: boolean; message: string }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/issue-invoice`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/issue-invoice'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -1523,7 +1576,7 @@ export const IntegrationsService = {
     const { headers } = getAuthHeaders();
     try {
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/efris/invoices?limit=${encodeURIComponent(String(limit))}`,
+        buildIntegrationsApiUrl(`/api/integrations/efris/invoices?limit=${encodeURIComponent(String(limit))}`),
         { method: 'GET', headers }
       );
       const data: any = await res.json().catch(() => null);
@@ -1550,7 +1603,7 @@ export const IntegrationsService = {
   }): Promise<{ ok: boolean; records?: any[]; detail?: any; page?: any; message: string }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/query-ura-invoices`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/query-ura-invoices'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -1586,7 +1639,7 @@ export const IntegrationsService = {
   }> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/credit-note`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/efris/credit-note'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -1619,7 +1672,7 @@ export const IntegrationsService = {
   async disconnectEfrisAccount(): Promise<boolean> {
     const { headers } = getAuthHeaders();
     try {
-      await fetch(`${getWorkerBaseUrl()}/api/integrations/efris/disconnect`, {
+      await fetch(buildIntegrationsApiUrl('/api/integrations/efris/disconnect'), {
         method: 'POST',
         headers,
         body: JSON.stringify({}),
@@ -1760,7 +1813,7 @@ export const IntegrationsService = {
     }
     try {
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/connect?email=${encodeURIComponent(email)}`,
+        buildIntegrationsApiUrl(`/api/integrations/social/connect?email=${encodeURIComponent(email)}`),
         {
           method: 'POST',
           headers,
@@ -1790,7 +1843,7 @@ export const IntegrationsService = {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/connect-env`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/social/connect-env'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -1844,7 +1897,7 @@ export const IntegrationsService = {
         qs.set('identifier', identifier.trim());
       }
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/oauth/url?${qs.toString()}`,
+        buildIntegrationsApiUrl(`/api/integrations/social/oauth/url?${qs.toString()}`),
         { method: 'GET', headers, credentials: 'include', signal, cache: 'no-store' }
       );
       const data: any = await res.json().catch(() => null);
@@ -1886,7 +1939,7 @@ export const IntegrationsService = {
   async disconnectSocialAccount(platform: SocialPlatformId): Promise<boolean> {
     const { headers } = getAuthHeaders();
     try {
-      await fetch(`${getWorkerBaseUrl()}/api/integrations/social/disconnect`, {
+      await fetch(buildIntegrationsApiUrl('/api/integrations/social/disconnect'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ platform }),
@@ -1919,7 +1972,7 @@ export const IntegrationsService = {
       const formData = new FormData();
       formData.append('file', file, file.name || 'media');
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/upload-media?email=${encodeURIComponent(email)}`,
+        buildIntegrationsApiUrl(`/api/integrations/social/upload-media?email=${encodeURIComponent(email)}`),
         {
           method: 'POST',
           headers: uploadHeaders,
@@ -1972,7 +2025,7 @@ export const IntegrationsService = {
     const timer = setTimeout(() => controller.abort(), 45000);
     try {
       const query = email ? `?email=${encodeURIComponent(email)}` : '';
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/publish${query}`, {
+      const res = await fetch(buildIntegrationsApiUrl(`/api/integrations/social/publish${query}`), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -2015,7 +2068,7 @@ export const IntegrationsService = {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/tiktok/creator-info${query}`, {
+      const res = await fetch(buildIntegrationsApiUrl(`/api/integrations/social/tiktok/creator-info${query}`), {
         method: 'GET',
         headers,
         credentials: 'include',
@@ -2053,7 +2106,7 @@ export const IntegrationsService = {
     const timer = setTimeout(() => controller.abort(), 10000);
     try {
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/tiktok/publish-status?${params.toString()}`,
+        buildIntegrationsApiUrl(`/api/integrations/social/tiktok/publish-status?${params.toString()}`),
         {
           method: 'GET',
           headers,
@@ -2084,7 +2137,7 @@ export const IntegrationsService = {
     const timer = setTimeout(() => controller.abort(), 12000);
     try {
       let res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/posts/${encodeURIComponent(id)}${query}`,
+        buildIntegrationsApiUrl(`/api/integrations/social/posts/${encodeURIComponent(id)}${query}`),
         {
           method: 'DELETE',
           headers,
@@ -2093,7 +2146,7 @@ export const IntegrationsService = {
         }
       );
       if (!res.ok) {
-        res = await fetch(`${getWorkerBaseUrl()}/api/integrations/social/posts/delete${query}`, {
+        res = await fetch(buildIntegrationsApiUrl(`/api/integrations/social/posts/delete${query}`), {
           method: 'POST',
           headers,
           body: JSON.stringify({ id }),
@@ -2140,7 +2193,7 @@ export const IntegrationsService = {
       if (params?.endDate) qs.set('endDate', params.endDate);
       const query = qs.toString();
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/social/analytics${query ? `?${query}` : ''}`,
+        buildIntegrationsApiUrl(`/api/integrations/social/analytics${query ? `?${query}` : ''}`),
         {
           method: 'GET',
           headers,
@@ -2190,7 +2243,7 @@ export const IntegrationsService = {
     const { headers } = getAuthHeaders();
     try {
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/bluesky/posts?limit=${encodeURIComponent(String(limit))}`,
+        buildIntegrationsApiUrl(`/api/integrations/bluesky/posts?limit=${encodeURIComponent(String(limit))}`),
         { method: 'GET', headers }
       );
       const data: any = await res.json().catch(() => null);
@@ -2262,7 +2315,7 @@ export const IntegrationsService = {
     try {
       const qs = new URLSearchParams({ service: serviceId, email });
       const res = await fetch(
-        `${getWorkerBaseUrl()}/api/integrations/google/oauth/url?${qs.toString()}`,
+        buildIntegrationsApiUrl(`/api/integrations/google/oauth/url?${qs.toString()}`),
         { method: 'GET', headers, credentials: 'include', signal, cache: 'no-store' }
       );
       const data: any = await res.json().catch(() => null);
@@ -2276,13 +2329,7 @@ export const IntegrationsService = {
       let prevOAuthMs = 0;
       let prevConnMs = 0;
       try {
-        const activeRaw = window.localStorage.getItem('brivu_active_branch_id_v1');
-        const parsedBranch = activeRaw ? JSON.parse(activeRaw) : 'main';
-        const branchId = typeof parsedBranch === 'string' && parsedBranch.trim() ? parsedBranch.trim() : 'main';
-        const cacheKey = branchId === 'main' || branchId === 'all'
-          ? 'brivu_google_connections_cache_v1'
-          : `brivu_google_connections_cache_v1__branch_${branchId}`;
-        const rawCache = window.localStorage.getItem(cacheKey);
+        const rawCache = window.localStorage.getItem(getGoogleConnectionsCacheKey());
         if (rawCache) {
           const parsedCache = JSON.parse(rawCache) as GoogleIntegrationConnection[];
           const prevConn = Array.isArray(parsedCache)
@@ -2355,7 +2402,7 @@ export const IntegrationsService = {
       return { ok: false, error: 'Sign in to Briivu first.' };
     }
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/save-config`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/google/save-config'), {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -2373,7 +2420,7 @@ export const IntegrationsService = {
   async disconnectGoogleService(serviceId: GoogleIntegrationId): Promise<boolean> {
     const { headers } = getAuthHeaders();
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/disconnect`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/google/disconnect'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ serviceId }),
@@ -2410,7 +2457,7 @@ export const IntegrationsService = {
         : 30000;
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(`${getWorkerBaseUrl()}/api/integrations/google/action`, {
+      const res = await fetch(buildIntegrationsApiUrl('/api/integrations/google/action'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ serviceId, action, payload }),

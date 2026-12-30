@@ -194,10 +194,12 @@ export const WebsitesAppsQrSection: React.FC<WebsitesAppsQrSectionProps> = ({
     };
     window.addEventListener('brivu_data_refreshed', syncFromStorage);
     window.addEventListener('brivu_auth_changed', syncFromStorage);
+    window.addEventListener('brivu_branch_changed', syncFromStorage);
     window.addEventListener('storage', syncFromStorage);
 
     const authEmail = StorageService.getAuthenticatedEmail();
-    if (authEmail && StorageService.getWebsitesQrItems().length === 0) {
+    const activeBr = StorageService.getActiveBranchId();
+    if (authEmail && (activeBr === 'main' || activeBr === 'all') && StorageService.getWebsitesQrItems().length === 0) {
       CloudflareService.pullFromCloudflare(authEmail)
         .then((res) => {
           if (res?.success) syncFromStorage();
@@ -208,6 +210,7 @@ export const WebsitesAppsQrSection: React.FC<WebsitesAppsQrSectionProps> = ({
     return () => {
       window.removeEventListener('brivu_data_refreshed', syncFromStorage);
       window.removeEventListener('brivu_auth_changed', syncFromStorage);
+      window.removeEventListener('brivu_branch_changed', syncFromStorage);
       window.removeEventListener('storage', syncFromStorage);
     };
   }, []);

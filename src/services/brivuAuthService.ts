@@ -735,7 +735,9 @@ export const BrivuAuthService = {
     if (branchesRes.success && Array.isArray(branchesRes.branches)) {
       StorageService.saveBranches(branchesRes.branches);
     }
-    if (deptsRes.success && Array.isArray(deptsRes.departments)) {
+    const activeBranchId = StorageService.getActiveBranchId();
+    const isSecondaryBranch = Boolean(activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all');
+    if (deptsRes.success && Array.isArray(deptsRes.departments) && !isSecondaryBranch) {
       StorageService.saveDepartments(deptsRes.departments);
     }
     const deletedCatSet = new Set(
@@ -758,41 +760,74 @@ export const BrivuAuthService = {
     );
 
     if (menuRes.success) {
-      if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
+      if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0 && !isSecondaryBranch) {
         StorageService.saveMenuCategories(
           menuRes.categories.filter((c: any) => c && c.id && !deletedCatSet.has(String(c.id).trim().toLowerCase()))
         );
       }
       if (Array.isArray(menuRes.items)) {
         StorageService.saveMenuItems(
-          menuRes.items.filter((m: any) => m && m.id && !deletedMenuItemSet.has(String(m.id).trim().toLowerCase()))
+          menuRes.items.filter(
+            (m: any) =>
+              m &&
+              m.id &&
+              !deletedMenuItemSet.has(String(m.id).trim().toLowerCase()) &&
+              (!isSecondaryBranch || m.branchId === activeBranchId)
+          )
         );
       }
     }
     if (roomsRes.success && Array.isArray(roomsRes.rooms)) {
-      StorageService.saveBusinessRooms(
-        roomsRes.rooms.filter((r: any) => r && r.id && !deletedRoomSet.has(String(r.id).trim().toLowerCase()))
+      const branchRooms = roomsRes.rooms.filter(
+        (r: any) =>
+          r &&
+          r.id &&
+          !deletedRoomSet.has(String(r.id).trim().toLowerCase()) &&
+          (!isSecondaryBranch || r.branchId === activeBranchId)
       );
+      if (!isSecondaryBranch || branchRooms.length > 0) {
+        StorageService.saveBusinessRooms(branchRooms);
+      }
     }
     if (ordersRes.success && Array.isArray(ordersRes.orders)) {
       StorageService.saveOrders(
-        ordersRes.orders.filter((o: any) => o && o.id && !deletedOrderSet.has(String(o.id).trim().toLowerCase()))
+        ordersRes.orders.filter(
+          (o: any) =>
+            o &&
+            o.id &&
+            !deletedOrderSet.has(String(o.id).trim().toLowerCase()) &&
+            (!isSecondaryBranch || o.branchId === activeBranchId)
+        )
       );
     }
-    if (liveRes.success && Array.isArray(liveRes.notifications)) {
+    if (liveRes.success && Array.isArray(liveRes.notifications) && !isSecondaryBranch) {
       StorageService.saveOrderNotifications(
         liveRes.notifications.filter((n: any) => !n?.orderId || !deletedOrderSet.has(String(n.orderId).trim().toLowerCase()))
       );
     }
     if (facRes.success && Array.isArray(facRes.facilities)) {
-      StorageService.saveHotelFacilities(
-        facRes.facilities.filter((f: any) => f && f.id && !deletedFacSet.has(String(f.id).trim().toLowerCase()))
+      const branchFacs = facRes.facilities.filter(
+        (f: any) =>
+          f &&
+          f.id &&
+          !deletedFacSet.has(String(f.id).trim().toLowerCase()) &&
+          (!isSecondaryBranch || f.branchId === activeBranchId)
       );
+      if (!isSecondaryBranch || branchFacs.length > 0) {
+        StorageService.saveHotelFacilities(branchFacs);
+      }
     }
     if (facUsageRes.success && Array.isArray(facUsageRes.usages)) {
-      StorageService.saveFacilityUsages(
-        facUsageRes.usages.filter((u: any) => u && u.id && !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()))
+      const branchUsages = facUsageRes.usages.filter(
+        (u: any) =>
+          u &&
+          u.id &&
+          !deletedFacUsageSet.has(String(u.id).trim().toLowerCase()) &&
+          (!isSecondaryBranch || u.branchId === activeBranchId)
       );
+      if (!isSecondaryBranch || branchUsages.length > 0) {
+        StorageService.saveFacilityUsages(branchUsages);
+      }
     }
 
     const ctx = StorageService.getActiveActorContext();
@@ -846,6 +881,17 @@ export const BrivuAuthService = {
       lastSessionCheckAt = Date.now();
     }
 
+    const lockedBranchId =
+      (cleanUser.isBranchAccount || session?.adminMemberId?.startsWith('branch:')) &&
+      cleanUser.branchId &&
+      cleanUser.branchId !== 'all' &&
+      cleanUser.branchId !== 'main'
+        ? String(cleanUser.branchId).trim()
+        : '';
+    if (lockedBranchId) {
+      StorageService.setActiveBranchId(lockedBranchId);
+    }
+
     if (isAssignedAdmin && (meta?.ownerSubscription || meta?.ownerTrialInfo)) {
       StorageService.applyOwnerSubscriptionForWorker(meta?.ownerSubscription, meta?.ownerTrialInfo);
     }
@@ -855,7 +901,9 @@ export const BrivuAuthService = {
       StorageService.saveProfile({
         ...currentProf,
         businessType: meta.businessProfile.business_type || currentProf.businessType,
-        name: meta.businessProfile.business_name || currentProf.name || cleanUser.name || '',
+        name: lockedBranchId
+          ? currentProf.name || cleanUser.branchName || meta.businessProfile.business_name || ''
+          : meta.businessProfile.business_name || currentProf.name || cleanUser.name || '',
         phone: meta.businessProfile.phone || currentProf.phone || '',
         address: meta.businessProfile.address || currentProf.address || '',
         currency: meta.businessProfile.currency || currentProf.currency || 'UGX',
@@ -912,27 +960,43 @@ export const BrivuAuthService = {
               StorageService.getDeletedFacilityUsageIds().map((x) => String(x || '').trim().toLowerCase())
             );
 
+            const activeBr = StorageService.getActiveBranchId();
+            const isSecBr = Boolean(activeBr && activeBr !== 'main' && activeBr !== 'all');
             if (menuRes.success) {
-              if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
+              if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0 && !isSecBr) {
                 StorageService.saveMenuCategories(
                   menuRes.categories.filter((c: any) => c && c.id && !deletedCatSet.has(String(c.id).trim().toLowerCase()))
                 );
               }
               if (Array.isArray(menuRes.items) && menuRes.items.length > 0) {
-                StorageService.saveMenuItems(
-                  menuRes.items.filter((m: any) => m && m.id && !deletedItemSet.has(String(m.id).trim().toLowerCase()))
+                const branchMenuItems = menuRes.items.filter(
+                  (m: any) =>
+                    m &&
+                    m.id &&
+                    !deletedItemSet.has(String(m.id).trim().toLowerCase()) &&
+                    (!isSecBr || m.branchId === activeBr)
                 );
+                if (!isSecBr || branchMenuItems.length > 0) {
+                  StorageService.saveMenuItems(branchMenuItems);
+                }
               }
             }
             if (roomsRes.success && Array.isArray(roomsRes.rooms) && roomsRes.rooms.length > 0) {
-              StorageService.saveBusinessRooms(
-                roomsRes.rooms.filter((r: any) => r && r.id && !deletedRoomSet.has(String(r.id).trim().toLowerCase()))
+              const branchRooms = roomsRes.rooms.filter(
+                (r: any) =>
+                  r &&
+                  r.id &&
+                  !deletedRoomSet.has(String(r.id).trim().toLowerCase()) &&
+                  (!isSecBr || r.branchId === activeBr)
               );
+              if (!isSecBr || branchRooms.length > 0) {
+                StorageService.saveBusinessRooms(branchRooms);
+              }
             }
             if (branchRes.success && Array.isArray(branchRes.branches) && branchRes.branches.length > 0) {
               StorageService.saveBranches(branchRes.branches);
             }
-            if (deptRes.success && Array.isArray(deptRes.departments) && deptRes.departments.length > 0) {
+            if (deptRes.success && Array.isArray(deptRes.departments) && deptRes.departments.length > 0 && !isSecBr) {
               StorageService.saveDepartments(deptRes.departments);
             }
             if (workersRes.success && Array.isArray((workersRes as any).workers)) {
@@ -940,9 +1004,16 @@ export const BrivuAuthService = {
             }
             if (ordersRes.success && Array.isArray((ordersRes as any).orders)) {
               const delOrderSet = new Set(StorageService.getDeletedOrderIds().map((x) => String(x || '').trim().toLowerCase()));
-              StorageService.saveOrders(
-                (ordersRes as any).orders.filter((o: any) => o && o.id && !delOrderSet.has(String(o.id).trim().toLowerCase()))
+              const branchOrders = (ordersRes as any).orders.filter(
+                (o: any) =>
+                  o &&
+                  o.id &&
+                  !delOrderSet.has(String(o.id).trim().toLowerCase()) &&
+                  (!isSecBr || o.branchId === activeBr)
               );
+              if (!isSecBr || branchOrders.length > 0) {
+                StorageService.saveOrders(branchOrders);
+              }
             }
             if (facRes.success && Array.isArray(facRes.facilities)) {
               const facMap = new Map(
@@ -952,12 +1023,15 @@ export const BrivuAuthService = {
               );
               for (const f of facRes.facilities) {
                 if (!f || !f.id || deletedFacSet.has(String(f.id).trim().toLowerCase())) continue;
+                if (isSecBr && f.branchId !== activeBr) continue;
                 const prev = facMap.get(f.id);
                 const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
                 const incTs = f?.updatedAt ? new Date(f.updatedAt).getTime() : 0;
                 if (!prev || incTs >= prevTs) facMap.set(f.id, f);
               }
-              StorageService.saveHotelFacilities(Array.from(facMap.values()));
+              if (!isSecBr || facMap.size > 0) {
+                StorageService.saveHotelFacilities(Array.from(facMap.values()));
+              }
             }
             if (facUsageRes.success && Array.isArray(facUsageRes.usages)) {
               const uMap = new Map(
@@ -967,12 +1041,15 @@ export const BrivuAuthService = {
               );
               for (const u of facUsageRes.usages) {
                 if (!u || !u.id || deletedFacUsageSet.has(String(u.id).trim().toLowerCase())) continue;
+                if (isSecBr && u.branchId !== activeBr) continue;
                 const prev = uMap.get(u.id);
                 const prevTs = prev?.updatedAt ? new Date(prev.updatedAt).getTime() : -1;
                 const incTs = u?.updatedAt ? new Date(u.updatedAt).getTime() : 0;
                 if (!prev || incTs >= prevTs) uMap.set(u.id, u);
               }
-              StorageService.saveFacilityUsages(Array.from(uMap.values()));
+              if (!isSecBr || uMap.size > 0) {
+                StorageService.saveFacilityUsages(Array.from(uMap.values()));
+              }
             }
           }
           if ((pullRes.success || StorageService.getMenuItems().length > 0) && typeof window !== 'undefined') {

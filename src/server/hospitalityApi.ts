@@ -65,6 +65,7 @@ import {
   getOrderNotificationTag,
   isImportantOrderStatusEvent,
 } from '../utils/notificationHelpers';
+import { getCategoryPathNames, normalizeParentId } from '../utils/categoryTree';
 
 export interface HospitalitySharedDeps {
   corsHeaders: Record<string, string>;
@@ -105,6 +106,7 @@ export interface ActorContext {
   ownerEmail: string;
   isOwner: boolean;
   isAssignedAdmin?: boolean;
+  isBranchAccount?: boolean;
   adminMember?: BusinessAdminMember;
   adminRole?: AdminRole;
   adminPermissions?: AdminCrudPermissions;
@@ -383,6 +385,9 @@ export async function ensureHospitalityD1Tables(db: any, executeD1Batch: Hospita
       await executeD1Batch(db, statements, 25);
 
       const alterStatements = [
+        `ALTER TABLE branches ADD COLUMN email TEXT`,
+        `ALTER TABLE branches ADD COLUMN password_hash TEXT`,
+        `ALTER TABLE branches ADD COLUMN password_salt TEXT`,
         `ALTER TABLE brivu_sessions ADD COLUMN worker_id TEXT`,
         `ALTER TABLE brivu_sessions ADD COLUMN business_owner_email TEXT`,
         `ALTER TABLE brivu_sessions ADD COLUMN branch_id TEXT`,
@@ -1214,6 +1219,113 @@ export function parseWorkerRow(row: any, businessType?: any): BusinessWorker {
   };
 }
 
+const BRANCH_ACCOUNT_CRUD_PERMS: AdminCrudPermissions = {
+  view: true,
+  add: true,
+  edit: true,
+  delete: true,
+};
+
+export function sanitizeBranchDoc(raw: any): BusinessBranch | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const clean: any = { ...raw };
+  const hadPassword = Boolean(clean.hasPassword || clean.password_hash || clean.passwordHash);
+  delete clean.password;
+  delete clean.passwordHash;
+  delete clean.passwordSalt;
+  delete clean.password_hash;
+  delete clean.password_salt;
+  if (typeof clean.email === 'string') {
+    const em = clean.email.trim().toLowerCase();
+    clean.email = em || undefined;
+  }
+  clean.hasPassword = hadPassword;
+  return clean as BusinessBranch;
+}
+
+export async function resolveBranchAssignmentForOwner(
+  db: any,
+  ownerEmail: string,
+  sessionUserEmail: string,
+  branchId?: string | null
+): Promise<{
+  found: boolean;
+  deactivated?: boolean;
+  branch?: BusinessBranch;
+  permissions?: AdminCrudPermissions;
+}> {
+  const cleanOwner = String(ownerEmail || '').toLowerCase().trim();
+  const cleanEmail = String(sessionUserEmail || '').toLowerCase().trim();
+  const cleanBranchId = String(branchId || '').trim().replace(/^branch:/, '');
+  if (!db || !cleanOwner || !cleanEmail || cleanOwner === cleanEmail) {
+    return { found: false };
+  }
+  try {
+    let row: any = null;
+    if (cleanBranchId) {
+      row = await db
+        .prepare(`SELECT id, name, email, is_active, password_hash, branch_json FROM branches WHERE id = ? AND LOWER(user_email) = ? LIMIT 1`)
+        .bind(cleanBranchId, cleanOwner)
+        .first()
+        .catch(() => null);
+    }
+    if (!row) {
+      row = await db
+        .prepare(`SELECT id, name, email, is_active, password_hash, branch_json FROM branches WHERE LOWER(user_email) = ? AND LOWER(email) = ? LIMIT 1`)
+        .bind(cleanOwner, cleanEmail)
+        .first()
+        .catch(() => null);
+    }
+    if (row) {
+      const parsed = safeParseJson<any>(row.branch_json, {}) || {};
+      const rowEmail = String(row.email || parsed.email || '').toLowerCase().trim();
+      if (rowEmail !== cleanEmail) {
+        return { found: false, deactivated: true };
+      }
+      if (Number(row.is_active) === 0 || parsed.isActive === false) {
+        return { found: true, deactivated: true };
+      }
+      const doc = sanitizeBranchDoc({
+        ...parsed,
+        id: String(row.id || parsed.id),
+        name: String(row.name || parsed.name || 'Branch'),
+        email: rowEmail,
+        isActive: true,
+        hasPassword: Boolean(row.password_hash || parsed.hasPassword),
+      });
+      if (!doc) return { found: false };
+      return { found: true, branch: doc, permissions: BRANCH_ACCOUNT_CRUD_PERMS };
+    }
+    // Fallback to cloud backup snapshot if branch has not yet synced into D1 branches table
+    const backupRow: any = await db
+      .prepare('SELECT backup_data FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+      .bind(cleanOwner)
+      .first()
+      .catch(() => null);
+    if (backupRow?.backup_data) {
+      const bParsed = safeParseJson<any>(backupRow.backup_data, {});
+      const list: any[] = Array.isArray(bParsed?.branches)
+        ? bParsed.branches
+        : Array.isArray(bParsed?.backupData?.branches)
+        ? bParsed.backupData.branches
+        : [];
+      const found = list.find((item: any) => {
+        if (!item) return false;
+        const em = String(item.email || '').toLowerCase().trim();
+        if (em !== cleanEmail) return false;
+        if (cleanBranchId && String(item.id || '') !== cleanBranchId) return false;
+        return true;
+      });
+      if (found) {
+        if (found.isActive === false) return { found: true, deactivated: true };
+        const doc = sanitizeBranchDoc({ ...found, email: cleanEmail });
+        if (doc) return { found: true, branch: doc, permissions: BRANCH_ACCOUNT_CRUD_PERMS };
+      }
+    }
+  } catch {}
+  return { found: false };
+}
+
 export async function resolveActorContext(
   request: Request,
   db: any,
@@ -1347,6 +1459,48 @@ export async function resolveActorContext(
   }
 
   if (isAssignedAdminSession && sessionOwnerEmail) {
+    const rawAdminMemberId = String(sess.admin_member_id || '').trim();
+    if (rawAdminMemberId.startsWith('branch:')) {
+      const branchRes = await resolveBranchAssignmentForOwner(
+        db,
+        sessionOwnerEmail,
+        sessionUserEmail,
+        rawAdminMemberId.slice('branch:'.length) || sess.branch_id
+      );
+      if (!branchRes.found || branchRes.deactivated || !branchRes.branch || !branchRes.permissions) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Your branch access has been deactivated or removed by the business owner.',
+        };
+      }
+      const touch = db
+        .prepare('UPDATE brivu_sessions SET last_seen_at = ?, expires_at = ? WHERE id = ?')
+        .bind(nowMs, Math.min(nowMs + deps.sessionInactivityMs, createdAt + deps.sessionMaxAgeMs), sess.id)
+        .run()
+        .catch(() => {});
+      if (ctx?.waitUntil) ctx.waitUntil(touch);
+
+      return {
+        ok: true,
+        sessionId: String(sess.id),
+        ownerEmail: sessionOwnerEmail,
+        isOwner: false,
+        isAssignedAdmin: true,
+        isBranchAccount: true,
+        adminPermissions: branchRes.permissions,
+        actorId: rawAdminMemberId,
+        actorName: branchRes.branch.name || sessionUserEmail,
+        actorRole: 'Branch Manager',
+        branchId: branchRes.branch.id,
+        branchName: branchRes.branch.name,
+        departmentIds: [],
+        permissions: buildAdminOrderPermissions(branchRes.permissions),
+        allowedPages: buildAdminAllowedPages(branchRes.permissions),
+        qrPermissions: buildAdminQrPermissions(branchRes.permissions),
+      };
+    }
+
     const adminRes = await resolveAdminAssignmentForOwner(db, sessionOwnerEmail, sessionUserEmail);
     if (!adminRes.found || adminRes.deactivated || !adminRes.permissions || !adminRes.member) {
       return {
@@ -2412,7 +2566,7 @@ function buildPublicCatalogSnapshot(params: {
   qrPage: any;
   activeRoomOrders: BusinessOrder[];
 }): {
-  menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number }>;
+  menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number; parentCategoryId?: string }>;
   menuItems: PublicCustomerMenuItem[];
   rooms: PublicCustomerRoom[];
   services: PublicCustomerService[];
@@ -2452,6 +2606,8 @@ function buildPublicCatalogSnapshot(params: {
     if (!m || m.isAvailable === false) continue;
     const catObj = catById.get(m.categoryId);
     const catName = String(m.categoryName || catObj?.name || 'Menu').trim();
+    const catPath = getCategoryPathNames(m.categoryId, activeCategories);
+    const finalCatPath = catPath.length > 0 ? catPath : catName ? [catName] : ['Menu'];
     const normName = String(m.name || '').trim().toLowerCase();
     const matchedQr = (m.qrMenuItemId && qrItemById.get(m.qrMenuItemId)) || qrItemByName.get(normName);
     const activePromo = matchedQr && isQrItemPromoActiveNow(matchedQr);
@@ -2463,6 +2619,7 @@ function buildPublicCatalogSnapshot(params: {
       menuItemId: m.id,
       categoryId: m.categoryId || undefined,
       categoryName: catName,
+      categoryPath: finalCatPath,
       name: m.name,
       description: m.description || matchedQr?.description || undefined,
       price: Number(m.price || 0),
@@ -2503,6 +2660,9 @@ function buildPublicCatalogSnapshot(params: {
       source: 'qr_item',
       menuItemId: String(qItem.id),
       categoryName: catName,
+      categoryPath: catName.includes(' › ')
+        ? catName.split(' › ').map((s) => s.trim()).filter(Boolean)
+        : [catName],
       name: String(qItem.name),
       description: qItem.description ? String(qItem.description) : undefined,
       price: Number(qItem.price || 0),
@@ -2514,12 +2674,13 @@ function buildPublicCatalogSnapshot(params: {
     });
   }
 
-  const menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number }> = [
+  const menuCategories: Array<{ id: string; name: string; kind?: string; sortOrder: number; parentCategoryId?: string }> = [
     ...activeCategories.map((c) => ({
       id: c.id,
       name: c.name,
       kind: c.kind,
       sortOrder: Number(c.sortOrder || 99),
+      parentCategoryId: normalizeParentId(c.parentCategoryId),
     })),
     ...Array.from(extraCatNames).map((name, idx) => ({
       id: `qrcat_${idx}_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
@@ -3930,14 +4091,29 @@ export async function handleHospitalityApiRequest(
 
     if (path === '/api/branches' && method === 'GET') {
       const rows: any = await db
-        .prepare('SELECT branch_json FROM branches WHERE LOWER(user_email) = ? ORDER BY name ASC')
+        .prepare('SELECT id, name, email, is_active, password_hash, branch_json FROM branches WHERE LOWER(user_email) = ? ORDER BY name ASC')
         .bind(actor.ownerEmail)
         .all();
-      let branches = (rows?.results || []).map((r: any) => safeParseJson(r.branch_json, null)).filter(Boolean);
-      if (!actor.isOwner && actor.branchId && actor.branchId !== 'all') {
+      let branches = (rows?.results || [])
+        .map((r: any) => {
+          const parsed = safeParseJson<any>(r.branch_json, null);
+          if (!parsed) return null;
+          return sanitizeBranchDoc({
+            ...parsed,
+            email: r.email || parsed.email,
+            isActive: Number(r.is_active) !== 0 && parsed.isActive !== false,
+            hasPassword: Boolean(r.password_hash || parsed.hasPassword),
+          });
+        })
+        .filter(Boolean) as BusinessBranch[];
+      if (!actor.isOwner && actor.branchId && actor.branchId !== 'all' && actor.branchId !== 'main') {
         branches = branches.filter((b: BusinessBranch) => b.id === actor.branchId);
       }
       return jsonResp({ ok: true, success: true, branches }, 200, cors);
+    }
+
+    if (actor.isBranchAccount) {
+      return jsonResp({ ok: false, error: 'Branch accounts cannot create, edit, or delete branches.' }, 403, cors);
     }
 
     if (!actor.isOwner && !hasActorPerm(actor, 'manageWorkers')) {
@@ -3948,25 +4124,85 @@ export async function handleHospitalityApiRequest(
       const body: any = await request.json().catch(() => ({}));
       const b = body?.branch || body;
       if (!b?.name) return jsonResp({ ok: false, error: 'Branch name is required.' }, 400, cors);
+      const rawEmail = typeof b.email === 'string' ? b.email.trim().toLowerCase() : '';
+      if (rawEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+          return jsonResp({ ok: false, error: 'Please enter a valid branch email address.' }, 400, cors);
+        }
+        if (rawEmail === actor.ownerEmail) {
+          return jsonResp({ ok: false, error: 'Branch email must be different from the main account email.' }, 400, cors);
+        }
+      }
       const nowIso = new Date().toISOString();
-      const doc: BusinessBranch = {
+      const targetId = String(b.id || `br_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const existingRow: any = await db
+        .prepare('SELECT id, user_email, email, password_hash, password_salt FROM branches WHERE id = ? LIMIT 1')
+        .bind(targetId)
+        .first()
+        .catch(() => null);
+      if (existingRow && String(existingRow.user_email || '').toLowerCase().trim() !== actor.ownerEmail) {
+        return jsonResp({ ok: false, error: 'Forbidden: branch belongs to another account.' }, 403, cors);
+      }
+      if (rawEmail) {
+        const dupRow: any = await db
+          .prepare('SELECT id FROM branches WHERE LOWER(email) = ? AND LOWER(user_email) = ? AND id != ? LIMIT 1')
+          .bind(rawEmail, actor.ownerEmail, targetId)
+          .first()
+          .catch(() => null);
+        if (dupRow) {
+          return jsonResp({ ok: false, error: 'Another branch is already using that email address.' }, 409, cors);
+        }
+      }
+
+      const rawPassword = typeof body?.password === 'string' ? body.password.trim() : '';
+      let passwordHash: string | null = existingRow?.password_hash ? String(existingRow.password_hash) : null;
+      let passwordSalt: string | null = existingRow?.password_salt ? String(existingRow.password_salt) : null;
+      if (rawPassword) {
+        if (rawPassword.length < 6) {
+          return jsonResp({ ok: false, error: 'Branch login password must be at least 6 characters.' }, 400, cors);
+        }
+        const hashed = await deps.hashPasswordPBKDF2(rawPassword);
+        passwordHash = hashed.hashHex;
+        passwordSalt = hashed.saltHex;
+      }
+
+      const sanitized = sanitizeBranchDoc({
         ...b,
-        id: String(b.id || `br_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
+        id: targetId,
+        email: rawEmail || undefined,
         isActive: b.isActive !== false,
+        hasPassword: Boolean(passwordHash),
         createdAt: b.createdAt || nowIso,
         updatedAt: nowIso,
-      };
+      })!;
+
       await db
         .prepare(`
-          INSERT INTO branches (id, user_email, name, code, address, phone, is_default, is_active, branch_json, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO branches (id, user_email, name, code, address, phone, email, password_hash, password_salt, is_default, is_active, branch_json, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             name = excluded.name, code = excluded.code, address = excluded.address, phone = excluded.phone,
+            email = excluded.email, password_hash = excluded.password_hash, password_salt = excluded.password_salt,
             is_default = excluded.is_default, is_active = excluded.is_active, branch_json = excluded.branch_json, updated_at = excluded.updated_at
         `)
-        .bind(doc.id, actor.ownerEmail, doc.name, doc.code || null, doc.address || null, doc.phone || null, doc.isDefault ? 1 : 0, doc.isActive ? 1 : 0, JSON.stringify(doc), doc.createdAt, nowIso)
+        .bind(
+          sanitized.id,
+          actor.ownerEmail,
+          sanitized.name,
+          sanitized.code || null,
+          sanitized.address || null,
+          sanitized.phone || null,
+          rawEmail || null,
+          passwordHash,
+          passwordSalt,
+          sanitized.isDefault ? 1 : 0,
+          sanitized.isActive ? 1 : 0,
+          JSON.stringify(sanitized),
+          sanitized.createdAt,
+          nowIso
+        )
         .run();
-      return jsonResp({ ok: true, success: true, branch: doc }, 200, cors);
+      return jsonResp({ ok: true, success: true, branch: sanitized }, 200, cors);
     }
 
     const branchId = decodeURIComponent(path.replace('/api/branches/', '').trim());
@@ -3974,6 +4210,7 @@ export async function handleHospitalityApiRequest(
       if (actor.isAssignedAdmin && !actor.adminPermissions?.delete) {
         return jsonResp({ ok: false, error: 'Permission denied: admin Delete permission required to delete branches.' }, 403, cors);
       }
+      await db.prepare('DELETE FROM brivu_sessions WHERE branch_id = ? AND admin_member_id = ? AND LOWER(business_owner_email) = ?').bind(branchId, `branch:${branchId}`, actor.ownerEmail).run().catch(() => {});
       await db.prepare('DELETE FROM branches WHERE id = ? AND LOWER(user_email) = ?').bind(branchId, actor.ownerEmail).run();
       return jsonResp({ ok: true, success: true, deletedId: branchId }, 200, cors);
     }

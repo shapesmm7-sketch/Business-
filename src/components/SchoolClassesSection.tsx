@@ -28,6 +28,7 @@ import {
   SectorRecord,
 } from '../types';
 import { StorageService } from '../services/storage';
+import { getClassSubjects, getSchoolSubjects } from './school/schoolShared';
 import { matchesYearFilter } from './YearFilterButton';
 import { isDateInSchoolTerm } from './SchoolTermBar';
 
@@ -102,7 +103,9 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
   onRecordsChanged,
   showToast,
 }) => {
-  const workers: BusinessWorker[] = useMemo(() => StorageService.getWorkers(), [records]);
+  const workers: BusinessWorker[] = useMemo(() => StorageService.getWorkers().filter((w) => w && w.isActive !== false), [records]);
+  const masterSubjects = useMemo(() => getSchoolSubjects(), [records]);
+  const masterSubjectNames = useMemo(() => masterSubjects.map((s) => s.name), [masterSubjects]);
 
   const [mainSubView, setMainSubView] = useState<MainSubView>('classes');
   const [searchQuery, setSearchQuery] = useState('');
@@ -124,6 +127,7 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
   const [formStudentCount, setFormStudentCount] = useState('');
   const [formLevel, setFormLevel] = useState('Primary');
   const [formClassNotes, setFormClassNotes] = useState('');
+  const [formClassSubjects, setFormClassSubjects] = useState<string[]>([]);
   const [formTeachers, setFormTeachers] = useState<SchoolClassTeacher[]>([createEmptyTeacherRow()]);
   const [classFormError, setClassFormError] = useState<string | null>(null);
 
@@ -318,7 +322,8 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
     setFormStudentCount('');
     setFormLevel('Primary');
     setFormClassNotes('');
-    setFormTeachers([createEmptyTeacherRow()]);
+    setFormClassSubjects([]);
+    setFormTeachers([]);
     setClassFormError(null);
     setIsClassModalOpen(true);
   };
@@ -330,12 +335,9 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
     setFormStudentCount(rec.quantity !== undefined ? String(rec.quantity) : '');
     setFormLevel(rec.category || 'Primary');
     setFormClassNotes(rec.notes || '');
+    setFormClassSubjects(getClassSubjects(rec));
     const existingTeachers = Array.isArray(rec.classTeachers) ? rec.classTeachers : [];
-    setFormTeachers(
-      existingTeachers.length > 0
-        ? existingTeachers.map((t) => ({ ...t }))
-        : [createEmptyTeacherRow()]
-    );
+    setFormTeachers(existingTeachers.map((t) => ({ ...t })));
     setClassFormError(null);
     setIsClassModalOpen(true);
   };
@@ -360,19 +362,30 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
       const hasAny = row.teacherName.trim() || row.subject.trim();
       if (!hasAny) continue;
       if (!row.teacherName.trim()) {
-        setClassFormError('Please enter the teacher name for every subject row.');
+        setClassFormError('Please select a teacher from School Staff for every row.');
+        return;
+      }
+      if (!row.subject.trim()) {
+        setClassFormError('Please select a subject for every teacher row.');
         return;
       }
       cleanTeachers.push({
         id: row.id,
         workerId: row.workerId || undefined,
         teacherName: row.teacherName.trim(),
-        subject: row.subject.trim() || 'General',
+        subject: row.subject.trim(),
         entryTime: row.entryTime || '08:00',
         exitTime: row.exitTime || '09:00',
         days: row.days?.trim() || undefined,
       });
     }
+
+    const combinedSubjects = Array.from(
+      new Set([
+        ...formClassSubjects.map((s) => s.trim()).filter(Boolean),
+        ...cleanTeachers.map((t) => t.subject).filter((s) => s && s.toLowerCase() !== 'general'),
+      ])
+    ).sort((a, b) => a.localeCompare(b));
 
     const now = new Date().toISOString();
     const today = now.split('T')[0];
@@ -387,6 +400,10 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
       unit: 'students',
       classTeachers: cleanTeachers,
       teacherLessonLogs: editingClass?.teacherLessonLogs || [],
+      schoolMeta: {
+        ...(editingClass?.schoolMeta || {}),
+        subjects: combinedSubjects,
+      },
       date: editingClass?.date || today,
       status: editingClass?.status || 'Active',
       notes: formClassNotes.trim() || undefined,
@@ -432,11 +449,11 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
     e.preventDefault();
     if (!teacherModalTargetClass) return;
     if (!tName.trim()) {
-      setTeacherFormError('Please enter or select the teacher name.');
+      setTeacherFormError('Please select a teacher from School Staff.');
       return;
     }
     if (!tSubject.trim()) {
-      setTeacherFormError('Please enter the subject taught.');
+      setTeacherFormError('Please select a subject from the Subjects list.');
       return;
     }
 
@@ -657,6 +674,18 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
               )}
               {rec.notes && (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">{rec.notes}</p>
+              )}
+              {getClassSubjects(rec).length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-2">
+                  {getClassSubjects(rec).map((subj) => (
+                    <span
+                      key={subj}
+                      className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold border border-indigo-200/70 dark:border-indigo-800/60"
+                    >
+                      {subj}
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -1479,38 +1508,118 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                   </div>
                 </div>
 
-                {/* Teachers Teaching This Class */}
+                {/* Subjects Taught in This Class (picked from Home -> Subjects) */}
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="block font-extrabold text-slate-800 dark:text-slate-200">
+                        Subjects for This Class
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Pick all subjects taught in this class (e.g. English, Math, Science)
+                      </span>
+                    </div>
+                    {formClassSubjects.length > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[10px] font-extrabold shrink-0">
+                        {formClassSubjects.length} selected
+                      </span>
+                    )}
+                  </div>
+
+                  {masterSubjectNames.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-bold flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        Please first create the subjects in the <strong>Subjects</strong> section on the Home page, then come back and pick all subjects for this class.
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {masterSubjectNames.map((subj) => {
+                        const checked = formClassSubjects.some((s) => s.toLowerCase() === subj.toLowerCase());
+                        return (
+                          <label
+                            key={subj}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition ${
+                              checked
+                                ? 'bg-[#EAF6EC] dark:bg-emerald-950/60 border-[#0E6A33] text-[#0E6A33] dark:text-emerald-300'
+                                : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setFormClassSubjects((prev) =>
+                                  e.target.checked
+                                    ? [...prev.filter((s) => s.toLowerCase() !== subj.toLowerCase()), subj]
+                                    : prev.filter((s) => s.toLowerCase() !== subj.toLowerCase())
+                                );
+                              }}
+                              className="rounded accent-[#0E6A33]"
+                            />
+                            <span>{subj}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Teachers Teaching This Class (picked from School Staff & Class Subjects) */}
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
                       <span className="block font-extrabold text-slate-800 dark:text-slate-200">
-                        Teachers & Subjects for This Class
+                        Teachers &amp; Lesson Times
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        Add teachers, their subjects, time entering and time moving out
+                        Choose teachers from School Staff and assign their subject &amp; lesson times
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setFormTeachers((prev) => [...prev, createEmptyTeacherRow()])}
-                      className="px-2.5 py-1.5 rounded-lg bg-[#EAF6EC] dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Teacher</span>
-                    </button>
+                    {workers.length > 0 && (masterSubjectNames.length > 0 || formClassSubjects.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setFormTeachers((prev) => [...prev, createEmptyTeacherRow()])}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#EAF6EC] dark:bg-emerald-950/60 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-extrabold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Teacher</span>
+                      </button>
+                    )}
                   </div>
 
+                  {workers.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-bold flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        Please first add teachers in the <strong>School Staff</strong> section, then come back and choose them here.
+                      </span>
+                    </div>
+                  ) : null}
+
                   <div className="space-y-2.5">
-                    {formTeachers.map((row, idx) => (
-                      <div
-                        key={row.id}
-                        className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                            Teacher #{idx + 1}
-                          </span>
-                          {formTeachers.length > 1 && (
+                    {formTeachers.map((row, idx) => {
+                      const availableSubjForRow = formClassSubjects.length > 0 ? formClassSubjects : masterSubjectNames;
+                      const isLegacyTeacher =
+                        Boolean(row.teacherName) &&
+                        !workers.some(
+                          (w) =>
+                            w.id === row.workerId ||
+                            w.name.trim().toLowerCase() === row.teacherName.trim().toLowerCase()
+                        );
+                      const isLegacySubj =
+                        Boolean(row.subject) &&
+                        !availableSubjForRow.some((s) => s.toLowerCase() === row.subject.trim().toLowerCase());
+                      return (
+                        <div
+                          key={row.id}
+                          className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 space-y-2"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                              Teacher #{idx + 1}
+                            </span>
                             <button
                               type="button"
                               onClick={() =>
@@ -1521,60 +1630,61 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                               <X className="w-3.5 h-3.5" />
                               Remove
                             </button>
-                          )}
-                        </div>
+                          </div>
 
-                        {workers.length > 0 && (
-                          <select
-                            aria-label="Pick teacher from staff list"
-                            value={row.workerId || ''}
-                            onChange={(e) => {
-                              const picked = workers.find((w) => w.id === e.target.value);
-                              if (picked) {
-                                handleUpdateTeacherRow(row.id, {
-                                  workerId: picked.id,
-                                  teacherName: picked.name,
-                                });
-                              } else {
-                                handleUpdateTeacherRow(row.id, { workerId: '' });
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              aria-label="Choose teacher from School Staff"
+                              value={
+                                row.workerId ||
+                                workers.find((w) => w.name.trim().toLowerCase() === row.teacherName.trim().toLowerCase())?.id ||
+                                (isLegacyTeacher ? `__legacy__:${row.teacherName}` : '')
                               }
-                            }}
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200"
-                          >
-                            <option value="">Pick from School Staff (or type below)...</option>
-                            {workers.map((w) => (
-                              <option key={w.id} value={w.id}>
-                                {w.name}{w.role ? ` (${w.role})` : ''}
-                              </option>
-                            ))}
-                          </select>
-                        )}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val.startsWith('__legacy__:')) {
+                                  return;
+                                }
+                                const picked = workers.find((w) => w.id === val);
+                                handleUpdateTeacherRow(row.id, {
+                                  workerId: picked?.id || '',
+                                  teacherName: picked?.name || '',
+                                });
+                              }}
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white"
+                            >
+                              <option value="">Choose teacher from Staff...</option>
+                              {isLegacyTeacher && (
+                                <option value={`__legacy__:${row.teacherName}`}>
+                                  {row.teacherName} (Legacy)
+                                </option>
+                              )}
+                              {workers.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name}{w.role ? ` (${w.role})` : ''}
+                                </option>
+                              ))}
+                            </select>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            value={row.teacherName}
-                            onChange={(e) =>
-                              handleUpdateTeacherRow(row.id, {
-                                teacherName: e.target.value,
-                                workerId: undefined,
-                              })
-                            }
-                            placeholder="Teacher Name (e.g. Tr. David)"
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                          />
-                          <input
-                            type="text"
-                            value={row.subject}
-                            onChange={(e) =>
-                              handleUpdateTeacherRow(row.id, { subject: e.target.value })
-                            }
-                            placeholder="Subject (e.g. Mathematics)"
-                            className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold"
-                          />
-                        </div>
+                            <select
+                              aria-label="Choose subject for teacher"
+                              value={row.subject}
+                              onChange={(e) => handleUpdateTeacherRow(row.id, { subject: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white"
+                            >
+                              <option value="">Choose subject...</option>
+                              {isLegacySubj && (
+                                <option value={row.subject}>{row.subject} (Legacy)</option>
+                              )}
+                              {availableSubjForRow.map((subj) => (
+                                <option key={subj} value={subj}>
+                                  {subj}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
 
-                        <div className="grid grid-cols-2 gap-2">
+                          <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[10px] font-bold text-slate-500 dark:text-slate-400 mb-0.5">
                               Time Enters Class
@@ -1601,9 +1711,10 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                               className="w-full px-2.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-bold"
                             />
                           </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1675,56 +1786,84 @@ export const SchoolClassesSection: React.FC<SchoolClassesSectionProps> = ({
                 </div>
               )}
 
-              {workers.length > 0 && (
-                <div>
-                  <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    Pick from Staff (Optional)
-                  </label>
+              <div>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  Teacher (from School Staff) <span className="text-rose-500">*</span>
+                </label>
+                {workers.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-bold flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      Please first add teachers in the <strong>School Staff</strong> section, then come back and choose them here.
+                    </span>
+                  </div>
+                ) : (
                   <select
-                    value={tWorkerId}
+                    value={
+                      tWorkerId ||
+                      workers.find((w) => w.name.trim().toLowerCase() === tName.trim().toLowerCase())?.id ||
+                      ''
+                    }
                     onChange={(e) => {
-                      setTWorkerId(e.target.value);
                       const w = workers.find((item) => item.id === e.target.value);
-                      if (w) setTName(w.name);
+                      setTWorkerId(w?.id || '');
+                      setTName(w?.name || '');
                     }}
                     className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                    required
                   >
-                    <option value="">Type manually or select staff...</option>
+                    <option value="">Choose teacher from School Staff...</option>
+                    {editingTeacherSlot &&
+                      tName &&
+                      !workers.some((w) => w.name.trim().toLowerCase() === tName.trim().toLowerCase()) && (
+                        <option value="">{tName} (Legacy)</option>
+                      )}
                     {workers.map((w) => (
                       <option key={w.id} value={w.id}>
                         {w.name}{w.role ? ` (${w.role})` : ''}
                       </option>
                     ))}
                   </select>
-                </div>
-              )}
-
-              <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Teacher Name <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  type="text"
-                  value={tName}
-                  onChange={(e) => setTName(e.target.value)}
-                  placeholder="e.g. Tr. Sarah Namukasa"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
-                  required
-                />
+                )}
               </div>
 
               <div>
                 <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
                   Subject Taught <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  value={tSubject}
-                  onChange={(e) => setTSubject(e.target.value)}
-                  placeholder="e.g. English, Mathematics, Biology"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
-                  required
-                />
+                {(() => {
+                  const classSubjs = getClassSubjects(teacherModalTargetClass);
+                  const subjChoices = classSubjs.length > 0 ? classSubjs : masterSubjectNames;
+                  if (subjChoices.length === 0) {
+                    return (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-bold flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          Please first create subjects in the <strong>Subjects</strong> section on the Home page, then assign them here.
+                        </span>
+                      </div>
+                    );
+                  }
+                  const hasLegacy =
+                    Boolean(tSubject) &&
+                    !subjChoices.some((s) => s.toLowerCase() === tSubject.trim().toLowerCase());
+                  return (
+                    <select
+                      value={tSubject}
+                      onChange={(e) => setTSubject(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-semibold"
+                      required
+                    >
+                      <option value="">Choose subject...</option>
+                      {hasLegacy && <option value={tSubject}>{tSubject} (Legacy)</option>}
+                      {subjChoices.map((subj) => (
+                        <option key={subj} value={subj}>
+                          {subj}
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

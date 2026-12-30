@@ -116,6 +116,8 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
   const [brLocation, setBrLocation] = useState('');
   const [brPhone, setBrPhone] = useState('');
   const [brAddress, setBrAddress] = useState('');
+  const [brEmail, setBrEmail] = useState('');
+  const [brPassword, setBrPassword] = useState('');
   const [brActive, setBrActive] = useState(true);
   const [brDefault, setBrDefault] = useState(false);
   const [pendingBranchSwitch, setPendingBranchSwitch] = useState<{
@@ -257,8 +259,38 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       );
       return;
     }
+    if (StorageService.isBranchLockedAccount()) {
+      showToast('Branch accounts cannot create or edit branches.');
+      return;
+    }
     if (!brName.trim()) {
       showToast('Branch name is required.');
+      return;
+    }
+    const cleanEmail = brEmail.trim().toLowerCase();
+    if (cleanEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        showToast('Please enter a valid branch login email.');
+        return;
+      }
+      const ownerEmail = String(StorageService.getAuthUser()?.email || '').trim().toLowerCase();
+      if (ownerEmail && cleanEmail === ownerEmail) {
+        showToast('Branch email must be different from your main account email.');
+        return;
+      }
+      const dup = branches.find((b) => b.id !== editingBranchId && b.email && b.email.trim().toLowerCase() === cleanEmail);
+      if (dup) {
+        showToast(`Email is already assigned to branch "${dup.name}".`);
+        return;
+      }
+    }
+    const cleanPw = brPassword.trim();
+    if (cleanPw && cleanPw.length < 6) {
+      showToast('Branch login password must be at least 6 characters.');
+      return;
+    }
+    if (cleanPw && !cleanEmail) {
+      showToast('Enter a branch login email before setting a branch password.');
       return;
     }
     const now = new Date().toISOString();
@@ -269,6 +301,8 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
       location: brLocation.trim() || undefined,
       phone: brPhone.trim() || undefined,
       address: brAddress.trim() || undefined,
+      email: cleanEmail || undefined,
+      hasPassword: cleanPw ? true : existing?.hasPassword,
       isDefault: brDefault,
       isActive: brActive,
       createdAt: existing?.createdAt || now,
@@ -276,7 +310,7 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
     };
     StorageService.saveBranch(branch);
     if (StorageService.getAuthSession()?.sessionToken) {
-      CloudflareService.saveBranchToD1(branch).catch(() => {});
+      CloudflareService.saveBranchToD1(branch, cleanPw ? { password: cleanPw } : undefined).catch(() => {});
     }
     StorageService.logActivity({
       module: 'Branches',
@@ -285,6 +319,8 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
     });
     setShowBranchForm(false);
     setEditingBranchId(null);
+    setBrEmail('');
+    setBrPassword('');
     reloadAll();
     showToast(editingBranchId ? 'Branch updated.' : 'Branch created.');
   };
@@ -747,6 +783,33 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
 
   // 3. BRANCHES
   if (feature === 'branches') {
+    const isBranchLocked = StorageService.isBranchLockedAccount();
+    if (isBranchLocked) {
+      const currentBranch = branches[0] || {
+        id: activeBranchId,
+        name: StorageService.getAuthUser()?.branchName || 'Assigned Branch',
+        email: StorageService.getAuthUser()?.email,
+      };
+      return (
+        <div className="space-y-4">
+          <div className="bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-2xl p-4 space-y-2">
+            <div className="flex items-center gap-2">
+              <Building2 className="w-4 h-4 text-[#0E6A33] dark:text-emerald-300" />
+              <span className="text-xs font-black uppercase tracking-wider text-[#0E6A33] dark:text-emerald-300">
+                Your Assigned Branch
+              </span>
+            </div>
+            <div className="text-base font-black text-slate-900 dark:text-white">{currentBranch.name}</div>
+            {currentBranch.email && (
+              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">{currentBranch.email}</div>
+            )}
+            <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              This account is locked to this branch and shares the main branch&apos;s subscription plan and cloud storage. Only the main account can switch or create branches.
+            </p>
+          </div>
+        </div>
+      );
+    }
     if (!StorageService.canUseBranches()) {
       return (
         <div className="bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-900 rounded-3xl p-6 text-center space-y-4 shadow-xs">
@@ -831,6 +894,8 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 setBrLocation('');
                 setBrPhone('');
                 setBrAddress('');
+                setBrEmail('');
+                setBrPassword('');
                 setBrActive(true);
                 setBrDefault(branches.length === 0);
                 setShowBranchForm(true);
@@ -885,7 +950,24 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                 placeholder="Street Address"
                 className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
               />
+              <input
+                type="email"
+                value={brEmail}
+                onChange={(e) => setBrEmail(e.target.value)}
+                placeholder="Branch Login Email (optional)"
+                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+              />
+              <input
+                type="password"
+                value={brPassword}
+                onChange={(e) => setBrPassword(e.target.value)}
+                placeholder={editingBranchId ? 'New Login Password (leave blank to keep)' : 'Branch Login Password (optional)'}
+                className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white"
+              />
             </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Assign a branch email so this branch can sign in with Google or password and see only its own records, while sharing your main subscription plan and cloud storage. It will not be able to switch or create branches.
+            </p>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-4">
                 <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer">
@@ -941,6 +1023,11 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                     )}
                     {b.phone && <span>Tel: {b.phone}</span>}
                     {b.address && <span>{b.address}</span>}
+                    {b.email && (
+                      <span className="text-[#0E6A33] dark:text-emerald-300 font-bold">
+                        Login: {b.email}{b.hasPassword ? ' (Password set)' : ' (Google sign-in)'}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -966,6 +1053,8 @@ export const MoreFeaturesInventoryPanel: React.FC<MoreFeaturesInventoryPanelProp
                         setBrLocation(b.location || '');
                         setBrPhone(b.phone || '');
                         setBrAddress(b.address || '');
+                        setBrEmail(b.email || '');
+                        setBrPassword('');
                         setBrActive(b.isActive !== false);
                         setBrDefault(Boolean(b.isDefault));
                         setShowBranchForm(true);

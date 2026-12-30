@@ -28,6 +28,8 @@ import { SchoolTermBar, useSchoolTerms, isDateInSchoolTerm } from './SchoolTermB
 import { YearFilterBar, getYearFilterOptions, matchesYearFilter } from './YearFilterButton';
 import { BodaBodaSection } from './BodaBodaSection';
 import { SchoolClassesSection } from './SchoolClassesSection';
+import { SchoolSubjectsSection } from './school/SchoolSubjectsSection';
+import { normalizeClassName } from './school/schoolShared';
 import { PharmacyBatchExpirySection } from './PharmacyBatchExpirySection';
 import { PhoneInputField } from './PhoneInputField';
 
@@ -199,7 +201,21 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
 
   const isBodaBodaSection = typeConfig.id === 'transport-logistics' && activeSpec.key === 'bodaboda';
   const isSchoolClassesSection = isSchoolSector && activeSpec.key === 'notices';
+  const isSchoolSubjectsSection = isSchoolSector && activeSpec.key === 'subjects';
   const isPharmacyBatchesSection = typeConfig.id === 'pharmacy-drug-shop' && activeSpec.key === 'batches';
+
+  const schoolClassRecords = useMemo(
+    () => (isSchoolSector ? records.filter((r) => r.sectionKey === 'notices') : []),
+    [isSchoolSector, records]
+  );
+  const schoolClassOptions = useMemo(
+    () =>
+      schoolClassRecords
+        .map((c) => normalizeClassName(c))
+        .filter(Boolean)
+        .sort((a, b) => a.localeCompare(b)),
+    [schoolClassRecords]
+  );
 
   const availableYears = useMemo(
     () =>
@@ -342,6 +358,16 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
     if (!formTitle.trim()) {
       setFormError(`Please enter ${activeSpec.titleLabel.toLowerCase()}.`);
       return;
+    }
+    if (isSchoolStudentSection) {
+      if (schoolClassOptions.length === 0) {
+        setFormError('Please first create a class in Classes & Teachers, then come back and choose this student\'s class here.');
+        return;
+      }
+      if (!formSubtitle.trim()) {
+        setFormError('Please select a class for this student.');
+        return;
+      }
     }
 
     const validAdditionalFees: AdditionalFeeItem[] = isSchoolStudentSection
@@ -530,7 +556,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
         )}
 
         {/* School Terms Filter & Setup Bar */}
-        {isSchoolSector && (
+        {isSchoolSector && !isSchoolSubjectsSection && (
           <SchoolTermBar
             terms={schoolTerms}
             activeTerm={activeSchoolTerm}
@@ -539,12 +565,14 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
         )}
 
         {/* Year Filter Bar (All Businesses & Sections) */}
-        <YearFilterBar
-          id="sector-year-filter"
-          selectedYear={yearFilter}
-          years={availableYears}
-          onChange={handleYearChange}
-        />
+        {!isSchoolSubjectsSection && (
+          <YearFilterBar
+            id="sector-year-filter"
+            selectedYear={yearFilter}
+            years={availableYears}
+            onChange={handleYearChange}
+          />
+        )}
 
         {isBodaBodaSection ? (
           <BodaBodaSection
@@ -565,6 +593,11 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             onResetYearFilter={() => handleYearChange('all')}
             activeSchoolTerm={activeSchoolTerm}
             schoolTerms={schoolTerms}
+            onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
+            showToast={showToast}
+          />
+        ) : isSchoolSubjectsSection ? (
+          <SchoolSubjectsSection
             onRecordsChanged={() => setRecords(StorageService.getSectorRecords(typeConfig.id))}
             showToast={showToast}
           />
@@ -978,15 +1011,48 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
                 {activeSpec.subtitleLabel && (
                   <div>
                     <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      {activeSpec.subtitleLabel}
+                      {activeSpec.subtitleLabel} {isSchoolStudentSection && <span className="text-rose-500">*</span>}
                     </label>
-                    <input
-                      type="text"
-                      value={formSubtitle}
-                      onChange={(e) => setFormSubtitle(e.target.value)}
-                      placeholder={activeSpec.subtitlePlaceholder || ''}
-                      className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
-                    />
+                    {isSchoolStudentSection ? (
+                      schoolClassOptions.length === 0 ? (
+                        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-bold flex items-start gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                          <span>
+                            Please first create the class in <strong>Classes &amp; Teachers</strong>, then come back and choose this student&apos;s class here.
+                          </span>
+                        </div>
+                      ) : (
+                        <select
+                          value={formSubtitle}
+                          onChange={(e) => {
+                            setFormSubtitle(e.target.value);
+                            if (formError) setFormError(null);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                          required
+                        >
+                          <option value="">Select class from list...</option>
+                          {editingRecord &&
+                            formSubtitle &&
+                            !schoolClassOptions.some((c) => c.toLowerCase() === formSubtitle.trim().toLowerCase()) && (
+                              <option value={formSubtitle}>{formSubtitle} (Legacy)</option>
+                            )}
+                          {schoolClassOptions.map((clsLabel) => (
+                            <option key={clsLabel} value={clsLabel}>
+                              {clsLabel}
+                            </option>
+                          ))}
+                        </select>
+                      )
+                    ) : (
+                      <input
+                        type="text"
+                        value={formSubtitle}
+                        onChange={(e) => setFormSubtitle(e.target.value)}
+                        placeholder={activeSpec.subtitlePlaceholder || ''}
+                        className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+                      />
+                    )}
                   </div>
                 )}
 

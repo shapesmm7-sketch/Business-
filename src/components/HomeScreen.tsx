@@ -123,7 +123,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         iconKind: spec.iconKind,
         onClick: () => openSectorScreen(targetScreen, targetSectionKey),
       };
-      if (targetScreen === 'sector-workspace' && targetSectionKey === 'students') {
+      if (
+        targetScreen === 'sector-workspace' &&
+        (targetSectionKey === 'students' || targetSectionKey === 'subjects')
+      ) {
         extraPeopleShortcuts.push(btn);
       } else {
         extraProductShortcuts.push(btn);
@@ -189,14 +192,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     ...remainingProductShortcuts,
   ];
 
-  // SECTION 2: MONEY (Expenses and Debts/Fees; Reports stays in the top featured card)
+  // SECTION 2: MONEY (Expenses and Debts/Fees; for Schools, Expenses lives in More Features)
   const moneyButtons: HomeGridButton[] = [
-    {
-      id: 'btn-home-shortcut-expenses',
-      label: hasCustomType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', lang) || 'Expenses'),
-      iconKind: 'expenses',
-      onClick: () => openInventoryTab('expense', 'money'),
-    },
+    ...(!isSchoolMode
+      ? [
+          {
+            id: 'btn-home-shortcut-expenses',
+            label: hasCustomType ? typeConfig.inventoryLabels.expensesTitle : (t('expenses', lang) || 'Expenses'),
+            iconKind: 'expenses' as CategoryPhotoKind,
+            onClick: () => openInventoryTab('expense', 'money'),
+          },
+        ]
+      : []),
     {
       id: 'btn-home-shortcut-debts',
       label: hasCustomType ? typeConfig.inventoryLabels.debtsTitle : (t('debtors', lang) || 'Debts'),

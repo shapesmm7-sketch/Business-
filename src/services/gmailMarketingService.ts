@@ -269,6 +269,17 @@ const SCHEDULES_STORAGE_KEY = 'briivu_gmail_schedules_v1';
 const NEWSLETTERS_STORAGE_KEY = 'briivu_gmail_newsletters_v1';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function getScopedGmailKey(baseKey: string): string {
+  try {
+    const raw = localStorage.getItem('brivu_active_branch_id_v1');
+    const parsed = raw ? JSON.parse(raw) : 'main';
+    const branchId = typeof parsed === 'string' && parsed.trim() ? parsed.trim() : 'main';
+    return branchId === 'main' || branchId === 'all' ? baseKey : `${baseKey}__branch_${branchId}`;
+  } catch {
+    return baseKey;
+  }
+}
+
 export type NewsletterBlockType = 'section' | 'highlight' | 'grid' | 'cta' | 'divider';
 export type NewsletterHeaderStyle = 'banner' | 'minimal' | 'dark';
 
@@ -1182,7 +1193,7 @@ function formatMoney(amount: number, currency: string): string {
 
 function readSavedSocialLinksSafe(): GmailSocialLink[] {
   try {
-    const raw = localStorage.getItem(SOCIAL_LINKS_STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedGmailKey(SOCIAL_LINKS_STORAGE_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -2120,7 +2131,7 @@ export async function readFileAsEmailAttachment(
 export const GmailMarketingService = {
   loadContacts(): GmailContact[] {
     try {
-      const raw = localStorage.getItem(CONTACTS_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(CONTACTS_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed.filter((c) => c && isValidEmail(c.email)) : [];
@@ -2131,7 +2142,7 @@ export const GmailMarketingService = {
 
   saveContacts(contacts: GmailContact[]): void {
     try {
-      localStorage.setItem(CONTACTS_STORAGE_KEY, JSON.stringify(contacts));
+      localStorage.setItem(getScopedGmailKey(CONTACTS_STORAGE_KEY), JSON.stringify(contacts));
     } catch {
       // Ignore storage quota errors
     }
@@ -2139,7 +2150,7 @@ export const GmailMarketingService = {
 
   loadSocialLinks(): GmailSocialLink[] {
     try {
-      const raw = localStorage.getItem(SOCIAL_LINKS_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(SOCIAL_LINKS_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
@@ -2152,7 +2163,7 @@ export const GmailMarketingService = {
 
   saveSocialLinks(links: GmailSocialLink[]): void {
     try {
-      localStorage.setItem(SOCIAL_LINKS_STORAGE_KEY, JSON.stringify(links));
+      localStorage.setItem(getScopedGmailKey(SOCIAL_LINKS_STORAGE_KEY), JSON.stringify(links));
     } catch {
       // Ignore storage quota errors
     }
@@ -2227,7 +2238,7 @@ export const GmailMarketingService = {
 
   loadSentLog(): GmailCampaignLog[] {
     try {
-      const raw = localStorage.getItem(SENT_LOG_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(SENT_LOG_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -2255,11 +2266,11 @@ export const GmailMarketingService = {
       idx >= 25 && item.htmlBody ? { ...item, htmlBody: undefined } : item
     );
     try {
-      localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(next));
+      localStorage.setItem(getScopedGmailKey(SENT_LOG_STORAGE_KEY), JSON.stringify(next));
     } catch {
       try {
         const slim = next.map((item) => ({ ...item, htmlBody: undefined }));
-        localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(slim));
+        localStorage.setItem(getScopedGmailKey(SENT_LOG_STORAGE_KEY), JSON.stringify(slim));
       } catch {
         // Ignore quota errors
       }
@@ -2269,11 +2280,11 @@ export const GmailMarketingService = {
 
   saveSentLog(list: GmailCampaignLog[]): GmailCampaignLog[] {
     try {
-      localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(list));
+      localStorage.setItem(getScopedGmailKey(SENT_LOG_STORAGE_KEY), JSON.stringify(list));
     } catch {
       try {
         const slim = list.map((item) => ({ ...item, htmlBody: undefined }));
-        localStorage.setItem(SENT_LOG_STORAGE_KEY, JSON.stringify(slim));
+        localStorage.setItem(getScopedGmailKey(SENT_LOG_STORAGE_KEY), JSON.stringify(slim));
       } catch {
         // Ignore quota errors
       }
@@ -2579,7 +2590,7 @@ export const GmailMarketingService = {
   // --- EMAIL GROUPS ---
   loadGroups(): GmailEmailGroup[] {
     try {
-      const raw = localStorage.getItem(GROUPS_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(GROUPS_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
@@ -2592,7 +2603,7 @@ export const GmailMarketingService = {
 
   saveGroups(groups: GmailEmailGroup[]): void {
     try {
-      localStorage.setItem(GROUPS_STORAGE_KEY, JSON.stringify(groups));
+      localStorage.setItem(getScopedGmailKey(GROUPS_STORAGE_KEY), JSON.stringify(groups));
     } catch {
       // Ignore storage quota errors
     }
@@ -2689,7 +2700,7 @@ export const GmailMarketingService = {
   // --- EMAIL TEMPLATES ---
   loadTemplates(): GmailEmailTemplate[] {
     try {
-      const raw = localStorage.getItem(TEMPLATES_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(TEMPLATES_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
@@ -2702,7 +2713,7 @@ export const GmailMarketingService = {
 
   saveTemplates(templates: GmailEmailTemplate[]): void {
     try {
-      localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
+      localStorage.setItem(getScopedGmailKey(TEMPLATES_STORAGE_KEY), JSON.stringify(templates));
     } catch {
       // Ignore storage quota errors
     }
@@ -2790,7 +2801,7 @@ export const GmailMarketingService = {
   // --- SCHEDULED & AUTOMATIC EMAILS ---
   loadSchedules(): GmailScheduledCampaign[] {
     try {
-      const raw = localStorage.getItem(SCHEDULES_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(SCHEDULES_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
@@ -2803,7 +2814,7 @@ export const GmailMarketingService = {
 
   saveSchedules(schedules: GmailScheduledCampaign[]): void {
     try {
-      localStorage.setItem(SCHEDULES_STORAGE_KEY, JSON.stringify(schedules));
+      localStorage.setItem(getScopedGmailKey(SCHEDULES_STORAGE_KEY), JSON.stringify(schedules));
     } catch {
       // Ignore storage quota errors
     }
@@ -2943,7 +2954,7 @@ export const GmailMarketingService = {
   // --- NEWSLETTERS ---
   loadNewsletters(): GmailNewsletter[] {
     try {
-      const raw = localStorage.getItem(NEWSLETTERS_STORAGE_KEY);
+      const raw = localStorage.getItem(getScopedGmailKey(NEWSLETTERS_STORAGE_KEY));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed)
@@ -2956,7 +2967,7 @@ export const GmailMarketingService = {
 
   saveNewsletters(list: GmailNewsletter[]): void {
     try {
-      localStorage.setItem(NEWSLETTERS_STORAGE_KEY, JSON.stringify(list));
+      localStorage.setItem(getScopedGmailKey(NEWSLETTERS_STORAGE_KEY), JSON.stringify(list));
     } catch {
       // Ignore storage quota errors
     }

@@ -60,6 +60,7 @@ interface MoreFeaturesScreenProps {
   onUpdateSettings: (updated: AppSettings) => void;
   onUpdateBusiness: (updated: BusinessProfile) => void;
   onOpenStudentRegistration?: () => void;
+  onOpenExpenses?: () => void;
   onSellInventoryProduct?: (productId: string) => void;
   onBack: () => void;
 }
@@ -353,6 +354,14 @@ const SCHOOL_FEATURE_CARDS: FeatureCardItem[] = [
     accentBg: 'bg-sky-50 dark:bg-sky-950/60',
     accentText: 'text-sky-700 dark:text-sky-400',
   },
+  {
+    key: 'school_expenses',
+    title: 'Expenses',
+    subtitle: 'Track utilities, upkeep, salaries & school spending',
+    icon: Wallet,
+    accentBg: 'bg-rose-50 dark:bg-rose-950/60',
+    accentText: 'text-rose-700 dark:text-rose-400',
+  },
 ];
 
 const SCHOOL_FEATURE_KEY_SET = new Set<MoreFeatureKey>(SCHOOL_FEATURE_CARDS.map((c) => c.key));
@@ -364,6 +373,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
   onUpdateSettings,
   onUpdateBusiness,
   onOpenStudentRegistration,
+  onOpenExpenses,
   onSellInventoryProduct,
   onBack,
 }) => {
@@ -482,6 +492,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const tpTripsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.TP_TRIPS).length : 0;
     const schoolTermsList = isSchoolMode ? StorageService.getSchoolTerms() : [];
     const activeSchoolTermObj = schoolTermsList.find((t) => t.status === 'active');
+    const schoolExpensesCount = isSchoolMode ? StorageService.getInventoryExpenses().length : 0;
 
     return {
       purchases: `${purchasesCount} recorded`,
@@ -512,6 +523,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
       school_trips: `${tpTripsCount} trip${tpTripsCount === 1 ? '' : 's'}`,
       school_health: `${hlVisitsCount} visit${hlVisitsCount === 1 ? '' : 's'}`,
       school_terms: activeSchoolTermObj ? activeSchoolTermObj.name : `${schoolTermsList.length} terms`,
+      school_expenses: `${schoolExpensesCount} recorded`,
     };
   }, [products, refreshTick, business.currency, settings.currency, isSchoolMode]);
 
@@ -780,6 +792,10 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
                           id={`btn-more-feature-${item.key}`}
                           type="button"
                           onClick={() => {
+                            if (item.key === 'school_expenses' && onOpenExpenses) {
+                              onOpenExpenses();
+                              return;
+                            }
                             setActiveCategoryId(section.id);
                             setActiveFeature(item.key);
                           }}

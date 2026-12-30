@@ -57,15 +57,20 @@ import {
 } from './SchoolUi';
 import { normalizeCanonicalYear, resolveTermAcademicYear } from './schoolTermService';
 import {
+  ASSESSMENT_MODE_LABELS,
   BankQuestionRecord,
   DEFAULT_FORMAT_SETTINGS,
   EXAM_CATEGORIES,
+  ExamAssessmentMode,
+  ExamInstitutionType,
   ExamPaperData,
   ExamPaperSize,
   ExamPaperStatus,
   ExamQuestion,
   ExamQuestionType,
+  ExamRubricRow,
   ExamSection,
+  INSTITUTION_TYPE_LABELS,
   MARKS_EXAM_TYPES,
   QUESTION_TYPE_LABELS,
   QUESTION_TYPE_SHORT_LABELS,
@@ -139,6 +144,11 @@ function recordToExamPaper(rec: SectorRecord): ExamPaperData | null {
     examinerName: meta.examinerName || '',
     authorId: meta.authorId || '',
     authorName: meta.authorName || '',
+    institutionType: meta.institutionType || undefined,
+    assessmentMode: meta.assessmentMode || undefined,
+    department: meta.department || '',
+    programme: meta.programme || '',
+    practicalRubric: Array.isArray(meta.practicalRubric) ? meta.practicalRubric : undefined,
     status: (rec.status === 'Finalized' ? 'Finalized' : 'Draft') as ExamPaperStatus,
     sections,
     format,
@@ -244,13 +254,8 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
         map.set(s.name.toLowerCase(), s.name.trim());
       }
     }
-    for (const b of bankQuestions) {
-      if (b.subject?.trim() && !map.has(b.subject.toLowerCase())) {
-        map.set(b.subject.toLowerCase(), b.subject.trim());
-      }
-    }
     return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
-  }, [classes, customSubjects, bankQuestions]);
+  }, [classes, customSubjects]);
 
   const examinerSuggestions = useMemo(() => {
     const set = new Set<string>();
@@ -429,10 +434,6 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
   const [bankPickerSectionId, setBankPickerSectionId] = useState<string | null>(null);
   const [bankPickerSearch, setBankPickerSearch] = useState('');
   const [bankPickerSelected, setBankPickerSelected] = useState<Set<string>>(new Set());
-
-  // Inline quick add subject modal
-  const [quickSubjOpen, setQuickSubjOpen] = useState(false);
-  const [quickSubjName, setQuickSubjName] = useState('');
 
   // Delete confirmation
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -940,31 +941,6 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
     showToast(`Added ${picked.length} question${picked.length === 1 ? '' : 's'} from Question Bank.`);
     setBankPickerSelected(new Set());
     setBankPickerSectionId(null);
-  };
-
-  const handleQuickAddSubject = (e: React.FormEvent) => {
-    e.preventDefault();
-    const nm = quickSubjName.trim();
-    if (!nm) return;
-    saveSchoolRecord(
-      {
-        id: makeSchoolRecordId('subj'),
-        sectionKey: SCHOOL_SECTION_KEYS.MK_SUBJECTS,
-        title: nm,
-        category: draftPaper.className || 'All Classes',
-        status: 'Active',
-      },
-      {
-        module: 'Marks & Grading',
-        action: 'added',
-        summary: `Added subject "${nm}"`,
-      }
-    );
-    setDraftPaper((prev) => ({ ...prev, subject: nm }));
-    setQuickSubjName('');
-    setQuickSubjOpen(false);
-    showToast(`Subject "${nm}" added.`);
-    reload();
   };
 
   // =========================================================================
@@ -1555,21 +1531,31 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label className={schoolLabelCls}>Class *</label>
-                <input
-                  type="text"
-                  list="exam-classes-list"
+                <select
                   value={draftPaper.className}
                   onChange={(e) =>
                     setDraftPaper((prev) => ({ ...prev, className: e.target.value }))
                   }
-                  placeholder="Select or enter class"
                   className={schoolInputCls}
-                />
-                <datalist id="exam-classes-list">
+                >
+                  <option value="">
+                    {classOptions.length === 0 ? 'Create classes first...' : 'Select class...'}
+                  </option>
+                  {draftPaper.className &&
+                    !classOptions.some((c) => c.toLowerCase() === draftPaper.className.toLowerCase()) && (
+                      <option value={draftPaper.className}>{draftPaper.className} (Legacy)</option>
+                    )}
                   {classOptions.map((c) => (
-                    <option key={c} value={c} />
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
                   ))}
-                </datalist>
+                </select>
+                {classOptions.length === 0 && (
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold mt-0.5">
+                    Create classes in Classes &amp; Teachers first.
+                  </p>
+                )}
               </div>
               <div>
                 <label className={schoolLabelCls}>Stream (Optional)</label>
@@ -1582,31 +1568,30 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                 />
               </div>
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[10.5px] font-bold text-slate-500 dark:text-slate-400">
-                    Subject *
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setQuickSubjOpen(true)}
-                    className="text-[10px] font-extrabold text-[#0E6A33] dark:text-emerald-400 cursor-pointer"
-                  >
-                    + New Subject
-                  </button>
-                </div>
-                <input
-                  type="text"
-                  list="exam-subjects-list"
+                <label className={schoolLabelCls}>Subject *</label>
+                <select
                   value={draftPaper.subject}
                   onChange={(e) => setDraftPaper((prev) => ({ ...prev, subject: e.target.value }))}
-                  placeholder="Select or enter subject"
                   className={schoolInputCls}
-                />
-                <datalist id="exam-subjects-list">
+                >
+                  <option value="">
+                    {subjectOptions.length === 0 ? 'Create subjects on Home first...' : 'Select subject...'}
+                  </option>
+                  {draftPaper.subject &&
+                    !subjectOptions.some((s) => s.toLowerCase() === draftPaper.subject.toLowerCase()) && (
+                      <option value={draftPaper.subject}>{draftPaper.subject} (Legacy)</option>
+                    )}
                   {subjectOptions.map((s) => (
-                    <option key={s} value={s} />
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
                   ))}
-                </datalist>
+                </select>
+                {subjectOptions.length === 0 && (
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold mt-0.5">
+                    Create subjects in Home → Subjects first.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1648,21 +1633,28 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
               </div>
               <div>
                 <label className={schoolLabelCls}>Teacher / Examiner</label>
-                <input
-                  type="text"
-                  list="exam-examiners-list"
+                <select
                   value={draftPaper.examinerName}
                   onChange={(e) =>
                     setDraftPaper((prev) => ({ ...prev, examinerName: e.target.value }))
                   }
-                  placeholder="Examiner name"
                   className={schoolInputCls}
-                />
-                <datalist id="exam-examiners-list">
+                >
+                  <option value="">
+                    {examinerSuggestions.length === 0 ? 'Add teachers in Staff first...' : 'Select teacher...'}
+                  </option>
+                  {draftPaper.examinerName &&
+                    !examinerSuggestions.some(
+                      (ex) => ex.toLowerCase() === draftPaper.examinerName.toLowerCase()
+                    ) && (
+                      <option value={draftPaper.examinerName}>{draftPaper.examinerName} (Legacy)</option>
+                    )}
                   {examinerSuggestions.map((ex) => (
-                    <option key={ex} value={ex} />
+                    <option key={ex} value={ex}>
+                      {ex}
+                    </option>
                   ))}
-                </datalist>
+                </select>
               </div>
             </div>
 
@@ -1834,6 +1826,167 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                       placeholder="e.g. Strive for Excellence"
                       className={schoolInputCls}
                     />
+                  </div>
+
+                  {/* Institution & Practical Assessment Settings (optional) */}
+                  <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-2.5">
+                    <div className="text-[11px] font-extrabold text-slate-700 dark:text-slate-200">
+                      Institution &amp; Practical Assessment (Optional)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className={schoolLabelCls}>Institution Type</label>
+                        <select
+                          value={draftPaper.institutionType || ''}
+                          onChange={(e) =>
+                            setDraftPaper((prev) => ({
+                              ...prev,
+                              institutionType: (e.target.value || undefined) as ExamInstitutionType | undefined,
+                            }))
+                          }
+                          className={schoolInputCls}
+                        >
+                          <option value="">Default (School)</option>
+                          {(Object.keys(INSTITUTION_TYPE_LABELS) as ExamInstitutionType[]).map((it) => (
+                            <option key={it} value={it}>
+                              {INSTITUTION_TYPE_LABELS[it]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className={schoolLabelCls}>Assessment Type</label>
+                        <select
+                          value={draftPaper.assessmentMode || ''}
+                          onChange={(e) =>
+                            setDraftPaper((prev) => ({
+                              ...prev,
+                              assessmentMode: (e.target.value || undefined) as ExamAssessmentMode | undefined,
+                            }))
+                          }
+                          className={schoolInputCls}
+                        >
+                          <option value="">Written Examination (Default)</option>
+                          {(Object.keys(ASSESSMENT_MODE_LABELS) as ExamAssessmentMode[]).map((am) => (
+                            <option key={am} value={am}>
+                              {ASSESSMENT_MODE_LABELS[am]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className={schoolLabelCls}>Department / Faculty (Optional)</label>
+                        <input
+                          type="text"
+                          value={draftPaper.department || ''}
+                          onChange={(e) =>
+                            setDraftPaper((prev) => ({ ...prev, department: e.target.value }))
+                          }
+                          placeholder="e.g. Science, Electrical Eng."
+                          className={schoolInputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={schoolLabelCls}>Programme / Course (Optional)</label>
+                        <input
+                          type="text"
+                          value={draftPaper.programme || ''}
+                          onChange={(e) =>
+                            setDraftPaper((prev) => ({ ...prev, programme: e.target.value }))
+                          }
+                          placeholder="e.g. Diploma in Civil Eng."
+                          className={schoolInputCls}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Optional Practical / Competency Evaluation Rubric */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-bold text-slate-500">
+                          Practical / Performance Evaluation Rubric
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftPaper((prev) => ({
+                              ...prev,
+                              practicalRubric: [
+                                ...(prev.practicalRubric || []),
+                                {
+                                  id: makeExamLocalId('rub'),
+                                  criterion: '',
+                                  maxMarks: 5,
+                                  levels: 'Excellent / Good / Fair / Needs Support',
+                                },
+                              ],
+                            }))
+                          }
+                          className={schoolSecondaryBtnCls}
+                        >
+                          + Add Criterion
+                        </button>
+                      </div>
+                      {(draftPaper.practicalRubric || []).map((row: ExamRubricRow, idx: number) => (
+                        <div key={row.id} className="grid grid-cols-[1.4fr_1.4fr_70px_auto] gap-1.5 items-center">
+                          <input
+                            type="text"
+                            value={row.criterion}
+                            onChange={(e) =>
+                              setDraftPaper((prev) => ({
+                                ...prev,
+                                practicalRubric: (prev.practicalRubric || []).map((r, i) =>
+                                  i === idx ? { ...r, criterion: e.target.value } : r
+                                ),
+                              }))
+                            }
+                            placeholder="Criterion (e.g. Safety & Setup)"
+                            className={schoolInputCls}
+                          />
+                          <input
+                            type="text"
+                            value={row.levels || ''}
+                            onChange={(e) =>
+                              setDraftPaper((prev) => ({
+                                ...prev,
+                                practicalRubric: (prev.practicalRubric || []).map((r, i) =>
+                                  i === idx ? { ...r, levels: e.target.value } : r
+                                ),
+                              }))
+                            }
+                            placeholder="Performance levels"
+                            className={schoolInputCls}
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={row.maxMarks}
+                            onChange={(e) =>
+                              setDraftPaper((prev) => ({
+                                ...prev,
+                                practicalRubric: (prev.practicalRubric || []).map((r, i) =>
+                                  i === idx ? { ...r, maxMarks: Number(e.target.value) || 0 } : r
+                                ),
+                              }))
+                            }
+                            placeholder="Marks"
+                            className={schoolInputCls}
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftPaper((prev) => {
+                                const next = (prev.practicalRubric || []).filter((_, i) => i !== idx);
+                                return { ...prev, practicalRubric: next.length > 0 ? next : undefined };
+                              })
+                            }
+                            className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}
@@ -2874,40 +3027,6 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
             )}
           </div>
         )}
-      </SchoolModal>
-
-      {/* Quick Add Subject Modal */}
-      <SchoolModal
-        open={quickSubjOpen}
-        title="Add School Subject"
-        subtitle="Saves directly into Marks & Grading subjects"
-        onClose={() => setQuickSubjOpen(false)}
-      >
-        <form onSubmit={handleQuickAddSubject} className="space-y-3">
-          <div>
-            <label className={schoolLabelCls}>Subject Name *</label>
-            <input
-              type="text"
-              value={quickSubjName}
-              onChange={(e) => setQuickSubjName(e.target.value)}
-              placeholder="e.g. Physics, Social Studies"
-              className={schoolInputCls}
-              required
-            />
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => setQuickSubjOpen(false)}
-              className={`${schoolSecondaryBtnCls} flex-1`}
-            >
-              Cancel
-            </button>
-            <button type="submit" className={`${schoolPrimaryBtnCls} flex-1`}>
-              Save Subject
-            </button>
-          </div>
-        </form>
       </SchoolModal>
 
       {/* Preview / Print / Download PDF Modal */}

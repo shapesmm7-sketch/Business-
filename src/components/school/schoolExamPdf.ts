@@ -2,11 +2,15 @@ import { jsPDF } from 'jspdf';
 import { BusinessProfile } from '../../types';
 import { saveJsPdf } from '../../services/fileSaver';
 import {
+  ASSESSMENT_MODE_LABELS,
   ExamPaperData,
   ExamQuestion,
+  INSTITUTION_TYPE_LABELS,
   computeExamTotalMarks,
   computeSectionMarks,
 } from './schoolExamTypes';
+import { renderDrawingToPngDataUrl } from './examGeometry';
+import { graphToDataUrl } from './ExamGraphCreator';
 
 interface RasterizedImage {
   dataUrl: string;
@@ -143,15 +147,48 @@ export async function generateExamPaperPdf(
       : Promise.resolve(null);
 
   const imageMap = new Map<string, RasterizedImage>();
+  const graphMap = new Map<string, RasterizedImage>();
+  const cellImageMap = new Map<string, RasterizedImage>();
   const questionImgPromises: Promise<void>[] = [];
   for (const sec of paper.sections) {
     for (const q of sec.questions) {
-      if (q.imageDataUrl) {
+      if (q.drawingData && q.drawingData.shapes.length > 0) {
+        questionImgPromises.push(
+          renderDrawingToPngDataUrl(q.drawingData, q.drawingData.backgroundImageUrl || q.imageDataUrl, 1000).then((res) => {
+            if (res) imageMap.set(q.id, res);
+          })
+        );
+      } else if (q.imageDataUrl) {
         questionImgPromises.push(
           rasterizeImageToPng(q.imageDataUrl, 900).then((res) => {
             if (res) imageMap.set(q.id, res);
           })
         );
+      }
+      if (q.graph) {
+        const gUrl = graphToDataUrl(q.graph);
+        questionImgPromises.push(
+          rasterizeImageToPng(gUrl, 1000).then((res) => {
+            if (res) graphMap.set(q.id, res);
+          })
+        );
+      }
+      if (q.table?.richCells) {
+        for (const [cellKey, cellVal] of Object.entries(q.table.richCells)) {
+          if (cellVal.drawingData && cellVal.drawingData.shapes.length > 0) {
+            questionImgPromises.push(
+              renderDrawingToPngDataUrl(cellVal.drawingData, cellVal.drawingData.backgroundImageUrl || cellVal.imageDataUrl, 450).then((res) => {
+                if (res) cellImageMap.set(`${q.id}::${cellKey}`, res);
+              })
+            );
+          } else if (cellVal.imageDataUrl) {
+            questionImgPromises.push(
+              rasterizeImageToPng(cellVal.imageDataUrl, 450).then((res) => {
+                if (res) cellImageMap.set(`${q.id}::${cellKey}`, res);
+              })
+            );
+          }
+        }
       }
     }
   }
@@ -347,6 +384,21 @@ export async function generateExamPaperPdf(
       'TOTAL MARKS:',
       `${totalMarks} Marks${paper.examDate ? `  |  DATE: ${paper.examDate}` : ''}`,
     ],
+    ...(paper.institutionType || paper.assessmentMode || paper.department || paper.programme
+      ? [
+          [
+            'ASSESSMENT:',
+            [
+              paper.institutionType ? INSTITUTION_TYPE_LABELS[paper.institutionType] : '',
+              paper.assessmentMode ? ASSESSMENT_MODE_LABELS[paper.assessmentMode] : '',
+            ]
+              .filter(Boolean)
+              .join(' · ') || '—',
+            'DEPT / PROG:',
+            [paper.department, paper.programme].filter(Boolean).join(' · ') || '—',
+          ] as [string, string, string, string],
+        ]
+      : []),
   ];
 
   doc.setFillColor(248, 250, 252);
@@ -439,12 +491,17 @@ export async function generateExamPaperPdf(
     if (q.mathFormula?.trim()) h += 9;
     const img = imageMap.get(q.id);
     if (img) {
-      const targetW = Math.min(contentW - 14, 95);
-      const imgH = Math.min(58, (img.height / img.width) * targetW);
+      const targetW = Math.min(contentW - 14, ((q.imageWidthPct || 65) / 100) * (contentW - 10));
+      const imgH = Math.min(68, (img.height / img.width) * targetW);
       h += imgH + 6;
     }
+    const gImg = graphMap.get(q.id);
+    if (gImg) {
+      const gTargetW = Math.min(contentW - 14, 125);
+      h += Math.min(72, (gImg.height / gImg.width) * gTargetW) + 5;
+    }
     if (q.table && q.table.rows.length > 0) {
-      h += (q.table.rows.length + 1) * 7 + 4;
+      h += (q.table.rows.length + 1) * 8 + 4;
     }
     if (q.type === 'mcq' && q.options?.length) {
       const shortOpts = q.options.every((o) => o.length <= 28);
@@ -524,29 +581,37 @@ export async function generateExamPaperPdf(
         color: [17, 24, 39],
       });
 
-      // Math formula block
+      // Math formula block (respects Small / Normal / Large size)
       if (q.mathFormula?.trim()) {
+        const fPt =
+          q.mathFormulaSize === 'lg'
+            ? baseFontPt * 1.25
+            : q.mathFormulaSize === 'sm'
+            ? baseFontPt * 0.85
+            : baseFontPt;
+        const fStep = fPt * 0.48;
         ensureSpace(9);
         doc.setFillColor(248, 250, 252);
         doc.setDrawColor(203, 213, 225);
         doc.setLineWidth(0.2);
         const fLines: string[] = doc.splitTextToSize(q.mathFormula.trim(), contentW - 22);
-        const boxH = Math.max(7, fLines.length * (lineH + 0.4) + 2.5);
+        const boxH = Math.max(7, fLines.length * (fStep + 0.5) + 3);
         doc.roundedRect(marginX + promptIndent, y - 0.5, contentW - promptIndent - 4, boxH, 1, 1, 'FD');
         y += 3.5;
         drawWrappedText(q.mathFormula.trim(), marginX + promptIndent + 3, contentW - promptIndent - 10, {
-          fontPt: baseFontPt,
+          fontPt: fPt,
           bold: true,
           color: [15, 23, 42],
+          lineStep: fStep,
         });
         y += 1.5;
       }
 
-      // Embedded diagram / image
+      // Embedded diagram / image (with vector annotations pre-rendered into crisp PNG)
       const img = imageMap.get(q.id);
       if (img) {
-        const maxImgW = Math.min(contentW - promptIndent - 8, 95);
-        const ratio = Math.min(maxImgW / img.width, 60 / img.height);
+        const maxImgW = Math.min(contentW - promptIndent - 6, ((q.imageWidthPct || 65) / 100) * (contentW - promptIndent - 4));
+        const ratio = Math.min(maxImgW / img.width, 72 / img.height);
         const drawW = img.width * ratio;
         const drawH = img.height * ratio;
         ensureSpace(drawH + (q.imageCaption ? 6 : 3));
@@ -562,17 +627,39 @@ export async function generateExamPaperPdf(
         }
       }
 
-      // Embedded table
+      // Embedded generated graph (high-DPI offline-safe PNG)
+      const gImg = graphMap.get(q.id);
+      if (gImg) {
+        const maxGW = Math.min(contentW - promptIndent - 6, 130);
+        const ratio = Math.min(maxGW / gImg.width, 76 / gImg.height);
+        const drawW = gImg.width * ratio;
+        const drawH = gImg.height * ratio;
+        ensureSpace(drawH + 4);
+        doc.addImage(gImg.dataUrl, 'PNG', marginX + promptIndent + 2, y, drawW, drawH);
+        y += drawH + 3;
+      }
+
+      // Embedded table (supports text + inline diagrams/images per cell)
       if (q.table && q.table.headers.length > 0) {
         const cols = q.table.headers.length;
         const tableW = contentW - promptIndent - 4;
         const colW = tableW / cols;
-        const drawTableRow = (cells: string[], isHeader: boolean) => {
+        const drawTableRow = (cells: string[], isHeader: boolean, rowIdx?: number) => {
           const wrappedCells = cells.map((cell) =>
             doc.splitTextToSize(String(cell || ''), colW - 3) as string[]
           );
           const maxLines = Math.max(1, ...wrappedCells.map((l) => l.length));
-          const rowH = maxLines * 4.2 + 2.8;
+          let maxCellImgH = 0;
+          if (!isHeader && rowIdx !== undefined) {
+            for (let c = 0; c < cols; c++) {
+              const ci = cellImageMap.get(`${q.id}::${rowIdx}_${c}`);
+              if (ci) {
+                const ratio = Math.min((colW - 4) / ci.width, 18 / ci.height);
+                maxCellImgH = Math.max(maxCellImgH, ci.height * ratio + 2);
+              }
+            }
+          }
+          const rowH = maxLines * 4.2 + 2.8 + maxCellImgH;
           ensureSpace(rowH + 1);
           if (isHeader) {
             doc.setFillColor(241, 245, 249);
@@ -586,26 +673,37 @@ export async function generateExamPaperPdf(
             let cy = y + 4.2;
             const cellLines = wrappedCells[c] || [''];
             for (const line of cellLines) {
-              if (hasUnicodeMath(line)) {
-                const png = renderUnicodeLinePng(line, {
-                  fontPt: 8.6 * scale,
-                  bold: isHeader,
-                  serif: format.fontStyle === 'serif',
-                  color: '#0f172a',
-                  maxWidthMm: colW - 2.5,
-                });
-                if (png) {
-                  doc.addImage(png.dataUrl, 'PNG', cx + 1.5, cy - 3.1, png.widthMm, png.heightMm);
+              if (line) {
+                if (hasUnicodeMath(line)) {
+                  const png = renderUnicodeLinePng(line, {
+                    fontPt: 8.6 * scale,
+                    bold: isHeader,
+                    serif: format.fontStyle === 'serif',
+                    color: '#0f172a',
+                    maxWidthMm: colW - 2.5,
+                  });
+                  if (png) {
+                    doc.addImage(png.dataUrl, 'PNG', cx + 1.5, cy - 3.1, png.widthMm, png.heightMm);
+                  } else {
+                    doc.text(line, cx + 1.5, cy);
+                  }
                 } else {
+                  doc.setFont(pdfFont, isHeader ? 'bold' : 'normal');
+                  doc.setFontSize(8.6 * scale);
+                  doc.setTextColor(15, 23, 42);
                   doc.text(line, cx + 1.5, cy);
                 }
-              } else {
-                doc.setFont(pdfFont, isHeader ? 'bold' : 'normal');
-                doc.setFontSize(8.6 * scale);
-                doc.setTextColor(15, 23, 42);
-                doc.text(line, cx + 1.5, cy);
               }
               cy += 4.2;
+            }
+            if (!isHeader && rowIdx !== undefined) {
+              const ci = cellImageMap.get(`${q.id}::${rowIdx}_${c}`);
+              if (ci) {
+                const ratio = Math.min((colW - 4) / ci.width, 18 / ci.height);
+                const dw = ci.width * ratio;
+                const dh = ci.height * ratio;
+                doc.addImage(ci.dataUrl, 'PNG', cx + 1.5, cy - 2, dw, dh);
+              }
             }
           }
           y += rowH;
@@ -613,9 +711,7 @@ export async function generateExamPaperPdf(
 
         y += 1;
         drawTableRow(q.table.headers, true);
-        for (const row of q.table.rows) {
-          drawTableRow(row, false);
-        }
+        q.table.rows.forEach((row, rIdx) => drawTableRow(row, false, rIdx));
         y += 3;
       }
 
@@ -736,6 +832,43 @@ export async function generateExamPaperPdf(
     }
 
     y += 2;
+  }
+
+  // Optional Practical / Competency Assessment Rubric
+  if (Array.isArray(paper.practicalRubric) && paper.practicalRubric.length > 0) {
+    ensureSpace(18);
+    y += 3;
+    doc.setFont(pdfFont, 'bold');
+    doc.setFontSize(10 * scale);
+    doc.setTextColor(14, 106, 51);
+    doc.text('PRACTICAL / COMPETENCY ASSESSMENT RUBRIC', marginX, y);
+    y += 4;
+    const colsW = [contentW * 0.38, contentW * 0.38, contentW * 0.12, contentW * 0.12];
+    const drawRubricRow = (cells: string[], header: boolean) => {
+      const h = 7;
+      ensureSpace(h + 1);
+      if (header) {
+        doc.setFillColor(241, 245, 249);
+        doc.rect(marginX, y, contentW, h, 'F');
+      }
+      let rx = marginX;
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.25);
+      cells.forEach((txt, i) => {
+        doc.rect(rx, y, colsW[i], h, 'S');
+        doc.setFont(pdfFont, header ? 'bold' : 'normal');
+        doc.setFontSize(8.3 * scale);
+        doc.setTextColor(15, 23, 42);
+        doc.text(String(txt || ''), rx + 1.5, y + 4.6, { maxWidth: colsW[i] - 3 });
+        rx += colsW[i];
+      });
+      y += h;
+    };
+    drawRubricRow(['Criterion', 'Performance Levels', 'Max', 'Score'], true);
+    paper.practicalRubric.forEach((r) => {
+      drawRubricRow([r.criterion, r.levels || '—', String(r.maxMarks), ''], false);
+    });
+    y += 3;
   }
 
   // End of exam marker

@@ -16,6 +16,7 @@ import {
 import { saveJsPdf, SaveFileResult } from './fileSaver';
 import { CloudflareService } from './cloudflareService';
 import { StorageService } from './storage';
+import { getCategoryPathNames } from '../utils/categoryTree';
 
 const PUBLIC_QR_BASE_URL = 'https://briivu.com';
 
@@ -1149,13 +1150,18 @@ export class QRHostingService {
     const includeHidden = Boolean(options?.includeHidden);
     const includeSchoolBooks = options?.includeSchoolBooks !== false;
     const list = Array.isArray(products) ? products : [];
+    const allProductCats = (() => {
+      try {
+        return StorageService.getProductCategories();
+      } catch {
+        return [];
+      }
+    })();
     const catMap = categoryNameById || (() => {
       const m = new Map<string, string>();
-      try {
-        for (const c of StorageService.getProductCategories()) {
-          if (c?.id && c?.name) m.set(String(c.id), String(c.name));
-        }
-      } catch {}
+      for (const c of allProductCats) {
+        if (c?.id && c?.name) m.set(String(c.id), String(c.name));
+      }
       return m;
     })();
 
@@ -1174,6 +1180,15 @@ export class QRHostingService {
         (p.category && String(p.category).trim()) ||
         (p.categoryId ? catMap.get(String(p.categoryId)) : '') ||
         'General';
+      const treePath = p.categoryId ? getCategoryPathNames(String(p.categoryId), allProductCats) : [];
+      const categoryPath =
+        treePath.length > 0
+          ? treePath
+          : resolvedCat.includes(' › ')
+          ? resolvedCat.split(' › ').map((s) => s.trim()).filter(Boolean)
+          : resolvedCat
+          ? [resolvedCat]
+          : ['General'];
       const rawImg = typeof p.image === 'string' ? p.image.trim() : '';
       const offerPercent = this.normalizeOfferPercent(p.offerPercent);
       const cleanVariants: PublicStockProductVariant[] | undefined =
@@ -1209,6 +1224,8 @@ export class QRHostingService {
         itemId: p.itemId ? String(p.itemId) : undefined,
         name: String(p.name).trim(),
         category: resolvedCat,
+        categoryId: p.categoryId ? String(p.categoryId) : undefined,
+        categoryPath,
         description: p.description ? String(p.description).slice(0, 600) : undefined,
         image: this.resolvePublicImageUrl(rawImg),
         sizes: Array.isArray(p.sizes) && p.sizes.length > 0 ? p.sizes.map(String) : undefined,

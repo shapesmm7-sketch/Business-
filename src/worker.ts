@@ -12,8 +12,11 @@ import {
   parseWorkerRow,
   resolveActorContext,
   resolveAdminAssignmentForOwner,
+  resolveBranchAssignmentForOwner,
+  sanitizeBranchDoc,
   upsertOrderToD1,
 } from './server/hospitalityApi';
+import { getCategoryPathNames } from './utils/categoryTree';
 import {
   ensureIntegrationsD1Tables,
   handleIntegrationsRoutes,
@@ -595,7 +598,7 @@ async function sendBrevoOperationalAlert(
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Brivu-Session, X-Sync-Key, X-User-Email, X-User-Id, X-Requested-With, Origin, Accept',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Brivu-Session, X-Sync-Key, X-User-Email, X-User-Id, X-Brivu-Branch-Id, X-Requested-With, Origin, Accept',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -1355,25 +1358,49 @@ async function verifySessionIfHeaderPresent(
     };
   }
   if (session.isAssignedAdmin && session.businessOwnerEmail && db) {
-    const adminRes = await resolveAdminAssignmentForOwner(
-      db,
-      session.businessOwnerEmail,
-      session.userEmail,
-      session.workerId
-    );
-    if (!adminRes.found || adminRes.deactivated || !adminRes.permissions) {
-      return {
-        ok: false,
-        session,
-        response: new Response(
-          JSON.stringify({
-            ok: false,
-            authenticated: false,
-            error: 'Your admin access has been deactivated or removed by the business owner.',
-          }),
-          { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        ),
-      };
+    const rawAdminMemberId = String(session.adminMemberId || '').trim();
+    if (rawAdminMemberId.startsWith('branch:')) {
+      const branchRes = await resolveBranchAssignmentForOwner(
+        db,
+        session.businessOwnerEmail,
+        session.userEmail,
+        rawAdminMemberId.slice('branch:'.length) || session.branchId
+      );
+      if (!branchRes.found || branchRes.deactivated || !branchRes.branch) {
+        return {
+          ok: false,
+          session,
+          response: new Response(
+            JSON.stringify({
+              ok: false,
+              authenticated: false,
+              error: 'Your branch access has been deactivated or removed by the business owner.',
+            }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          ),
+        };
+      }
+    } else {
+      const adminRes = await resolveAdminAssignmentForOwner(
+        db,
+        session.businessOwnerEmail,
+        session.userEmail,
+        session.workerId
+      );
+      if (!adminRes.found || adminRes.deactivated || !adminRes.permissions) {
+        return {
+          ok: false,
+          session,
+          response: new Response(
+            JSON.stringify({
+              ok: false,
+              authenticated: false,
+              error: 'Your admin access has been deactivated or removed by the business owner.',
+            }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          ),
+        };
+      }
     }
   }
   const normalizedClaim = (claimedEmail || '').toLowerCase().trim();
@@ -2064,6 +2091,66 @@ async function resolveAdminWorkspacesByEmail(db: any, email: string): Promise<Re
   return matches;
 }
 
+const BRANCH_FULL_CRUD_PERMS = { view: true, add: true, edit: true, delete: true };
+
+async function resolveBranchWorkspacesByEmail(
+  db: any,
+  email: string
+): Promise<Array<{ businessEmail: string; businessName?: string; branch: any }>> {
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  if (!db || !cleanEmail || !cleanEmail.includes('@')) return [];
+  const candidateOwners = new Set<string>();
+  try {
+    const directRows: any = await db
+      .prepare(
+        `SELECT DISTINCT LOWER(user_email) AS owner_email
+         FROM branches
+         WHERE (LOWER(email) = ? OR LOWER(branch_json) LIKE ?) AND LOWER(user_email) != ?
+         ORDER BY updated_at DESC`
+      )
+      .bind(cleanEmail, `%${cleanEmail}%`, cleanEmail)
+      .all()
+      .catch(() => ({ results: [] }));
+    for (const r of directRows?.results || []) {
+      const oe = String(r?.owner_email || '').toLowerCase().trim();
+      if (oe && oe.includes('@') && oe !== cleanEmail) candidateOwners.add(oe);
+    }
+
+    const backupRows: any = await db
+      .prepare(
+        `SELECT LOWER(user_email) AS owner_email
+         FROM backups
+         WHERE LOWER(user_email) != ? AND LOWER(backup_data) LIKE ?
+         ORDER BY updated_at DESC
+         LIMIT 15`
+      )
+      .bind(cleanEmail, `%${cleanEmail}%`)
+      .all()
+      .catch(() => ({ results: [] }));
+    for (const r of backupRows?.results || []) {
+      const oe = String(r?.owner_email || '').toLowerCase().trim();
+      if (oe && oe.includes('@') && oe !== cleanEmail) candidateOwners.add(oe);
+    }
+  } catch {}
+
+  const matches: Array<{ businessEmail: string; businessName?: string; branch: any }> = [];
+  for (const ownerEmail of candidateOwners) {
+    const res = await resolveBranchAssignmentForOwner(db, ownerEmail, cleanEmail);
+    if (!res.found || res.deactivated || !res.branch) continue;
+    const bizRow: any = await db
+      .prepare('SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1')
+      .bind(ownerEmail)
+      .first()
+      .catch(() => null);
+    matches.push({
+      businessEmail: ownerEmail,
+      businessName: bizRow?.name ? String(bizRow.name) : undefined,
+      branch: res.branch,
+    });
+  }
+  return matches;
+}
+
 async function buildAssignedAdminSessionAndUser(
   db: any,
   cleanEmail: string,
@@ -2089,15 +2176,11 @@ async function buildAssignedAdminSessionAndUser(
     permissions: w.permissions,
   }));
 
-  if (workspaces.length === 0) {
-    return { user: { ...baseUser, isAssignedAdmin: false, availableAdminWorkspaces: [] } };
-  }
-
   const preferred = preferredBusinessEmail ? String(preferredBusinessEmail).toLowerCase().trim() : '';
   let chosen: ResolvedAdminWorkspaceMatch | undefined;
   if (preferred) {
     chosen = workspaces.find((w) => w.businessEmail === preferred);
-  } else {
+  } else if (workspaces.length > 0) {
     const ownsBusiness = await hasOwnRealBusinessContent(db, cleanEmail);
     if (!ownsBusiness) {
       chosen = workspaces[0];
@@ -2105,7 +2188,50 @@ async function buildAssignedAdminSessionAndUser(
   }
 
   if (!chosen) {
-    return { user: { ...baseUser, isAssignedAdmin: false, availableAdminWorkspaces } };
+    // Check if this email is assigned to a specific branch (strict branch-locked login)
+    const branchMatches = await resolveBranchWorkspacesByEmail(db, cleanEmail);
+    const chosenBranch = preferred
+      ? branchMatches.find((bm) => bm.businessEmail === preferred)
+      : branchMatches.length > 0 && !(await hasOwnRealBusinessContent(db, cleanEmail))
+      ? branchMatches[0]
+      : undefined;
+
+    if (chosenBranch) {
+      const ownerSub = await buildOwnerSubscriptionPayload(db, chosenBranch.businessEmail).catch(() => null);
+      const branchId = String(chosenBranch.branch.id);
+      const branchName = String(chosenBranch.branch.name || 'Branch');
+      const enrichedBranchUser = {
+        ...baseUser,
+        name: baseUser.name && baseUser.name !== baseUser.email ? baseUser.name : branchName,
+        isAssignedAdmin: true,
+        isBranchAccount: true,
+        businessOwnerEmail: chosenBranch.businessEmail,
+        adminPermissions: BRANCH_FULL_CRUD_PERMS,
+        workerPermissions: buildAdminOrderPermissions(BRANCH_FULL_CRUD_PERMS),
+        allowedPages: buildAdminAllowedPages(BRANCH_FULL_CRUD_PERMS),
+        qrPermissions: buildAdminQrPermissions(BRANCH_FULL_CRUD_PERMS),
+        branchId,
+        branchName,
+        availableAdminWorkspaces: [],
+        subscriptionStatus: ownerSub?.ownerSubscription?.status || baseUser.subscriptionStatus,
+        subscriptionTier: ownerSub?.ownerSubscription?.tier || baseUser.subscriptionTier,
+        subscriptionExpiresAt: ownerSub?.ownerSubscription?.expiresAt || baseUser.subscriptionExpiresAt,
+        trialInfo: ownerSub?.ownerTrialInfo || baseUser.trialInfo,
+      };
+      return {
+        user: enrichedBranchUser,
+        sessionContext: {
+          isAssignedAdmin: true,
+          businessOwnerEmail: chosenBranch.businessEmail,
+          adminMemberId: `branch:${branchId}`,
+          branchId,
+        },
+        ownerSubscription: ownerSub?.ownerSubscription || null,
+        ownerTrialInfo: ownerSub?.ownerTrialInfo || null,
+      };
+    }
+
+    return { user: { ...baseUser, isAssignedAdmin: false, isBranchAccount: false, availableAdminWorkspaces } };
   }
 
   const ownerSub = await buildOwnerSubscriptionPayload(db, chosen.businessEmail).catch(() => null);
@@ -3661,6 +3787,15 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
   for (const c of rawCats) {
     if (c?.id && c?.name) catNameById.set(String(c.id), String(c.name).trim());
   }
+  const resolveCatPath = (categoryId: string | undefined, fallbackLabel: string): string[] => {
+    const byTree = categoryId ? getCategoryPathNames(categoryId, rawCats) : [];
+    if (byTree.length > 0) return byTree;
+    if (fallbackLabel.includes(' › ')) {
+      const split = fallbackLabel.split(' › ').map((s) => s.trim()).filter(Boolean);
+      if (split.length > 0) return split;
+    }
+    return fallbackLabel ? [fallbackLabel] : ['General'];
+  };
   const backupProducts = Array.isArray(bData?.inventoryProducts) ? bData.inventoryProducts : [];
   const backupById = new Map<string, any>();
   const backupByName = new Map<string, any>();
@@ -3698,12 +3833,17 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
       if (rid) hiddenIds.add(rid);
       continue;
     }
+    const resolvedCatId = rich?.categoryId ? String(rich.categoryId) : saved?.categoryId ? String(saved.categoryId) : undefined;
     const resolvedCat =
       (row.category && String(row.category).trim()) ||
       (rich?.category && String(rich.category).trim()) ||
-      (rich?.categoryId ? catNameById.get(String(rich.categoryId)) : '') ||
+      (resolvedCatId ? catNameById.get(resolvedCatId) : '') ||
       (saved?.category && String(saved.category).trim()) ||
       'General';
+    const resolvedCatPath =
+      Array.isArray(saved?.categoryPath) && saved.categoryPath.length > 0 && !resolvedCatId
+        ? saved.categoryPath
+        : resolveCatPath(resolvedCatId, resolvedCat);
     const resolvedImg =
       sanitizeSafeStockImageUrl(saved?.image) ||
       sanitizeSafeStockImageUrl(row.image) ||
@@ -3727,6 +3867,8 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
       itemId: rich?.itemId || saved?.itemId || row.barcode || undefined,
       name: String(row.name).trim(),
       category: resolvedCat,
+      categoryId: resolvedCatId,
+      categoryPath: resolvedCatPath,
       description: rich?.description || saved?.description || undefined,
       image: resolvedImg,
       sizes: rich?.sizes || saved?.sizes,
@@ -3753,11 +3895,16 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
     const pnameKey = String(p.name).trim().toLowerCase();
     if ((pid && seenIds.has(pid)) || seenNames.has(pnameKey)) continue;
     const saved = savedById.get(pid) || savedByName.get(pnameKey) || null;
+    const resolvedCatId = p.categoryId ? String(p.categoryId) : saved?.categoryId ? String(saved.categoryId) : undefined;
     const resolvedCat =
       (p.category && String(p.category).trim()) ||
-      (p.categoryId ? catNameById.get(String(p.categoryId)) : '') ||
+      (resolvedCatId ? catNameById.get(resolvedCatId) : '') ||
       (saved?.category && String(saved.category).trim()) ||
       'General';
+    const resolvedCatPath =
+      Array.isArray(saved?.categoryPath) && saved.categoryPath.length > 0 && !resolvedCatId
+        ? saved.categoryPath
+        : resolveCatPath(resolvedCatId, resolvedCat);
     const resolvedVariants =
       Array.isArray(p.variants) && p.variants.length > 0
         ? p.variants.map((v: any) => {
@@ -3777,6 +3924,8 @@ function buildPublicStockProductsFromSources(bData: any, d1Rows: any[], fallback
       itemId: p.itemId || p.barcode || saved?.itemId || undefined,
       name: String(p.name).trim(),
       category: resolvedCat,
+      categoryId: resolvedCatId,
+      categoryPath: resolvedCatPath,
       description: p.description || saved?.description || undefined,
       image: sanitizeSafeStockImageUrl(saved?.image) || sanitizeSafeStockImageUrl(p.image),
       sizes: p.sizes || saved?.sizes,
@@ -6184,6 +6333,57 @@ export default {
         }));
 
         if (session.isAssignedAdmin && session.businessOwnerEmail) {
+          const rawAdminMemberId = String(session.adminMemberId || '').trim();
+          if (rawAdminMemberId.startsWith('branch:')) {
+            const branchRes = await resolveBranchAssignmentForOwner(
+              db,
+              session.businessOwnerEmail,
+              session.userEmail,
+              rawAdminMemberId.slice('branch:'.length) || session.branchId
+            );
+            if (!branchRes.found || branchRes.deactivated || !branchRes.branch) {
+              return new Response(
+                JSON.stringify({
+                  ok: false,
+                  authenticated: false,
+                  error: 'Your branch access has been deactivated or removed by the business owner.',
+                }),
+                { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+              );
+            }
+            const ownerSub = await buildOwnerSubscriptionPayload(db, session.businessOwnerEmail).catch(() => null);
+            const branchUser = {
+              ...baseUser,
+              name: (baseUser as any).name && (baseUser as any).name !== (baseUser as any).email ? (baseUser as any).name : branchRes.branch.name,
+              isAssignedAdmin: true,
+              isBranchAccount: true,
+              businessOwnerEmail: session.businessOwnerEmail,
+              adminPermissions: BRANCH_FULL_CRUD_PERMS,
+              workerPermissions: buildAdminOrderPermissions(BRANCH_FULL_CRUD_PERMS),
+              allowedPages: buildAdminAllowedPages(BRANCH_FULL_CRUD_PERMS),
+              qrPermissions: buildAdminQrPermissions(BRANCH_FULL_CRUD_PERMS),
+              branchId: branchRes.branch.id,
+              branchName: branchRes.branch.name,
+              availableAdminWorkspaces: [],
+              subscriptionStatus: ownerSub?.ownerSubscription?.status || (baseUser as any).subscriptionStatus,
+              subscriptionTier: ownerSub?.ownerSubscription?.tier || (baseUser as any).subscriptionTier,
+              subscriptionExpiresAt: ownerSub?.ownerSubscription?.expiresAt || (baseUser as any).subscriptionExpiresAt,
+              trialInfo: ownerSub?.ownerTrialInfo || (baseUser as any).trialInfo,
+            };
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                authenticated: true,
+                user: branchUser,
+                ownerSubscription: ownerSub?.ownerSubscription || null,
+                ownerTrialInfo: ownerSub?.ownerTrialInfo || null,
+                sessionId: session.sessionId,
+                expiresAt: session.expiresAt,
+              }),
+              { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+
           const adminRes = await resolveAdminAssignmentForOwner(
             db,
             session.businessOwnerEmail,
@@ -7013,6 +7213,94 @@ export default {
               expiresAt,
               inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
               message: `Signed in as ${adminUserPayload.name} (${adminRes.role?.name || adminRes.member.adminRoleName || 'Admin'}).`,
+            }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        // Check branch-specific email logins with PBKDF2 password verification
+        let branchLoginQuery = `SELECT id, user_email, name, email, is_active, password_hash, password_salt, branch_json FROM branches WHERE LOWER(email) = ? AND LOWER(user_email) != ?`;
+        const branchLoginBinds: any[] = [cleanEmail, cleanEmail];
+        if (requestedBizEmail) {
+          branchLoginQuery += ` AND LOWER(user_email) = ?`;
+          branchLoginBinds.push(requestedBizEmail);
+        }
+        const branchRowsRes: any = await db
+          .prepare(branchLoginQuery)
+          .bind(...branchLoginBinds)
+          .all()
+          .catch(() => ({ results: [] }));
+        for (const bRow of branchRowsRes?.results || []) {
+          if (!bRow.password_hash || !bRow.password_salt) continue;
+          const bCredOk = await verifyPasswordPBKDF2(rawPassword, String(bRow.password_hash), String(bRow.password_salt));
+          if (!bCredOk) continue;
+          const bOwnerEmail = String(bRow.user_email || '').toLowerCase().trim();
+          const bDoc = sanitizeBranchDoc({
+            ...(bRow.branch_json ? (() => { try { return JSON.parse(bRow.branch_json); } catch { return {}; } })() : {}),
+            id: String(bRow.id),
+            name: String(bRow.name || 'Branch'),
+            email: cleanEmail,
+            isActive: Number(bRow.is_active) !== 0,
+            hasPassword: true,
+          });
+          if (!bDoc || bDoc.isActive === false) {
+            return new Response(
+              JSON.stringify({
+                ok: false,
+                success: false,
+                error: 'This branch account is inactive. Contact the main business owner.',
+              }),
+              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+          const ownerSub = await buildOwnerSubscriptionPayload(db, bOwnerEmail).catch(() => null);
+          const branchUserPayload = {
+            id: existingRow?.id || `branch:${bDoc.id}`,
+            email: cleanEmail,
+            name: bDoc.name || existingRow?.name || cleanEmail.split('@')[0],
+            provider: 'email',
+            emailVerified: true,
+            syncedToCloudflare: true,
+            isAssignedAdmin: true,
+            isBranchAccount: true,
+            businessOwnerEmail: bOwnerEmail,
+            adminPermissions: BRANCH_FULL_CRUD_PERMS,
+            workerPermissions: buildAdminOrderPermissions(BRANCH_FULL_CRUD_PERMS),
+            allowedPages: buildAdminAllowedPages(BRANCH_FULL_CRUD_PERMS),
+            qrPermissions: buildAdminQrPermissions(BRANCH_FULL_CRUD_PERMS),
+            branchId: bDoc.id,
+            branchName: bDoc.name,
+            availableAdminWorkspaces: [],
+            subscriptionStatus: ownerSub?.ownerSubscription?.status,
+            subscriptionTier: ownerSub?.ownerSubscription?.tier,
+            subscriptionExpiresAt: ownerSub?.ownerSubscription?.expiresAt,
+            trialInfo: ownerSub?.ownerTrialInfo || undefined,
+          };
+          const { rawSessionToken, expiresAt, sessionId } = await issueBrivuSession(
+            db,
+            ctx,
+            branchUserPayload,
+            existingRow?.google_sub || null,
+            request,
+            {
+              isAssignedAdmin: true,
+              businessOwnerEmail: bOwnerEmail,
+              adminMemberId: `branch:${bDoc.id}`,
+              branchId: bDoc.id,
+            }
+          );
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              success: true,
+              user: branchUserPayload,
+              ownerSubscription: ownerSub?.ownerSubscription || null,
+              ownerTrialInfo: ownerSub?.ownerTrialInfo || null,
+              sessionToken: rawSessionToken,
+              sessionId,
+              expiresAt,
+              inactivityTimeoutMs: BRIVU_SESSION_INACTIVITY_MS,
+              message: `Signed into ${bDoc.name} branch.`,
             }),
             { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
           );

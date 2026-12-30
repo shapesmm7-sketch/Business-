@@ -1018,6 +1018,10 @@ export const CloudflareService = {
     }
 
     const run = async (): Promise<CloudflareSyncResponse> => {
+      const activeBranchId = StorageService.getActiveBranchId();
+      if (activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all') {
+        return { success: false, message: 'Cloud backup sync is paused while viewing a secondary branch.' };
+      }
       const userEmail = this.getStorageOwnerEmail();
       const config = this.getConfig();
       if (!userEmail || !this.isConfigured()) {
@@ -1199,6 +1203,14 @@ export const CloudflareService = {
       return {
         success: true,
         message: 'Worker Mode syncs live workspace orders, menu, rooms, and departments.',
+      };
+    }
+
+    const activeBranchId = StorageService.getActiveBranchId();
+    if (activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all') {
+      return {
+        success: false,
+        message: 'Main branch cloud restore skipped while active branch is isolated.',
       };
     }
 
@@ -1543,6 +1555,10 @@ export const CloudflareService = {
     emailOverride?: string,
     forceMergeMissing = false
   ): Promise<{ recoveredCount: number; updated: boolean }> {
+    const activeBranchId = StorageService.getActiveBranchId();
+    if (activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all') {
+      return { recoveredCount: 0, updated: false };
+    }
     const email = (emailOverride || this.getStorageOwnerEmail() || '').toLowerCase().trim();
     if (!email || !this.isConfigured()) {
       return { recoveredCount: 0, updated: false };
@@ -3184,13 +3200,20 @@ export const CloudflareService = {
     }
   },
 
-  async saveBranchToD1(branch: BusinessBranch): Promise<{ success: boolean; branch?: BusinessBranch; message?: string }> {
+  async saveBranchToD1(
+    branch: BusinessBranch,
+    options?: { password?: string }
+  ): Promise<{ success: boolean; branch?: BusinessBranch; message?: string }> {
     if (!StorageService.getAuthSession()?.sessionToken) return { success: false, message: 'Unauthenticated' };
     try {
+      const payload: Record<string, any> = { branch };
+      if (options?.password && options.password.trim()) {
+        payload.password = options.password.trim();
+      }
       const res = await fetch(`${this.getHospitalityBaseUrl()}/api/branches`, {
         method: 'POST',
         headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ branch }),
+        body: JSON.stringify(payload),
       });
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       if (!res.ok || !parsed.data?.ok) return { success: false, message: parsed.data?.error || `HTTP ${res.status}` };

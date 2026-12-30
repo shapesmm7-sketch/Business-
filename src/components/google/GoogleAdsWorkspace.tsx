@@ -69,9 +69,22 @@ const DATE_RANGES: Array<{ id: 'LAST_7_DAYS' | 'LAST_30_DAYS' | 'THIS_MONTH'; la
 
 const LOCAL_BOOST_IMAGES_KEY = 'briivu_google_ads_boost_images_v1';
 
+function getScopedBoostImagesKey(): string {
+  try {
+    const raw = localStorage.getItem('brivu_active_branch_id_v1');
+    const parsed = raw ? JSON.parse(raw) : 'main';
+    const branchId = typeof parsed === 'string' && parsed.trim() ? parsed.trim() : 'main';
+    return branchId === 'main' || branchId === 'all'
+      ? LOCAL_BOOST_IMAGES_KEY
+      : `${LOCAL_BOOST_IMAGES_KEY}__branch_${branchId}`;
+  } catch {
+    return LOCAL_BOOST_IMAGES_KEY;
+  }
+}
+
 function loadBoostImages(): Record<string, string> {
   try {
-    const raw = localStorage.getItem(LOCAL_BOOST_IMAGES_KEY);
+    const raw = localStorage.getItem(getScopedBoostImagesKey());
     return raw ? (JSON.parse(raw) as Record<string, string>) : {};
   } catch {
     return {};
@@ -89,7 +102,7 @@ function saveBoostImage(campaignId: string, imageUrl?: string) {
         delete current[oldKey];
       }
     }
-    localStorage.setItem(LOCAL_BOOST_IMAGES_KEY, JSON.stringify(current));
+    localStorage.setItem(getScopedBoostImagesKey(), JSON.stringify(current));
   } catch {
     // Ignore storage quota issues
   }

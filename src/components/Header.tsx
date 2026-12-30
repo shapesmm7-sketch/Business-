@@ -415,7 +415,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           {/* Right Action Tools: PWA, Google Sign-In, Upgrade, Notifications, & 3-line Hamburger Menu Trigger */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {canUseBranches && branchesList.length > 0 && !isWorkerSession && (
+            {canUseBranches && branchesList.length > 0 && !isWorkerSession && !StorageService.isBranchLockedAccount() && (
               <div className="hidden sm:flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-xl px-2.5 py-1.5 shrink-0">
                 <Building2 className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-300 shrink-0" />
                 <select

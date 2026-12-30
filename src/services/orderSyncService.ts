@@ -254,10 +254,16 @@ export const OrderSyncService = {
     try {
       await this.flushOfflineQueue();
       const res = await CloudflareService.fetchLiveOrdersDelta(lastServerCursor || undefined);
+      const activeBranchId = StorageService.getActiveBranchId();
+      const isSecondaryBranch = Boolean(activeBranchId && activeBranchId !== 'main' && activeBranchId !== 'all');
+
       if (res.success) {
         if (res.serverTime) lastServerCursor = res.serverTime;
         if (Array.isArray(res.orders)) {
-          const { ordersChanged, guestChanged } = mergeIncomingOrders(res.orders);
+          const branchOrders = isSecondaryBranch
+            ? res.orders.filter((o: any) => o && o.branchId === activeBranchId)
+            : res.orders;
+          const { ordersChanged, guestChanged } = mergeIncomingOrders(branchOrders);
           if (guestChanged && typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('brivu_guests_changed'));
           }
@@ -269,7 +275,15 @@ export const OrderSyncService = {
           }
         }
         if (Array.isArray(res.notifications)) {
-          mergeIncomingNotifications(res.notifications);
+          const branchOrderIds = isSecondaryBranch
+            ? new Set(StorageService.getOrders().map((o) => o.id))
+            : null;
+          const branchNotifications = isSecondaryBranch
+            ? res.notifications.filter((n: any) => n && (!n.orderId || branchOrderIds!.has(n.orderId)))
+            : res.notifications;
+          if (branchNotifications.length > 0) {
+            mergeIncomingNotifications(branchNotifications);
+          }
         }
         await OrderService.processExpiredRoomCheckouts().catch(() => {});
         emitStatus({
@@ -299,23 +313,38 @@ export const OrderSyncService = {
           );
           if (Array.isArray(menuRes.categories) && menuRes.categories.length > 0) {
             const safeCats = menuRes.categories.filter(
-              (c: any) => c && c.id && !deletedCatSet.has(String(c.id).trim().toLowerCase())
+              (c: any) =>
+                c &&
+                c.id &&
+                !deletedCatSet.has(String(c.id).trim().toLowerCase()) &&
+                (!isSecondaryBranch || c.branchId === activeBranchId)
             );
-            StorageService.saveMenuCategories(safeCats);
-            catalogChanged = true;
+            if (!isSecondaryBranch || safeCats.length > 0) {
+              StorageService.saveMenuCategories(safeCats);
+              catalogChanged = true;
+            }
           }
           if (Array.isArray(menuRes.items)) {
             const safeItems = menuRes.items.filter(
-              (m: any) => m && m.id && !deletedItemSet.has(String(m.id).trim().toLowerCase())
+              (m: any) =>
+                m &&
+                m.id &&
+                !deletedItemSet.has(String(m.id).trim().toLowerCase()) &&
+                (!isSecondaryBranch || m.branchId === activeBranchId)
             );
             StorageService.saveMenuItems(safeItems);
             catalogChanged = true;
           }
         }
         if (roomsRes.success && Array.isArray(roomsRes.rooms)) {
-          StorageService.mergeIncomingBusinessRoomsFromD1(roomsRes.rooms);
-          StorageService.reconcileRoomsBidirectional();
-          catalogChanged = true;
+          const branchRooms = isSecondaryBranch
+            ? roomsRes.rooms.filter((r: any) => r && r.branchId === activeBranchId)
+            : roomsRes.rooms;
+          if (!isSecondaryBranch || branchRooms.length > 0) {
+            StorageService.mergeIncomingBusinessRoomsFromD1(branchRooms);
+            StorageService.reconcileRoomsBidirectional();
+            catalogChanged = true;
+          }
         }
         if (workersRes.success && Array.isArray(workersRes.workers) && workersRes.workers.length > 0) {
           StorageService.saveWorkers(workersRes.workers);

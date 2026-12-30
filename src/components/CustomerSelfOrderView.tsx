@@ -36,6 +36,13 @@ import { PhoneInputField } from './PhoneInputField';
 import { formatNumber } from '../utils/i18n';
 import { getMenuOrderOptions } from '../utils/orderHelpers';
 import { TouchZoomLightbox } from './TouchZoomLightbox';
+import {
+  buildPathDrilldownRows,
+  buildPathTreeFromItems,
+  getCategoryPathNames,
+  itemMatchesCategoryPath,
+  pathKey,
+} from '../utils/categoryTree';
 
 const TRACKED_ORDERS_STORAGE_KEY = 'brivu_customer_tracked_orders_v1';
 
@@ -161,6 +168,8 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
   for (const item of officialItems) {
     if (!item || item.isAvailable === false) continue;
     const catName = (item.categoryName || 'General').trim();
+    const catPath = getCategoryPathNames(item.categoryId, officialCategories);
+    const finalPath = catPath.length > 0 ? catPath : catName ? [catName] : ['General'];
     if (catName) categorySet.add(catName);
     menuItemMap.set(item.id, {
       id: item.id,
@@ -168,6 +177,7 @@ function buildLocalCatalogFallback(page: QRCodeHostedPage): {
       menuItemId: item.id,
       categoryId: item.categoryId,
       categoryName: catName,
+      categoryPath: finalPath,
       name: item.name,
       description: item.description,
       price: Number(item.price || 0),
@@ -356,7 +366,7 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     category?: string;
   } | null>(null);
 
-  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [selectedCategoryPath, setSelectedCategoryPath] = useState<string[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedVariantByItem, setSelectedVariantByItem] = useState<Record<string, string>>({});
   const [variantPickerItem, setVariantPickerItem] = useState<PublicCustomerMenuItem | null>(null);
@@ -543,35 +553,36 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
     }
   };
 
-  // Filtered Menu Categories & Items
-  const allCategories = useMemo(() => {
-    const set = new Set<string>(['All']);
-    menuCategories.forEach((c) => {
-      if (c && c.trim() && c.trim().toLowerCase() !== 'all') set.add(c.trim());
-    });
-    menuItems.forEach((item) => {
-      if (item.categoryName && item.categoryName.trim() && item.categoryName.trim().toLowerCase() !== 'all') {
-        set.add(item.categoryName.trim());
-      }
-    });
-    return Array.from(set);
-  }, [menuCategories, menuItems]);
+  // Filtered Menu Categories Tree & Items
+  const availableMenuItems = useMemo(
+    () => menuItems.filter((item) => item && item.isAvailable !== false),
+    [menuItems]
+  );
+
+  const menuCategoryTree = useMemo(
+    () => buildPathTreeFromItems(availableMenuItems.map((item) => ({ ...item, quantity: 1 }))),
+    [availableMenuItems]
+  );
+
+  const menuCategoryDrilldownRows = useMemo(
+    () => buildPathDrilldownRows(selectedCategoryPath, menuCategoryTree),
+    [selectedCategoryPath, menuCategoryTree]
+  );
 
   const filteredMenuItems = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return menuItems.filter((item) => {
-      if (item.isAvailable === false) return false;
-      const matchesCat =
-        selectedCategory === 'All' ||
-        item.categoryName.toLowerCase() === selectedCategory.toLowerCase();
+    return availableMenuItems.filter((item) => {
+      const matchesCat = itemMatchesCategoryPath(selectedCategoryPath, item);
+      const pathText = (item.categoryPath || []).join(' ').toLowerCase();
       const matchesSearch =
         !q ||
         item.name.toLowerCase().includes(q) ||
         item.categoryName.toLowerCase().includes(q) ||
+        pathText.includes(q) ||
         (item.description && item.description.toLowerCase().includes(q));
       return matchesCat && matchesSearch;
     });
-  }, [menuItems, selectedCategory, searchQuery]);
+  }, [availableMenuItems, selectedCategoryPath, searchQuery]);
 
   // Cart Calculations
   const cartLines = useMemo(() => Object.values(cart), [cart]);
@@ -1124,23 +1135,64 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
                 )}
               </div>
 
-              {allCategories.length > 1 && (
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                  {allCategories.map((cat) => {
-                    const active = selectedCategory.toLowerCase() === cat.toLowerCase();
+              {menuCategoryDrilldownRows.length > 0 && (
+                <div className="space-y-1.5">
+                  {menuCategoryDrilldownRows.map((row) => {
+                    const parentNode = row.parentPath.length > 0 ? menuCategoryTree.byKey.get(pathKey(row.parentPath)) : null;
+                    const isExactParentActive =
+                      row.parentPath.length === selectedCategoryPath.length &&
+                      pathKey(row.parentPath) === pathKey(selectedCategoryPath);
                     return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => setSelectedCategory(cat)}
-                        className={`min-h-[40px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                          active
-                            ? 'bg-emerald-600 text-white'
-                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {cat}
-                      </button>
+                      <div key={`cust-mcat-${row.depth}-${row.parentPath.join('>') || 'root'}`} className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+                        {row.depth === 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCategoryPath([])}
+                            className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer inline-flex items-center gap-1.5 ${
+                              selectedCategoryPath.length === 0
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span>All</span>
+                            <span className={`px-1.5 rounded-full text-[10px] ${selectedCategoryPath.length === 0 ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}>
+                              {availableMenuItems.length}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCategoryPath(row.parentPath)}
+                            className={`min-h-[34px] px-3 rounded-xl text-[11px] font-bold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                              isExactParentActive
+                                ? 'bg-emerald-700 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            All {row.parentName} ({parentNode?.itemCount || 0})
+                          </button>
+                        )}
+                        {row.nodes.map((node) => {
+                          const active = row.activeKey === node.key;
+                          return (
+                            <button
+                              key={node.key}
+                              type="button"
+                              onClick={() => setSelectedCategoryPath(node.path)}
+                              className={`min-h-[38px] px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition cursor-pointer inline-flex items-center gap-1.5 ${
+                                active
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <span>{node.name}</span>
+                              <span className={`px-1.5 rounded-full text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300'}`}>
+                                {node.itemCount}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     );
                   })}
                 </div>

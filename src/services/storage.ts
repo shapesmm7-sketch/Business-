@@ -324,12 +324,41 @@ export const INITIAL_SAMPLE_RECEIPTS: Receipt[] = [];
 const BRANCH_SCOPED_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.PROFILE,
   STORAGE_KEYS.SETTINGS,
+  STORAGE_KEYS.DRAFT,
   STORAGE_KEYS.QR_HOSTED_PAGES,
   STORAGE_KEYS.WEBSITES_QR,
   STORAGE_KEYS.SOCIALS_QR,
   STORAGE_KEYS.EVENTS_QR,
   STORAGE_KEYS.ROOMS_QR,
   STORAGE_KEYS.DELETED_EVENTS_QR,
+  STORAGE_KEYS.DELETED_ROOMS,
+  STORAGE_KEYS.DELETED_PRODUCTS,
+  STORAGE_KEYS.DELETED_RECEIPTS,
+  STORAGE_KEYS.SECTOR_RECORDS,
+  STORAGE_KEYS.SCHOOL_TERMS,
+  STORAGE_KEYS.SCHOOL_TERM_ARCHIVES,
+  STORAGE_KEYS.ACTIVE_SCHOOL_TERM,
+  STORAGE_KEYS.GUEST_VISITS,
+  STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS,
+  STORAGE_KEYS.GUEST_AMENITIES,
+  STORAGE_KEYS.GUEST_AMENITY_CATALOG,
+  STORAGE_KEYS.GUEST_REQUESTS,
+  STORAGE_KEYS.DELETED_ORDERS,
+  STORAGE_KEYS.DEPARTMENTS,
+  STORAGE_KEYS.MENU_CATEGORIES,
+  STORAGE_KEYS.DELETED_MENU_CATEGORIES,
+  STORAGE_KEYS.MENU_ITEMS,
+  STORAGE_KEYS.DELETED_MENU_ITEMS,
+  STORAGE_KEYS.ORDER_NOTIFICATIONS,
+  STORAGE_KEYS.OFFLINE_ORDER_QUEUE,
+  STORAGE_KEYS.DELETED_FACILITIES,
+  STORAGE_KEYS.DELETED_FACILITY_USAGES,
+  STORAGE_KEYS.PRICE_OVERRIDES,
+  STORAGE_KEYS.FINANCIAL_YEARS,
+  STORAGE_KEYS.ADMIN_ROLES,
+  STORAGE_KEYS.DELETED_ADMIN_ROLES,
+  STORAGE_KEYS.ADMIN_MEMBERS,
+  STORAGE_KEYS.DELETED_ADMIN_MEMBERS,
   STORAGE_KEYS.VAT_SETTINGS,
   STORAGE_KEYS.EFRIS_CONFIG,
   STORAGE_KEYS.EFRIS_MAPPINGS,
@@ -363,6 +392,12 @@ function resolveBranchScopedKey(key: string): string {
   const activeId = getRawActiveBranchId();
   if (!activeId || activeId === 'main' || activeId === 'all') return key;
   return `${key}__branch_${activeId}`;
+}
+
+function branchScopedRawKey(baseKey: string): string {
+  const activeId = getRawActiveBranchId();
+  if (!activeId || activeId === 'main' || activeId === 'all') return baseKey;
+  return `${baseKey}__branch_${activeId}`;
 }
 
 // Helper to safely read from localStorage
@@ -567,12 +602,13 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
 
       // 1. Clear non-essential cached drafts
       try {
-        localStorage.removeItem(STORAGE_KEYS.DRAFT);
+        localStorage.removeItem(resolveBranchScopedKey(STORAGE_KEYS.DRAFT));
       } catch {}
 
       // 2. Global cleanup: trim duplicate base64 snapshots from older receipts
       try {
-        const rawReceipts = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
+        const receiptsStorageKey = resolveBranchScopedKey(STORAGE_KEYS.RECEIPTS);
+        const rawReceipts = localStorage.getItem(receiptsStorageKey);
         if (rawReceipts && rawReceipts.length > 100000) {
           const parsed = JSON.parse(rawReceipts) as Receipt[];
           const trimmed = parsed.map((r, idx) => {
@@ -590,18 +626,19 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
             }
             return r;
           });
-          localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(trimmed));
+          localStorage.setItem(receiptsStorageKey, JSON.stringify(trimmed));
         }
       } catch {}
 
       // 4. Global cleanup: if target is NOT QR_HOSTED_PAGES, sanitize oversized inline base64 from QR cache
       if (key !== STORAGE_KEYS.QR_HOSTED_PAGES) {
         try {
-          const rawQRPages = localStorage.getItem(STORAGE_KEYS.QR_HOSTED_PAGES);
+          const qrStorageKey = resolveBranchScopedKey(STORAGE_KEYS.QR_HOSTED_PAGES);
+          const rawQRPages = localStorage.getItem(qrStorageKey);
           if (rawQRPages && rawQRPages.length > 700000) {
             const parsed = JSON.parse(rawQRPages) as QRCodeHostedPage[];
             const cleaned = sanitizeHostedPagesImages(parsed, rawQRPages.length > 1200000);
-            localStorage.setItem(STORAGE_KEYS.QR_HOSTED_PAGES, JSON.stringify(cleaned));
+            localStorage.setItem(qrStorageKey, JSON.stringify(cleaned));
           }
         } catch {}
       }
@@ -642,7 +679,7 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
             const { imageBackupData, ...rest } = p;
             return rest;
           });
-          localStorage.setItem(key, JSON.stringify(strippedTransient));
+          localStorage.setItem(targetKey, JSON.stringify(strippedTransient));
           return true;
         } catch {
           // Trim progressively larger inline images first before ever dropping normal thumbnails
@@ -656,7 +693,7 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
                 }
                 return rest;
               });
-              localStorage.setItem(key, JSON.stringify(trimmed));
+              localStorage.setItem(targetKey, JSON.stringify(trimmed));
               return true;
             } catch {}
           }
@@ -670,7 +707,7 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
               }
               return rest;
             });
-            localStorage.setItem(key, JSON.stringify(noInlineImages));
+            localStorage.setItem(targetKey, JSON.stringify(noInlineImages));
             return true;
           } catch (lastErr) {
             console.warn('Could not persist inventory products to localStorage:', lastErr);
@@ -694,7 +731,7 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
             }
             return r;
           });
-          localStorage.setItem(key, JSON.stringify(trimmed));
+          localStorage.setItem(targetKey, JSON.stringify(trimmed));
           return true;
         } catch {}
       }
@@ -799,12 +836,37 @@ export const StorageService = {
   },
 
   getProfile(): BusinessProfile {
+    const scopedProfileKey = resolveBranchScopedKey(STORAGE_KEYS.PROFILE);
+    const hasBranchSpecificProfile =
+      typeof localStorage === 'undefined' ||
+      scopedProfileKey === STORAGE_KEYS.PROFILE ||
+      localStorage.getItem(scopedProfileKey) !== null;
     const profile = stripLegacyProfileColors(
       readFromStorage<BusinessProfile>(
         STORAGE_KEYS.PROFILE,
         DEFAULT_BUSINESS_PROFILE
       )
     );
+    if (!hasBranchSpecificProfile && typeof localStorage !== 'undefined') {
+      try {
+        const mainRaw = localStorage.getItem(STORAGE_KEYS.PROFILE);
+        if (mainRaw) {
+          const mainParsed = JSON.parse(mainRaw) as Partial<BusinessProfile>;
+          if (mainParsed?.businessType && !profile.businessType) {
+            profile.businessType = mainParsed.businessType;
+          }
+          if (mainParsed?.currency && (!profile.currency || profile.currency === DEFAULT_BUSINESS_PROFILE.currency)) {
+            profile.currency = mainParsed.currency;
+          }
+          if (mainParsed?.dialCode && !profile.dialCode) {
+            profile.dialCode = mainParsed.dialCode;
+          }
+          if (mainParsed?.language && !profile.language) {
+            profile.language = mainParsed.language;
+          }
+        }
+      } catch {}
+    }
     if (profile && profile.customFooter && profile.customFooter.includes('Please keep this receipt for warranty and returns')) {
       profile.customFooter = '';
     }
@@ -1027,7 +1089,7 @@ export const StorageService = {
   },
 
   _getRawReceipts(): Receipt[] {
-    const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
+    const data = localStorage.getItem(resolveBranchScopedKey(STORAGE_KEYS.RECEIPTS));
     const deletedList = this.getDeletedReceiptIds();
     const deletedSet = new Set(deletedList.map((s) => String(s).trim().toLowerCase()));
 
@@ -2385,7 +2447,7 @@ export const StorageService = {
                     }
                   : r
               );
-              localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(compacted));
+              localStorage.setItem(resolveBranchScopedKey(STORAGE_KEYS.RECEIPTS), JSON.stringify(compacted));
             }
           } catch {}
           savedProducts = writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, finalProducts);
@@ -6640,12 +6702,14 @@ export const StorageService = {
     return this.filterByBranch(readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []));
   },
 
-  addProductCategory(name: string, color?: string): ProductCategory {
+  addProductCategory(name: string, color?: string, parentCategoryId?: string): ProductCategory {
     const cats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
+    const cleanParent = typeof parentCategoryId === 'string' && parentCategoryId.trim() ? parentCategoryId.trim() : undefined;
     const newCat: ProductCategory = this.stampActiveBranch({
       id: `pcat-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       name: name.trim(),
       color: color || '#64748b',
+      ...(cleanParent ? { parentCategoryId: cleanParent } : {}),
       createdAt: new Date().toISOString(),
     });
     cats.push(newCat);
@@ -6656,8 +6720,38 @@ export const StorageService = {
     return newCat;
   },
 
+  updateProductCategory(updated: ProductCategory): ProductCategory | null {
+    const cats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
+    const idx = cats.findIndex((c) => c.id === updated.id);
+    if (idx < 0) return null;
+    const cleanParent =
+      updated.parentCategoryId && updated.parentCategoryId !== updated.id
+        ? updated.parentCategoryId.trim() || undefined
+        : undefined;
+    const nextCat: ProductCategory = {
+      ...cats[idx],
+      ...updated,
+      parentCategoryId: cleanParent,
+    };
+    cats[idx] = nextCat;
+    writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, cats);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+    }
+    return nextCat;
+  },
+
   deleteProductCategory(id: string): void {
-    const cats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []).filter((cat) => cat.id !== id);
+    const existingCats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
+    const target = existingCats.find((c) => c.id === id);
+    const fallbackParent = target?.parentCategoryId;
+    const cats = existingCats
+      .filter((cat) => cat.id !== id)
+      .map((cat) =>
+        cat.parentCategoryId === id
+          ? { ...cat, parentCategoryId: fallbackParent || undefined }
+          : cat
+      );
     writeToStorage(STORAGE_KEYS.PRODUCT_CATEGORIES, cats);
 
     // Re-assign products in deleted category to uncategorized
@@ -8189,7 +8283,7 @@ export const StorageService = {
   // --- SECTOR-SPECIFIC WORKSPACE RECORDS ---
   getSectorRecords(businessType?: BusinessTypeId, sectionKey?: string): SectorRecord[] {
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
-    return all.filter((rec) => {
+    return this.filterByBranch(all).filter((rec) => {
       if (!rec) return false;
       if (businessType && rec.businessType !== businessType) return false;
       if (sectionKey && rec.sectionKey !== sectionKey) return false;
@@ -8198,12 +8292,13 @@ export const StorageService = {
   },
 
   saveSectorRecord(record: SectorRecord): boolean {
+    const stampedRecord = this.stampActiveBranch(record);
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
-    const idx = all.findIndex((r) => r.id === record.id);
+    const idx = all.findIndex((r) => r.id === stampedRecord.id);
     const prev = idx >= 0 ? all[idx] : undefined;
     const next = idx >= 0
-      ? all.map((r) => (r.id === record.id ? record : r))
-      : [record, ...all];
+      ? all.map((r) => (r.id === stampedRecord.id ? stampedRecord : r))
+      : [stampedRecord, ...all];
     const ok = writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, next);
     if (ok) {
       const SCHOOL_MANAGED_SECTIONS = new Set([
@@ -9147,12 +9242,40 @@ export const StorageService = {
     return payload;
   },
 
+  getLockedBranchId(): string | null {
+    const authUser = this.getAuthUser();
+    const session = this.getAuthSession();
+    const isBranchAcct = Boolean(authUser?.isBranchAccount || session?.adminMemberId?.startsWith('branch:'));
+    const rawBranchId = authUser?.branchId || session?.branchId || '';
+    const clean = typeof rawBranchId === 'string' ? rawBranchId.trim() : '';
+    if (isBranchAcct && clean && clean !== 'all' && clean !== 'main') {
+      return clean;
+    }
+    if (
+      authUser &&
+      (authUser.isWorkerSession || authUser.isAssignedAdmin) &&
+      clean &&
+      clean !== 'all' &&
+      clean !== 'main'
+    ) {
+      return clean;
+    }
+    return null;
+  },
+
+  isBranchLockedAccount(): boolean {
+    return Boolean(this.getLockedBranchId());
+  },
+
   getActiveBranchId(): string {
+    const locked = this.getLockedBranchId();
+    if (locked) return locked;
     return readFromStorage<string>('brivu_active_branch_id_v1', 'main');
   },
 
   setActiveBranchId(branchId: string): void {
-    const nextBranch = branchId || 'main';
+    const locked = this.getLockedBranchId();
+    const nextBranch = locked || branchId || 'main';
     writeToStorage('brivu_active_branch_id_v1', nextBranch);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_branch_changed', { detail: { branchId: nextBranch } }));
@@ -9170,6 +9293,7 @@ export const StorageService = {
   },
 
   canUseBranches(): boolean {
+    if (this.isBranchLockedAccount()) return false;
     const isAdmin = this.isCurrentUserAdmin();
     if (isAdmin) return true;
     const sub = this.getSubscription();
@@ -9178,6 +9302,7 @@ export const StorageService = {
   },
 
   getMaxAllowedBranches(): number {
+    if (this.isBranchLockedAccount()) return 0;
     const isAdmin = this.isCurrentUserAdmin();
     if (isAdmin) return 10;
     const sub = this.getSubscription();
@@ -9258,13 +9383,25 @@ export const StorageService = {
 
   getBranches(): BusinessBranch[] {
     const raw = readFromStorage<BusinessBranch[]>(STORAGE_KEYS.BRANCHES, []);
-    return Array.isArray(raw) ? raw : [];
+    const list = Array.isArray(raw) ? raw : [];
+    const locked = this.getLockedBranchId();
+    if (locked) {
+      return list.filter((b) => b && b.id === locked);
+    }
+    return list;
   },
 
   saveBranch(branch: BusinessBranch): boolean {
-    const list = this.getBranches();
-    const idx = list.findIndex((b) => b.id === branch.id);
-    const next = idx >= 0 ? list.map((b) => (b.id === branch.id ? branch : b)) : [branch, ...list];
+    if (this.isBranchLockedAccount()) return false;
+    const raw = readFromStorage<BusinessBranch[]>(STORAGE_KEYS.BRANCHES, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const cleanEmail = branch.email ? branch.email.trim().toLowerCase() : undefined;
+    const sanitized: BusinessBranch = {
+      ...branch,
+      email: cleanEmail || undefined,
+    };
+    const idx = list.findIndex((b) => b.id === sanitized.id);
+    const next = idx >= 0 ? list.map((b) => (b.id === sanitized.id ? sanitized : b)) : [sanitized, ...list];
     const ok = writeToStorage(STORAGE_KEYS.BRANCHES, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
@@ -9273,11 +9410,21 @@ export const StorageService = {
   },
 
   saveBranches(branches: BusinessBranch[]): boolean {
+    const locked = this.getLockedBranchId();
+    if (locked) {
+      return writeToStorage(
+        STORAGE_KEYS.BRANCHES,
+        (Array.isArray(branches) ? branches : []).filter((b) => b && b.id === locked)
+      );
+    }
     return writeToStorage(STORAGE_KEYS.BRANCHES, branches);
   },
 
   deleteBranch(id: string): boolean {
-    const ok = writeToStorage(STORAGE_KEYS.BRANCHES, this.getBranches().filter((b) => b.id !== id));
+    if (this.isBranchLockedAccount()) return false;
+    const raw = readFromStorage<BusinessBranch[]>(STORAGE_KEYS.BRANCHES, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const ok = writeToStorage(STORAGE_KEYS.BRANCHES, list.filter((b) => b.id !== id));
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
     }
@@ -9285,7 +9432,7 @@ export const StorageService = {
   },
 
   getDepartments(): BusinessDepartment[] {
-    const INIT_KEY = 'brivu_departments_initialized_v1';
+    const INIT_KEY = branchScopedRawKey('brivu_departments_initialized_v1');
     const stored = readFromStorage<BusinessDepartment[]>(STORAGE_KEYS.DEPARTMENTS, []);
     if (Array.isArray(stored) && stored.length > 0) {
       if (typeof window !== 'undefined') {
@@ -9317,7 +9464,7 @@ export const StorageService = {
 
   saveDepartment(dept: BusinessDepartment): boolean {
     if (typeof window !== 'undefined') {
-      try { localStorage.setItem('brivu_departments_initialized_v1', '1'); } catch {}
+      try { localStorage.setItem(branchScopedRawKey('brivu_departments_initialized_v1'), '1'); } catch {}
     }
     const list = this.getDepartments();
     const cleanedList = dept.defaultFallback
@@ -9334,14 +9481,14 @@ export const StorageService = {
 
   saveDepartments(departments: BusinessDepartment[]): boolean {
     if (typeof window !== 'undefined') {
-      try { localStorage.setItem('brivu_departments_initialized_v1', '1'); } catch {}
+      try { localStorage.setItem(branchScopedRawKey('brivu_departments_initialized_v1'), '1'); } catch {}
     }
     return writeToStorage(STORAGE_KEYS.DEPARTMENTS, departments);
   },
 
   deleteDepartment(id: string): boolean {
     if (typeof window !== 'undefined') {
-      try { localStorage.setItem('brivu_departments_initialized_v1', '1'); } catch {}
+      try { localStorage.setItem(branchScopedRawKey('brivu_departments_initialized_v1'), '1'); } catch {}
     }
     const ok = writeToStorage(STORAGE_KEYS.DEPARTMENTS, this.getDepartments().filter((d) => d.id !== id));
     if (ok) {
@@ -9377,7 +9524,7 @@ export const StorageService = {
     let deletedDefaultIds = new Set<string>();
     if (typeof window !== 'undefined') {
       try {
-        const rawDeleted = window.localStorage.getItem('brivu_menu_cats_deleted_ids_v1');
+        const rawDeleted = window.localStorage.getItem(branchScopedRawKey('brivu_menu_cats_deleted_ids_v1'));
         if (rawDeleted) {
           const parsed = JSON.parse(rawDeleted);
           if (Array.isArray(parsed)) deletedDefaultIds = new Set(parsed.map((id) => String(id)));
@@ -9411,7 +9558,7 @@ export const StorageService = {
       }
       if (typeof window !== 'undefined') {
         try {
-          window.localStorage.setItem('brivu_menu_cats_v2_migrated', '1');
+          window.localStorage.setItem(branchScopedRawKey('brivu_menu_cats_v2_migrated'), '1');
         } catch {}
       }
       if (changed) {
@@ -9424,7 +9571,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, initialSeeds);
     if (typeof window !== 'undefined') {
       try {
-        window.localStorage.setItem('brivu_menu_cats_v2_migrated', '1');
+        window.localStorage.setItem(branchScopedRawKey('brivu_menu_cats_v2_migrated'), '1');
       } catch {}
     }
     return initialSeeds;
@@ -9433,12 +9580,13 @@ export const StorageService = {
   saveMenuCategory(cat: MenuCategory): boolean {
     if (typeof window !== 'undefined') {
       try {
-        const rawDeleted = window.localStorage.getItem('brivu_menu_cats_deleted_ids_v1');
+        const deletedKey = branchScopedRawKey('brivu_menu_cats_deleted_ids_v1');
+        const rawDeleted = window.localStorage.getItem(deletedKey);
         if (rawDeleted) {
           const parsed = JSON.parse(rawDeleted);
           if (Array.isArray(parsed) && parsed.includes(cat.id)) {
             window.localStorage.setItem(
-              'brivu_menu_cats_deleted_ids_v1',
+              deletedKey,
               JSON.stringify(parsed.filter((id) => id !== cat.id))
             );
           }
@@ -9460,7 +9608,7 @@ export const StorageService = {
     let deletedDefaultIds = new Set<string>();
     if (typeof window !== 'undefined') {
       try {
-        const rawDeleted = window.localStorage.getItem('brivu_menu_cats_deleted_ids_v1');
+        const rawDeleted = window.localStorage.getItem(branchScopedRawKey('brivu_menu_cats_deleted_ids_v1'));
         if (rawDeleted) {
           const parsed = JSON.parse(rawDeleted);
           if (Array.isArray(parsed)) deletedDefaultIds = new Set(parsed.map((id) => String(id)));
@@ -9497,7 +9645,17 @@ export const StorageService = {
     const nextSet = new Set(current.map((x) => String(x || '').trim()));
     if (id) nextSet.add(String(id).trim());
     writeToStorage(STORAGE_KEYS.DELETED_MENU_CATEGORIES, Array.from(nextSet).slice(-500));
-    const ok = writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, this.getMenuCategories().filter((c) => c.id !== id));
+    const existing = this.getMenuCategories();
+    const target = existing.find((c) => c.id === id);
+    const fallbackParent = target?.parentCategoryId;
+    const nextList = existing
+      .filter((c) => c.id !== id)
+      .map((c) =>
+        c.parentCategoryId === id
+          ? { ...c, parentCategoryId: fallbackParent || undefined }
+          : c
+      );
+    const ok = writeToStorage(STORAGE_KEYS.MENU_CATEGORIES, nextList);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
     }
@@ -9532,15 +9690,19 @@ export const StorageService = {
     const raw = readFromStorage<MenuItem[]>(STORAGE_KEYS.MENU_ITEMS, []);
     const deletedSet = new Set(this.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase()));
     if (!Array.isArray(raw)) return [];
-    if (deletedSet.size === 0) return raw;
-    return raw.filter((m) => m && m.id && !deletedSet.has(String(m.id).trim().toLowerCase()));
+    const activeItems = deletedSet.size === 0
+      ? raw
+      : raw.filter((m) => m && m.id && !deletedSet.has(String(m.id).trim().toLowerCase()));
+    return this.filterByBranch(activeItems);
   },
 
   saveMenuItem(item: MenuItem): boolean {
     if (item?.id) this.unmarkDeletedMenuItemId(item.id);
-    const list = this.getMenuItems();
-    const idx = list.findIndex((m) => m.id === item.id);
-    const next = idx >= 0 ? list.map((m) => (m.id === item.id ? item : m)) : [item, ...list];
+    const stamped = this.stampActiveBranch(item);
+    const raw = readFromStorage<MenuItem[]>(STORAGE_KEYS.MENU_ITEMS, []);
+    const list = Array.isArray(raw) ? raw : [];
+    const idx = list.findIndex((m) => m.id === stamped.id);
+    const next = idx >= 0 ? list.map((m) => (m.id === stamped.id ? stamped : m)) : [stamped, ...list];
     const ok = writeToStorage(STORAGE_KEYS.MENU_ITEMS, next);
     if (ok && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('brivu_orders_changed'));
@@ -9550,9 +9712,9 @@ export const StorageService = {
 
   saveMenuItems(items: MenuItem[]): boolean {
     const deletedSet = new Set(this.getDeletedMenuItemIds().map((x) => String(x || '').trim().toLowerCase()));
-    const filtered = (Array.isArray(items) ? items : []).filter(
-      (m) => m && m.id && !deletedSet.has(String(m.id).trim().toLowerCase())
-    );
+    const filtered = (Array.isArray(items) ? items : [])
+      .filter((m) => m && m.id && !deletedSet.has(String(m.id).trim().toLowerCase()))
+      .map((m) => this.stampActiveBranch(m));
     return writeToStorage(STORAGE_KEYS.MENU_ITEMS, filtered);
   },
 
@@ -11796,7 +11958,7 @@ export const StorageService = {
   },
 
   migrateLegacyPharmacyExpiryRecords(): { migratedCount: number; needsReviewCount: number } {
-    const flagKey = 'brivu_pharmacy_batches_migrated_v1';
+    const flagKey = branchScopedRawKey('brivu_pharmacy_batches_migrated_v1');
     const sectorRecords = this.getSectorRecords('pharmacy-drug-shop', 'batches');
     if (sectorRecords.length === 0) {
       try { localStorage.setItem(flagKey, '1'); } catch {}
@@ -12120,7 +12282,7 @@ export const StorageService = {
 
   // Stores / Warehouses
   getStores(): BusinessStore[] {
-    const INIT_KEY = 'brivu_stores_initialized_v1';
+    const INIT_KEY = branchScopedRawKey('brivu_stores_initialized_v1');
     const raw = readFromStorage<BusinessStore[]>(STORAGE_KEYS.BUSINESS_STORES, []);
     if (Array.isArray(raw) && raw.length > 0) {
       return this.filterByBranch(raw);
@@ -13304,7 +13466,7 @@ export const StorageService = {
 
   // Financial Years
   getFinancialYears(): FinancialYearConfig[] {
-    const INIT_KEY = 'brivu_financial_years_initialized_v1';
+    const INIT_KEY = branchScopedRawKey('brivu_financial_years_initialized_v1');
     const raw = readFromStorage<FinancialYearConfig[]>(STORAGE_KEYS.FINANCIAL_YEARS, []);
     if (Array.isArray(raw) && raw.length > 0) return raw;
     if (typeof window !== 'undefined') {
@@ -13403,7 +13565,7 @@ export const StorageService = {
 
   // Management: Distinct Admin Roles & Admins Directory (Separate from Staff Operational Roles)
   getAdminRoles(): AdminRole[] {
-    const INIT_KEY = 'brivu_admin_roles_initialized_v1';
+    const INIT_KEY = branchScopedRawKey('brivu_admin_roles_initialized_v1');
     const raw = readFromStorage<AdminRole[]>(STORAGE_KEYS.ADMIN_ROLES, []);
     if (Array.isArray(raw) && raw.length > 0) return raw;
     if (typeof window !== 'undefined') {
@@ -14160,7 +14322,7 @@ export const StorageService = {
   getDeletedSocialPostIds(): string[] {
     if (typeof window === 'undefined') return [];
     try {
-      const raw = window.localStorage.getItem('brivu_deleted_social_post_ids_v1');
+      const raw = window.localStorage.getItem(branchScopedRawKey('brivu_deleted_social_post_ids_v1'));
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
@@ -14174,7 +14336,7 @@ export const StorageService = {
     try {
       const existing = this.getDeletedSocialPostIds().filter((x) => x !== id);
       const next = [id, ...existing].slice(0, 120);
-      window.localStorage.setItem('brivu_deleted_social_post_ids_v1', JSON.stringify(next));
+      window.localStorage.setItem(branchScopedRawKey('brivu_deleted_social_post_ids_v1'), JSON.stringify(next));
     } catch {}
   },
 
@@ -14182,7 +14344,7 @@ export const StorageService = {
     if (typeof window === 'undefined' || !id) return;
     try {
       const next = this.getDeletedSocialPostIds().filter((x) => x !== id);
-      window.localStorage.setItem('brivu_deleted_social_post_ids_v1', JSON.stringify(next));
+      window.localStorage.setItem(branchScopedRawKey('brivu_deleted_social_post_ids_v1'), JSON.stringify(next));
     } catch {}
   },
 

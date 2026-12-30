@@ -6,6 +6,7 @@ import {
   ShoppingCart,
   Calendar,
   BedDouble,
+  BookOpen,
   UserCheck,
   Wallet,
   FileText,
@@ -58,6 +59,7 @@ export type CategoryPhotoKind =
   | 'expenses'
   | 'debts'
   | 'fees'
+  | 'subjects'
   | 'report'
   | 'agent'
   | 'receipts-invoices'
@@ -128,6 +130,8 @@ const FallbackLucide: React.FC<{ kind: CategoryPhotoKind }> = ({ kind }) => {
     case 'debts':
     case 'fees':
       return <FileText className={cls} />;
+    case 'subjects':
+      return <BookOpen className={cls} />;
     case 'report':
       return <BarChart2 className={cls} />;
     case 'agent':

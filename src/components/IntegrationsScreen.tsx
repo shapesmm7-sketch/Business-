@@ -52,6 +52,7 @@ import {
 import { StorageService } from '../services/storage';
 import {
   IntegrationsService,
+  getGoogleConnectionsCacheKey,
   saveOAuthReturnContext,
   peekOAuthReturnContext,
   clearOAuthReturnContext,
@@ -360,7 +361,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [socialPosts, setSocialPosts] = useState<SocialScheduledPost[]>(() => StorageService.getSocialPosts());
   const [googleConnections, setGoogleConnections] = useState<GoogleIntegrationConnection[]>(() => {
     try {
-      const raw = window.localStorage.getItem('brivu_google_connections_cache_v1');
+      const raw = window.localStorage.getItem(getGoogleConnectionsCacheKey());
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -612,6 +613,13 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     setEfrisConfig(StorageService.getEfrisConfig());
     setSocialConnections(StorageService.getSocialConnections());
     setSocialPosts(StorageService.getSocialPosts());
+    try {
+      const raw = window.localStorage.getItem(getGoogleConnectionsCacheKey());
+      const parsed = raw ? JSON.parse(raw) : [];
+      setGoogleConnections(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setGoogleConnections([]);
+    }
   };
 
   useEffect(() => {
@@ -665,15 +673,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         void refreshIntegrationsFromServer();
       }
     };
+    const onBranchChange = () => {
+      reloadLocalIntegrations();
+      void refreshIntegrationsFromServer();
+    };
     window.addEventListener('brivu_integrations_changed', onChange);
     window.addEventListener('brivu_google_connections_changed', onGoogleChange);
     window.addEventListener('briivu_oauth_flash_notice', onOAuthFlash);
+    window.addEventListener('brivu_branch_changed', onBranchChange);
     window.addEventListener('focus', onFocusOrVisible);
     document.addEventListener('visibilitychange', onFocusOrVisible);
     return () => {
       window.removeEventListener('brivu_integrations_changed', onChange);
       window.removeEventListener('brivu_google_connections_changed', onGoogleChange);
       window.removeEventListener('briivu_oauth_flash_notice', onOAuthFlash);
+      window.removeEventListener('brivu_branch_changed', onBranchChange);
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       if (mediaPreviewUrlRef.current) {
