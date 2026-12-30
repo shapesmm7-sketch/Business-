@@ -490,17 +490,19 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
             </button>
 
             <CategoryPhotoIcon
-              kind={typeConfig.workspaceIconKind}
+              kind={isSchoolSubjectsSection ? 'subjects' : typeConfig.workspaceIconKind}
               className="w-10 h-10 rounded-xl shrink-0"
-              alt={typeConfig.workspaceTitle}
+              alt={isSchoolSubjectsSection ? 'Subjects' : typeConfig.workspaceTitle}
             />
 
             <div className="min-w-0">
               <h1 className="text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate">
-                {typeConfig.workspaceTitle}
+                {isSchoolSubjectsSection ? 'Subjects' : typeConfig.workspaceTitle}
               </h1>
               <p className="text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">
-                {typeConfig.workspaceSubtitle}
+                {isSchoolSubjectsSection
+                  ? 'Central subjects for classes, teachers, marks & exams'
+                  : typeConfig.workspaceSubtitle}
               </p>
             </div>
           </div>
@@ -511,7 +513,7 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
               compact
               config={{
                 screen: 'sector-workspace',
-                label: typeConfig.workspaceTitle,
+                label: isSchoolSubjectsSection ? 'Subjects' : typeConfig.workspaceTitle,
               }}
             />
             <button
@@ -528,8 +530,8 @@ export const BusinessSectorWorkspaceScreen: React.FC<BusinessSectorWorkspaceScre
 
       {/* MAIN CONTENT */}
       <div className="max-w-xl mx-auto w-full px-4 pt-4 space-y-4 animate-fadeIn">
-        {/* Sector Sub-Tabs (when sector has 2+ tools, e.g. Students / Classes/Teachers) */}
-        {tabs.length > 1 && !isBodaBodaSection && (
+        {/* Sector Sub-Tabs (when sector has 2+ tools, hidden on standalone Boda Boda & School Students/Subjects pages) */}
+        {tabs.length > 1 && !isBodaBodaSection && !isSchoolSector && (
           <div className="p-1 bg-slate-200/70 dark:bg-slate-800/80 rounded-xl flex items-center gap-1 border border-slate-200/80 dark:border-slate-700/80">
             {tabs.map((tb) => {
               const active = tb.key === activeSpec.key;
