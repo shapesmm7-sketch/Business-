@@ -7,6 +7,7 @@ import {
   Mail,
   MapPin,
   Megaphone,
+  ShoppingBag,
 } from 'lucide-react';
 import {
   BusinessProfile,
@@ -29,7 +30,9 @@ import { GoogleAdsWorkspace } from './google/GoogleAdsWorkspace';
 import { GoogleClassroomWorkspace } from './google/GoogleClassroomWorkspace';
 
 interface GoogleServiceMeta {
+  key: string;
   id: GoogleIntegrationId;
+  workspaceMode?: 'shopping';
   name: string;
   category: string;
   group: 'ads' | 'cloud';
@@ -41,61 +44,79 @@ interface GoogleServiceMeta {
 
 const GOOGLE_SERVICES: GoogleServiceMeta[] = [
   {
+    key: 'gmail-api',
     id: 'gmail-api',
     name: 'Gmail',
-    category: 'Bulk Email & Docs',
+    category: 'Email & Bulk Messages',
     group: 'cloud',
-    description: 'Manage email lists (paste or CSV), send bulk emails, products, receipts, invoices, quotations & posts from your Gmail.',
+    description: 'Send receipts, invoices, product lists, and bulk updates to your customers straight from your Gmail account.',
     icon: Mail,
     accentBg: 'bg-rose-600 text-white',
     supportsOAuth: true,
   },
   {
+    key: 'google-business-profile',
     id: 'google-business-profile',
     name: 'Google Business Profile',
-    category: 'Google Listing',
+    category: 'Google Search & Maps Listing',
     group: 'cloud',
-    description: 'Connect or create your Google Business Profile, publish posts & offers, edit hours, photos & info, and reply to reviews.',
+    description: 'Keep your business name, hours, photos, posts, and offers up to date on Google Search and Maps, and reply to customer reviews.',
     icon: Building2,
     accentBg: 'bg-sky-600 text-white',
     supportsOAuth: true,
   },
   {
+    key: 'google-shopping',
+    id: 'google-business-profile',
+    workspaceMode: 'shopping',
+    name: 'Google Shopping',
+    category: 'Online Product Listings',
+    group: 'cloud',
+    description: 'Show your business products on Google Shopping so potential customers can discover and find your products through Google Search.',
+    icon: ShoppingBag,
+    accentBg: 'bg-emerald-600 text-white',
+    supportsOAuth: true,
+  },
+  {
+    key: 'google-ads',
     id: 'google-ads',
     name: 'Google Ads',
-    category: 'Advertising',
+    category: 'Paid Promotions',
     group: 'ads',
-    description: 'Connect or create a Google Ads account with Google OAuth, boost Briivu or uploaded products, and track live campaign results.',
+    description: 'Promote your business and products with Google ads to reach more buyers and track how your adverts perform.',
     icon: Megaphone,
     accentBg: 'bg-blue-600 text-white',
     supportsOAuth: true,
   },
   {
+    key: 'google-maps',
     id: 'google-maps',
     name: 'Google Maps',
-    category: 'Location & Directions',
+    category: 'Shop Pin & Directions',
     group: 'cloud',
-    description: 'Verify your shop pin, preview the map, save coordinates to your profile, and check delivery routes.',
+    description: 'Pin your exact shop location on Google Maps so customers can easily get directions and check delivery routes.',
     icon: MapPin,
     accentBg: 'bg-teal-600 text-white',
     supportsOAuth: true,
   },
   {
+    key: 'google-sheets',
     id: 'google-sheets',
     name: 'Google Sheets',
     category: 'Spreadsheets & Reports',
     group: 'cloud',
-    description: 'Create spreadsheets and export your Briivu sales, stock, receipts, customers, and cashbook directly.',
+    description: 'Export your sales, stock, receipts, customers, and cashbook records into Google Sheets for easy tracking and reports.',
     icon: FileSpreadsheet,
     accentBg: 'bg-green-600 text-white',
     supportsOAuth: true,
   },
   {
+    key: 'google-classroom',
     id: 'google-classroom',
     name: 'Google Classroom',
-    category: 'Schools & Education',
+    category: 'Schools & Learning',
     group: 'cloud',
-    description: 'Connect or create classes, post Stream announcements with photos & replies, create assignments, quizzes & materials, manage People & grade work.',
+    description: 'Set up classes, post announcements and notes, share assignments and quizzes, and grade student work in one place.',
     icon: GraduationCap,
     accentBg: 'bg-lime-600 text-white',
     supportsOAuth: true,
@@ -119,14 +140,17 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
   onRefreshStatus,
   onBanner,
 }) => {
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<GoogleIntegrationId | null>(() => {
+  const [activeWorkspaceKey, setActiveWorkspaceKey] = useState<string | null>(() => {
     const ctx = peekOAuthReturnContext();
     const gid =
       ctx?.googleServiceId ||
       (ctx?.provider?.startsWith('google:')
         ? (ctx.provider.slice(7) as GoogleIntegrationId)
         : undefined);
-    if (gid && gid !== 'gmail-api' && GOOGLE_SERVICES.some((s) => s.id === gid)) {
+    if (gid === 'google-business-profile' && ctx?.gbpView === 'products') {
+      return 'google-shopping';
+    }
+    if (gid && gid !== 'gmail-api' && GOOGLE_SERVICES.some((s) => s.key === gid)) {
       return gid;
     }
     return null;
@@ -149,21 +173,22 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
 
   const openServiceWorkspace = (meta: GoogleServiceMeta) => {
     if (meta.id === 'gmail-api') {
-      setActiveWorkspaceId(null);
+      setActiveWorkspaceKey(null);
       setShowGmailHub(true);
       return;
     }
-    setActiveWorkspaceId(meta.id);
+    setActiveWorkspaceKey(meta.key);
   };
 
   const handleOAuthConnect = async (meta: GoogleServiceMeta) => {
     setIsConnecting(true);
     const existingCtx = peekOAuthReturnContext();
+    const targetGbpView = meta.workspaceMode === 'shopping' ? 'products' : existingCtx?.gbpView;
     saveOAuthReturnContext({
       section: 'google',
       provider: `google:${meta.id}`,
       googleServiceId: meta.id,
-      ...(existingCtx?.gbpView ? { gbpView: existingCtx.gbpView } : {}),
+      ...(targetGbpView ? { gbpView: targetGbpView } : {}),
     });
     const res = await IntegrationsService.startGoogleOAuthPopup(meta.id);
     setIsConnecting(false);
@@ -199,8 +224,8 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     );
   }
 
-  const activeMeta = activeWorkspaceId
-    ? GOOGLE_SERVICES.find((s) => s.id === activeWorkspaceId) || null
+  const activeMeta = activeWorkspaceKey
+    ? GOOGLE_SERVICES.find((s) => s.key === activeWorkspaceKey) || null
     : null;
 
   if (activeMeta && activeMeta.id !== 'gmail-api') {
@@ -208,7 +233,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       business,
       connection: connByService.get(activeMeta.id),
       configuredProviders,
-      onBack: () => setActiveWorkspaceId(null),
+      onBack: () => setActiveWorkspaceKey(null),
       onRefreshStatus,
       onBanner,
       onOAuthConnect: () => handleOAuthConnect(activeMeta),
@@ -216,23 +241,27 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
       isConnecting,
       onOpenService: (targetId) => {
         if (targetId === 'gmail-api') {
-          setActiveWorkspaceId(null);
+          setActiveWorkspaceKey(null);
           setShowGmailHub(true);
           return;
         }
-        setActiveWorkspaceId(targetId);
+        const matched = GOOGLE_SERVICES.find((s) => s.key === targetId || s.id === targetId);
+        setActiveWorkspaceKey(matched?.key || targetId);
       },
     };
 
     return (
       <>
-        {activeMeta.id === 'google-sheets' && <GoogleSheetsWorkspace {...workspaceProps} />}
-        {activeMeta.id === 'google-maps' && <GoogleMapsWorkspace {...workspaceProps} />}
-        {activeMeta.id === 'google-business-profile' && (
-          <GoogleBusinessProfileWorkspace {...workspaceProps} />
+        {activeMeta.key === 'google-sheets' && <GoogleSheetsWorkspace {...workspaceProps} />}
+        {activeMeta.key === 'google-maps' && <GoogleMapsWorkspace {...workspaceProps} />}
+        {activeMeta.key === 'google-business-profile' && (
+          <GoogleBusinessProfileWorkspace {...workspaceProps} mode="profile" />
         )}
-        {activeMeta.id === 'google-ads' && <GoogleAdsWorkspace {...workspaceProps} />}
-        {activeMeta.id === 'google-classroom' && <GoogleClassroomWorkspace {...workspaceProps} />}
+        {activeMeta.key === 'google-shopping' && (
+          <GoogleBusinessProfileWorkspace {...workspaceProps} mode="shopping" />
+        )}
+        {activeMeta.key === 'google-ads' && <GoogleAdsWorkspace {...workspaceProps} />}
+        {activeMeta.key === 'google-classroom' && <GoogleClassroomWorkspace {...workspaceProps} />}
 
         <ConfirmActionModal
           open={Boolean(pendingDisconnect)}
@@ -257,7 +286,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
     const isConnected = Boolean(conn?.connected);
     return (
       <button
-        key={meta.id}
+        key={meta.key}
         type="button"
         onClick={() => openServiceWorkspace(meta)}
         className="text-left p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-sky-400 dark:hover:border-sky-600 transition-colors flex flex-col justify-between gap-3 cursor-pointer"
@@ -317,7 +346,7 @@ export const GoogleIntegrationsSection: React.FC<GoogleIntegrationsSectionProps>
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Back up and restore your receipts, invoices, stock, and business settings safely to your own Google Drive.
+                Safely save a copy of your receipts, invoices, stock, and business settings in your Google Drive and restore them anytime.
               </p>
             </div>
           </div>

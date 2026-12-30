@@ -387,6 +387,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             },
           ]
         : []),
+      ...(ap.sectorWorkspace
+        ? [
+            {
+              id: 'btn-worker-home-sector-workspace',
+              label: typeConfig.workspaceTitle || 'Workspace',
+              iconKind: (isSchoolMode ? 'students' : 'more-features') as CategoryPhotoKind,
+              onClick: () => openSectorScreen('sector-workspace'),
+            },
+          ]
+        : []),
     ];
 
     return (
@@ -434,7 +444,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           )}
 
-          {workerCards.length > 0 && (
+          {workerCards.length > 0 ? (
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
               <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
                 Allowed Pages
@@ -460,8 +470,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 ))}
               </div>
             </div>
-          )}
-          {StorageService.getActiveAdminAccess().permissions.view && (
+          ) : !ap.orders ? (
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-center space-y-1">
+              <div className="text-xs font-extrabold text-slate-700 dark:text-slate-200">
+                No Pages Enabled Yet
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-xs mx-auto leading-relaxed">
+                Ask your business administrator to select the pages and permissions you are allowed to access.
+              </p>
+            </div>
+          ) : null}
+          {isAssignedAdmin && StorageService.getActiveAdminAccess().permissions.view && (
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 id="btn-worker-home-more-features"

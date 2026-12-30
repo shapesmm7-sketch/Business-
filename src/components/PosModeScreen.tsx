@@ -440,15 +440,35 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
     });
   }, [roomStatusEntries, roomStatusFilter, searchQuery]);
 
+  const scopedOrders = useMemo(() => {
+    const fullCtx = StorageService.getActiveActorContext();
+    if (
+      fullCtx.isOwner ||
+      fullCtx.isAssignedAdmin ||
+      fullCtx.permissions.viewAllOrders ||
+      fullCtx.permissions.viewOrders
+    ) {
+      return orders;
+    }
+    const opId = fullCtx.actorId || actorCtx.actorId;
+    return orders.filter(
+      (o) =>
+        o.createdByWorkerId === opId ||
+        o.staffId === opId ||
+        o.assignedAttendantId === opId ||
+        o.claimedByWorkerId === opId
+    );
+  }, [orders, actorCtx.actorId]);
+
   const activeOrdersList = useMemo(() => {
     const closedStatuses = new Set(['Completed', 'Cancelled', 'Refunded', 'Checked Out', 'No Show']);
-    return orders.filter((o) => !closedStatuses.has(o.status));
-  }, [orders]);
+    return scopedOrders.filter((o) => !closedStatuses.has(o.status));
+  }, [scopedOrders]);
 
   const filteredOrders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const closedStatuses = new Set(['Completed', 'Cancelled', 'Refunded', 'Checked Out', 'No Show']);
-    return [...orders]
+    return [...scopedOrders]
       .filter((o) => {
         if (orderFilter === 'active' && closedStatuses.has(o.status)) return false;
         if (orderFilter === 'pending' && !['New', 'Pending', 'Assigned', 'Accepted'].includes(o.status)) return false;
@@ -466,7 +486,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
         );
       })
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  }, [orders, orderFilter, searchQuery]);
+  }, [scopedOrders, orderFilter, searchQuery]);
 
   const addMenuItemToCart = (item: MenuItem, variant?: MenuItemVariant, qtyToAdd: number = 1) => {
     const unitPrice = roundCurrency(variant ? variant.price : item.price);
@@ -547,6 +567,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   };
 
   const handlePlacePosOrder = async () => {
+    const liveActor = StorageService.getActiveActorContext();
+    if (!liveActor.isOwner && !StorageService.hasCurrentActorPermission('createOrders')) {
+      showToast('Permission required: Add / Create Orders');
+      return;
+    }
     if (cartItems.length === 0 || isSubmittingPosOrder) {
       showToast('Add items to the cart before placing an order.');
       return;
@@ -1154,6 +1179,11 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
   };
 
   const handleCompleteAndPrint = async () => {
+    const liveActor = StorageService.getActiveActorContext();
+    if (!liveActor.isOwner && !StorageService.hasCurrentActorPermission('createSales')) {
+      showToast('Permission required: Add Sales');
+      return;
+    }
     if (cartItems.length === 0) {
       showToast('Cart is empty. Add products before completing the order.');
       return;

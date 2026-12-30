@@ -265,10 +265,12 @@ export function App() {
     const initUser = BrivuAuthService.getCurrentUser();
     if (initUser?.isWorkerSession && !initUser?.isAssignedAdmin) {
       const ctx = StorageService.getActiveActorContext();
-      if (countEnabledWorkerPages(ctx.allowedPages) > 1) {
+      const bType = StorageService.getProfile()?.businessType;
+      const enabledCount = countEnabledWorkerPages(ctx.allowedPages, bType);
+      if (enabledCount !== 1) {
         return 'home';
       }
-      return getFirstAllowedWorkerTarget(ctx.allowedPages).screen;
+      return getFirstAllowedWorkerTarget(ctx.allowedPages, bType).screen;
     }
     if (initUser?.isAssignedAdmin) {
       const savedAdminStart = StorageService.getDefaultStartPage();
@@ -1679,7 +1681,8 @@ export function App() {
         prevWorkerIdentityRef.current = nextWorkerIdentity;
 
         const ctx = StorageService.getActiveActorContext();
-        const enabledCount = countEnabledWorkerPages(ctx.allowedPages);
+        const bType = StorageService.getProfile()?.businessType;
+        const enabledCount = countEnabledWorkerPages(ctx.allowedPages, bType);
         const curScreen = activeScreenRef.current;
         const curInvTab = inventoryTabRef.current;
         const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
@@ -1697,17 +1700,18 @@ export function App() {
         };
         const currentPageStillAllowed =
           curScreen === 'qr-customer-view' ||
-          (curScreen === 'home' && enabledCount > 1) ||
+          (curScreen === 'home' && enabledCount !== 1) ||
           (curScreen === 'qr-hosting' && ctx.allowedPages.qrHosting) ||
+          (curScreen === 'sector-workspace' && ctx.allowedPages.sectorWorkspace) ||
           (['receipts-invoices', 'create-receipt', 'receipts', 'create-invoice', 'invoices', 'create-quotation', 'quotations', 'preview-receipt'].includes(curScreen) &&
             ctx.allowedPages.receipts) ||
           (curScreen === 'inventory' && Boolean(tabToPageMap[curInvTab] && ctx.allowedPages[tabToPageMap[curInvTab]!]));
 
         if (isFreshWorkerLogin || !currentPageStillAllowed) {
-          if (enabledCount > 1) {
+          if (enabledCount !== 1) {
             setActiveScreen('home');
           } else {
-            const first = getFirstAllowedWorkerTarget(ctx.allowedPages);
+            const first = getFirstAllowedWorkerTarget(ctx.allowedPages, bType);
             if (first.screen === 'inventory') {
               setInventoryInitialTab((first.tab as InventoryTab) || 'orders');
               setInventoryInitialCategory(first.category || 'products');
@@ -1921,7 +1925,6 @@ export function App() {
       'onboarding-business-type',
       'onboarding-preferences',
       'hotel-menu',
-      'sector-workspace',
     ];
     if (isAssignedAdmin && screen !== 'qr-customer-view') {
       if (
@@ -1936,7 +1939,8 @@ export function App() {
     if (isWorker && screen !== 'qr-customer-view') {
       const ctx = StorageService.getActiveActorContext();
       const ap = ctx.allowedPages;
-      const enabledCount = countEnabledWorkerPages(ap);
+      const bType = StorageService.getProfile()?.businessType;
+      const enabledCount = countEnabledWorkerPages(ap, bType);
       const isReceiptScreen = [
         'receipts-invoices',
         'create-receipt',
@@ -1948,21 +1952,20 @@ export function App() {
         'preview-receipt',
       ].includes(screen);
 
-      const hasMoreFeaturesAccess = StorageService.getActiveAdminAccess().permissions.view;
       const allowedScreen =
         !ownerOnlyScreens.includes(screen) &&
-        ((screen === 'home' && (enabledCount > 1 || hasMoreFeaturesAccess)) ||
+        ((screen === 'home' && enabledCount !== 1) ||
           (screen === 'qr-hosting' && ap.qrHosting) ||
-          (screen === 'more-features' && hasMoreFeaturesAccess) ||
+          (screen === 'sector-workspace' && ap.sectorWorkspace) ||
           (isReceiptScreen && ap.receipts));
 
       if (!allowedScreen) {
-        if (enabledCount > 1) {
+        if (enabledCount !== 1) {
           setActiveScreen('home');
           window.scrollTo({ top: 0, behavior: 'smooth' });
           return;
         }
-        const first = getFirstAllowedWorkerTarget(ap);
+        const first = getFirstAllowedWorkerTarget(ap, bType);
         if (first.screen === 'inventory') {
           handleNavigateToInventory((first.tab as InventoryTab) || 'orders', false, first.category || 'products');
         } else {
@@ -2024,6 +2027,12 @@ export function App() {
     }
     if (curUser?.isWorkerSession && !curUser?.isAssignedAdmin) {
       const ctx = StorageService.getActiveActorContext();
+      const bType = StorageService.getProfile()?.businessType;
+      if (countEnabledWorkerPages(ctx.allowedPages, bType) === 0) {
+        setActiveScreen('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
       const tabToPageMap: Partial<Record<InventoryTab, WorkerPageKey>> = {
         orders: 'orders',
         myBusiness: 'services',
@@ -2039,7 +2048,7 @@ export function App() {
       };
       const pageKey = tabToPageMap[targetTab];
       if (!pageKey || !ctx.allowedPages[pageKey]) {
-        const first = getFirstAllowedWorkerTarget(ctx.allowedPages);
+        const first = getFirstAllowedWorkerTarget(ctx.allowedPages, bType);
         if (first.screen !== 'inventory') {
           handleNavigate(first.screen);
           return;
@@ -2086,6 +2095,15 @@ export function App() {
   };
 
   const handleNavigateToSectorWorkspace = (sectionKey?: string) => {
+    const curUser = BrivuAuthService.getCurrentUser();
+    if (curUser?.isWorkerSession && !curUser?.isAssignedAdmin) {
+      const ctx = StorageService.getActiveActorContext();
+      if (!ctx.allowedPages.sectorWorkspace) {
+        setActiveScreen('home');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+    }
     if (activeScreen !== 'sector-workspace' && activeScreen !== 'upgrade') {
       setPreviousScreen(activeScreen);
     }

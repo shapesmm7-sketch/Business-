@@ -28,7 +28,7 @@ interface SchoolSubjectsSectionProps {
   showToast: (msg: string) => void;
 }
 
-const LEVEL_OPTIONS = ['All Levels', 'Nursery', 'Primary', 'Secondary', 'College / Vocational'];
+const LEVEL_OPTIONS = ['All Levels', 'Nursery', 'Primary', 'Secondary', 'College / Vocational', 'University'];
 
 export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
   onRecordsChanged,

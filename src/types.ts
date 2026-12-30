@@ -511,6 +511,7 @@ export interface InventorySale {
   customerName?: string;
   servedByWorkerId?: string;
   servedByName?: string;
+  createdByWorkerId?: string;
   categoryId?: string; // product category referencing ProductCategory
   date: string; // YYYY-MM-DD
   createdAt: string;

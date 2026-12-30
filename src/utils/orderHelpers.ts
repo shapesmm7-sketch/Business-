@@ -57,11 +57,24 @@ export const DEFAULT_GENERAL_WORKER_ALLOWED_PAGES: WorkerAllowedPages = {
   sectorWorkspace: false,
 };
 
-export function getDefaultWorkerAllowedPages(businessType?: BusinessTypeId): WorkerAllowedPages {
-  if (businessType && businessType !== 'hotels-restaurant') {
-    return { ...DEFAULT_GENERAL_WORKER_ALLOWED_PAGES };
-  }
-  return { ...DEFAULT_WORKER_ALLOWED_PAGES };
+export const ALL_OFF_ALLOWED_PAGES: WorkerAllowedPages = {
+  orders: false,
+  services: false,
+  sales: false,
+  stock: false,
+  qrHosting: false,
+  receipts: false,
+  customers: false,
+  expense: false,
+  debts: false,
+  report: false,
+  shoppingList: false,
+  workers: false,
+  sectorWorkspace: false,
+};
+
+export function getDefaultWorkerAllowedPages(_businessType?: BusinessTypeId): WorkerAllowedPages {
+  return { ...ALL_OFF_ALLOWED_PAGES };
 }
 
 export const FULL_OWNER_ALLOWED_PAGES: WorkerAllowedPages = {
@@ -133,26 +146,26 @@ export function getWorkerPageOptionsForBusiness(businessType?: BusinessTypeId): 
 export function resolveWorkerAllowedPages(
   worker?: Partial<BusinessWorker> | null,
   authUser?: Partial<BrivuUser> | null,
-  businessType?: BusinessTypeId
+  _businessType?: BusinessTypeId
 ): WorkerAllowedPages {
-  const explicit = worker?.allowedPages || authUser?.allowedPages;
-  const baseDefaults = explicit
-    ? { ...DEFAULT_WORKER_ALLOWED_PAGES, orders: false }
-    : getDefaultWorkerAllowedPages(businessType);
-  const merged: WorkerAllowedPages = {
-    ...baseDefaults,
-    ...(authUser?.allowedPages || {}),
-    ...(worker?.allowedPages || {}),
-  };
-  const hasAny = (Object.keys(merged) as WorkerPageKey[]).some((k) => Boolean(merged[k]));
-  if (!hasAny) {
-    if (businessType && businessType !== 'hotels-restaurant') {
-      merged.sales = true;
-    } else {
-      merged.orders = true;
-    }
+  const hasExplicitWorker = Boolean(
+    worker?.allowedPages &&
+      typeof worker.allowedPages === 'object' &&
+      Object.keys(worker.allowedPages).length > 0
+  );
+  const hasExplicitAuth = Boolean(
+    authUser?.allowedPages &&
+      typeof authUser.allowedPages === 'object' &&
+      Object.keys(authUser.allowedPages).length > 0
+  );
+  if (hasExplicitWorker || hasExplicitAuth) {
+    return {
+      ...ALL_OFF_ALLOWED_PAGES,
+      ...(hasExplicitAuth ? authUser!.allowedPages : {}),
+      ...(hasExplicitWorker ? worker!.allowedPages : {}),
+    };
   }
-  return merged;
+  return { ...ALL_OFF_ALLOWED_PAGES };
 }
 
 export const DEFAULT_WORKER_QR_PERMISSIONS: StaffQrPermissions = {
@@ -328,17 +341,17 @@ export function buildAdminQrPermissions(perms: {
   };
 }
 
-export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
-  createOrders: true,
-  viewOrders: true,
-  viewOwnOrders: true,
-  viewAssignedOrders: true,
-  viewDepartmentOrders: true,
+export const ALL_OFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
+  createOrders: false,
+  viewOrders: false,
+  viewOwnOrders: false,
+  viewAssignedOrders: false,
+  viewDepartmentOrders: false,
   viewAllOrders: false,
-  acceptOrders: true,
-  prepareItems: true,
-  updateOrderStatus: true,
-  forwardOrders: true,
+  acceptOrders: false,
+  prepareItems: false,
+  updateOrderStatus: false,
+  forwardOrders: false,
   recordPayments: false,
   completePayments: false,
   confirmPaymentVerification: false,
@@ -350,7 +363,7 @@ export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   manageRooms: false,
   manageWorkers: false,
   manageDepartments: false,
-  printTicketsAndReceipts: true,
+  printTicketsAndReceipts: false,
   viewReports: false,
   viewDepartments: false,
   viewWorkers: false,
@@ -364,13 +377,13 @@ export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   deleteDebts: false,
   viewFacilities: false,
   manageFacilities: false,
-  recordFacilityUsage: true,
+  recordFacilityUsage: false,
   editFacilityPayments: false,
   deleteFacilities: false,
   manageStock: false,
-  createSales: true,
+  createSales: false,
   editSales: false,
-  createReceipts: true,
+  createReceipts: false,
   editReceipts: false,
   deleteReceipts: false,
   manageExpenses: false,
@@ -381,6 +394,10 @@ export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
   deleteShoppingList: false,
   manageSectorRecords: false,
   deleteSectorRecords: false,
+};
+
+export const DEFAULT_STAFF_ORDER_PERMISSIONS: StaffOrderPermissions = {
+  ...ALL_OFF_ORDER_PERMISSIONS,
 };
 
 export const FULL_OWNER_ORDER_PERMISSIONS: StaffOrderPermissions = {

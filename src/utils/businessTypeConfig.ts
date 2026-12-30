@@ -202,7 +202,7 @@ export const BUSINESS_TYPE_LIST: BusinessTypeConfig[] = [
         codeLabel: 'Subject Code',
         codePlaceholder: 'e.g. MTH',
         categoryLabel: 'Education Level',
-        categoryOptions: ['All Levels', 'Nursery', 'Primary', 'Secondary', 'College / Vocational'],
+        categoryOptions: ['All Levels', 'Nursery', 'Primary', 'Secondary', 'College / Vocational', 'University'],
         statusOptions: ['Active', 'Optional'],
         notesPlaceholder: 'Department or syllabus notes',
       },

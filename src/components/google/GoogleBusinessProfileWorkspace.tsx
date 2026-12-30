@@ -452,7 +452,11 @@ const MONTH_NAMES = [
   'December',
 ];
 
-export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
+export interface GoogleBusinessProfileWorkspaceProps extends GoogleWorkspaceProps {
+  mode?: 'profile' | 'shopping';
+}
+
+export const GoogleBusinessProfileWorkspace: React.FC<GoogleBusinessProfileWorkspaceProps> = ({
   business,
   connection,
   onBack,
@@ -462,7 +466,9 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   onDisconnect,
   isConnecting,
   onOpenService,
+  mode = 'profile',
 }) => {
+  const isShoppingMode = mode === 'shopping';
   const initialAccounts: GbpAccountItem[] = Array.isArray(connection?.lastSummary?.accounts)
     ? connection.lastSummary.accounts
     : [];
@@ -478,7 +484,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const isConnected = Boolean(connection?.connected);
   const [activeView, setActiveView] = useState<GbpView>(() => {
     const ctx = peekOAuthReturnContext();
-    if (ctx?.gbpView === 'products' && initialLocations.length > 0) {
+    if ((isShoppingMode || ctx?.gbpView === 'products') && initialLocations.length > 0) {
       return 'products';
     }
     return initialLocations.length > 0 ? 'home' : 'accounts';
@@ -856,7 +862,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
         selectLocation(nextLocs[0]);
         const returnView = pendingReturnGbpViewRef.current;
         pendingReturnGbpViewRef.current = undefined;
-        setActiveView(returnView === 'products' ? 'products' : 'home');
+        setActiveView(isShoppingMode || returnView === 'products' ? 'products' : 'home');
       }
     } else if (nextLocErr) {
       setErrorMsgState(nextLocErr);
@@ -894,7 +900,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       if (locs[0]) {
         const keep = locs.find((l) => l.name === selectedLocName) || locs[0];
         selectLocation(keep);
-        if (activeView === 'accounts') setActiveView('home');
+        if (activeView === 'accounts') setActiveView(isShoppingMode ? 'products' : 'home');
         setErrorMsg('');
       } else if (locErr) {
         setErrorMsg(locErr);
@@ -2408,14 +2414,19 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
     return circumference - (profileStrength.score / 100) * circumference;
   }, [profileStrength.score]);
 
-  const renderSubViewBar = (title: string, subtitle?: string, rightSlot?: React.ReactNode) => (
+  const renderSubViewBar = (
+    title: string,
+    subtitle?: string,
+    rightSlot?: React.ReactNode,
+    onBackOverride?: () => void
+  ) => (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
-          onClick={() => setActiveView('home')}
+          onClick={() => (onBackOverride ? onBackOverride() : setActiveView('home'))}
           className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-          aria-label="Back to Your business"
+          aria-label={onBackOverride ? 'Back to Google Integrations' : 'Back to Your business'}
         >
           <ArrowLeft className="w-4 h-4" />
         </button>
@@ -2660,10 +2671,14 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
   return (
     <div className="space-y-4">
       <GoogleWorkspaceHeader
-        title="Google Business Profile"
-        subtitle="Manage your Google Search & Maps listing directly inside Briivu"
-        icon={Building2}
-        accentBg="bg-sky-600 text-white"
+        title={isShoppingMode ? 'Google Shopping' : 'Google Business Profile'}
+        subtitle={
+          isShoppingMode
+            ? 'Show your business products on Google Shopping so potential customers can discover and find your products through Google Search.'
+            : 'Manage your Google Search & Maps listing directly inside Briivu'
+        }
+        icon={isShoppingMode ? ShoppingBag : Building2}
+        accentBg={isShoppingMode ? 'bg-emerald-600 text-white' : 'bg-sky-600 text-white'}
         connection={connection}
         isConnecting={isConnecting}
         onBack={onBack}
@@ -4948,8 +4963,8 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
       {activeView === 'products' && selectedLoc && (
         <div className="space-y-4">
           {renderSubViewBar(
-            'Add products',
-            `Publish directly to Google Products for ${selectedLoc.title} and track live approval status`,
+            isShoppingMode ? 'Google Shopping' : 'Add products',
+            `Publish directly to Google Shopping for ${selectedLoc.title} and track live approval status`,
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -4966,10 +4981,11 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                 rel="noopener noreferrer"
                 className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1"
               >
-                <span>Google Products</span>
+                <span>Google Merchant Center</span>
                 <ExternalLink className="w-3 h-3" />
               </a>
-            </div>
+            </div>,
+            isShoppingMode ? onBack : undefined
           )}
 
           {/* GOOGLE PRODUCTS CONNECTION & LINKING BAR */}
@@ -5942,7 +5958,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleWorkspaceProps> = ({
                       type="button"
                       onClick={() => {
                         selectLocation(loc);
-                        setActiveView('home');
+                        setActiveView(isShoppingMode ? 'products' : 'home');
                       }}
                       className={`w-full text-left p-3 rounded-xl border transition-colors cursor-pointer ${
                         selectedLoc?.name === loc.name

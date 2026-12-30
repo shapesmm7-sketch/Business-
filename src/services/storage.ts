@@ -5648,15 +5648,30 @@ export const StorageService = {
       });
     }
 
+    const activeAuthForSale = this.getAuthUser();
+    const isRegularWorkerSale = Boolean(
+      activeAuthForSale?.isWorkerSession &&
+        !activeAuthForSale?.isAssignedAdmin &&
+        activeAuthForSale?.workerId
+    );
+    const stampedCreatedByWorkerId =
+      cleanInputSaleData.createdByWorkerId ||
+      (isRegularWorkerSale ? activeAuthForSale!.workerId : undefined);
+    const resolvedServedByWorkerId =
+      cleanInputSaleData.servedByWorkerId ||
+      (isRegularWorkerSale ? activeAuthForSale!.workerId : undefined);
     const resolvedWorkerName =
       cleanInputSaleData.servedByName ||
-      (cleanInputSaleData.servedByWorkerId
-        ? readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []).find((w) => w.id === cleanInputSaleData.servedByWorkerId)?.name
+      (resolvedServedByWorkerId
+        ? readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []).find((w) => w.id === resolvedServedByWorkerId)?.name ||
+          (isRegularWorkerSale ? activeAuthForSale?.name : undefined)
         : undefined);
 
     const newSale: InventorySale = this.stampActiveBranch({
       ...cleanInputSaleData,
       id: saleId,
+      createdByWorkerId: stampedCreatedByWorkerId,
+      servedByWorkerId: resolvedServedByWorkerId,
       servedByName: resolvedWorkerName,
       unitName: cleanInputSaleData.unitName || (linkedProduct ? getProductBaseUnit(linkedProduct) : undefined),
       conversionToBase: conv,

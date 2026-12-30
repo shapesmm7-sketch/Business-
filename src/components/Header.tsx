@@ -661,6 +661,38 @@ export const Header: React.FC<HeaderProps> = ({
                 {t('sections_and_management', lang)}
               </div>
 
+              {/* Business Profile Button (First on top in Apps menu) */}
+              {menuSections
+                .filter((sec) => sec.id === 'profile')
+                .map((sec) => {
+                  const Icon = sec.icon;
+                  const isSelected = currentScreen === sec.id;
+                  return (
+                    <button
+                      key={sec.id}
+                      id={`menu-item-${sec.id}`}
+                      onClick={() => handleMenuSelect(sec.id)}
+                      className={`w-full text-left p-3 rounded-2xl border transition-all flex items-center gap-3.5 group active:scale-[0.99] ${
+                        isSelected
+                          ? `bg-slate-50 dark:bg-slate-800/90 border-slate-300 dark:border-slate-700 shadow-xs ${sec.activeBorder}`
+                          : 'bg-white dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300'
+                      }`}
+                    >
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md group-hover:scale-105 transition-transform ${sec.iconBg}`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <span className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                          {sec.title}
+                        </span>
+                      </div>
+                      <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </button>
+                  );
+                })}
+
               {/* Integrations Button (Tax: VAT & URA EFRIS, Google, Social Media) */}
               <button
                 type="button"
@@ -711,36 +743,38 @@ export const Header: React.FC<HeaderProps> = ({
                 <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-teal-600 dark:group-hover:text-teal-400 group-hover:translate-x-0.5 transition-all shrink-0" />
               </button>
 
-              {menuSections.map((sec) => {
-                const Icon = sec.icon;
-                const isSelected = currentScreen === sec.id;
-                return (
-                  <button
-                    key={sec.id}
-                    id={`menu-item-${sec.id}`}
-                    onClick={() => handleMenuSelect(sec.id)}
-                    className={`w-full text-left p-3 rounded-2xl border transition-all flex items-center gap-3.5 group active:scale-[0.99] ${
-                      isSelected
-                        ? `bg-slate-50 dark:bg-slate-800/90 border-slate-300 dark:border-slate-700 shadow-xs ${sec.activeBorder}`
-                        : 'bg-white dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300'
-                    }`}
-                  >
-                    <div
-                      className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md group-hover:scale-105 transition-transform ${sec.iconBg}`}
+              {menuSections
+                .filter((sec) => sec.id !== 'profile')
+                .map((sec) => {
+                  const Icon = sec.icon;
+                  const isSelected = currentScreen === sec.id;
+                  return (
+                    <button
+                      key={sec.id}
+                      id={`menu-item-${sec.id}`}
+                      onClick={() => handleMenuSelect(sec.id)}
+                      className={`w-full text-left p-3 rounded-2xl border transition-all flex items-center gap-3.5 group active:scale-[0.99] ${
+                        isSelected
+                          ? `bg-slate-50 dark:bg-slate-800/90 border-slate-300 dark:border-slate-700 shadow-xs ${sec.activeBorder}`
+                          : 'bg-white dark:bg-slate-800/40 border-slate-200/80 dark:border-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300'
+                      }`}
                     >
-                      <Icon className="w-5 h-5" />
-                    </div>
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 shadow-md group-hover:scale-105 transition-transform ${sec.iconBg}`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
 
-                    <div className="flex-1 min-w-0">
-                      <span className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-                        {sec.title}
-                      </span>
-                    </div>
+                      <div className="flex-1 min-w-0">
+                        <span className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                          {sec.title}
+                        </span>
+                      </div>
 
-                    <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
-                  </button>
-                );
-              })}
+                      <ChevronRight className="w-5 h-5 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-200 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    </button>
+                  );
+                })}
 
               {/* APPS MENU: PIN / APP LOCK SECTION (Owner only) */}
               {!isAssignedAdmin && (
@@ -968,6 +1002,27 @@ export const Header: React.FC<HeaderProps> = ({
                         className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
                       >
                         List
+                      </button>
+                    )}
+                    {workerAllowedPages.services && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuOpen(false);
+                          onNavigateToInventory ? onNavigateToInventory('services', false, 'products') : onNavigate('home');
+                        }}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        Facilities &amp; Services
+                      </button>
+                    )}
+                    {workerAllowedPages.sectorWorkspace && (
+                      <button
+                        type="button"
+                        onClick={() => handleMenuSelect('sector-workspace')}
+                        className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/60 hover:border-emerald-300 text-left text-xs font-extrabold text-slate-900 dark:text-white cursor-pointer"
+                      >
+                        {getBusinessTypeConfig(business.businessType).workspaceTitle}
                       </button>
                     )}
                     {workerAllowedPages.workers && (
