@@ -263,8 +263,16 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
   useEffect(() => {
     if (isAndroidApp || typeof window === 'undefined') return;
     const url = new URL(window.location.href);
-    const orderTrackingId = url.searchParams.get('OrderTrackingId') || '';
-    const merchantReference = url.searchParams.get('OrderMerchantReference') || '';
+    const orderTrackingId =
+      url.searchParams.get('OrderTrackingId') ||
+      url.searchParams.get('orderTrackingId') ||
+      url.searchParams.get('order_tracking_id') ||
+      '';
+    const merchantReference =
+      url.searchParams.get('OrderMerchantReference') ||
+      url.searchParams.get('orderMerchantReference') ||
+      url.searchParams.get('order_merchant_reference') ||
+      '';
     const pesapalReturn = url.searchParams.get('pesapal_return') === '1';
     const pesapalCancelled = url.searchParams.get('pesapal_cancelled') === '1';
 
@@ -320,6 +328,9 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
         setSubscription(res.subscription);
         if (res.subscription.tierId) {
           setSelectedTierId(res.subscription.tierId);
+        }
+        if (res.subscription.planId) {
+          setSelectedPlanId(res.subscription.planId);
         }
         if (onSubscriptionChange) {
           onSubscriptionChange(res.subscription);
@@ -421,8 +432,16 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
   const isAdmin = StorageService.isCurrentUserAdmin();
   const isCurrentlyActive = (subscription && subscription.status === 'active') || isAdmin;
 
-  // Calculate days remaining if active
-  const daysRemaining = isAdmin
+  // Distinguish real timed subscriptions (Pesapal / Google Play) from synthetic 2099 lifetime admin fallback
+  const subExpiryMs = subscription?.expiresAt ? Date.parse(subscription.expiresAt) : NaN;
+  const hasRealTimedExpiry =
+    subscription?.status === 'active' &&
+    Number.isFinite(subExpiryMs) &&
+    subExpiryMs < Date.UTC(2050, 0, 1);
+
+  const daysRemaining = hasRealTimedExpiry
+    ? Math.max(0, Math.ceil((subExpiryMs - Date.now()) / (1000 * 60 * 60 * 24)))
+    : isAdmin
     ? null
     : subscription && subscription.expiresAt
     ? Math.max(0, Math.ceil((new Date(subscription.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))
@@ -589,7 +608,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
                 Briivu {activeTierName} Active
               </h2>
               <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                {selectedPlan.name} ({selectedPlanLocal.formatted}) activated via {isAndroidApp ? 'Google Play' : 'Pesapal'}.
+                {subscription?.planName || selectedPlan.name} ({subscription?.formattedPrice || selectedPlanLocal.formatted}) activated via {isAndroidApp ? 'Google Play' : 'Pesapal'}.
               </p>
             </div>
           </div>
@@ -597,9 +616,23 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
             <div className="flex justify-between">
               <span className="text-slate-500 dark:text-slate-400">Valid Until:</span>
               <strong className="text-slate-800 dark:text-slate-200">
-                {subscription?.expiresAt ? new Date(subscription.expiresAt).toLocaleDateString() : 'Active'}
+                {hasRealTimedExpiry && subscription?.expiresAt
+                  ? new Date(subscription.expiresAt).toLocaleDateString()
+                  : isAdmin
+                  ? 'Lifetime Unlimited'
+                  : subscription?.expiresAt
+                  ? new Date(subscription.expiresAt).toLocaleDateString()
+                  : 'Active'}
               </strong>
             </div>
+            {daysRemaining !== null && (
+              <div className="flex justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Days Remaining:</span>
+                <strong className="text-emerald-700 dark:text-emerald-300">
+                  {daysRemaining} {daysRemaining === 1 ? 'day' : 'days'}
+                </strong>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -657,13 +690,15 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
               <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>
                 <strong>Active Plan:</strong>{' '}
-                {isAdmin
+                {hasRealTimedExpiry
+                  ? `${subscription?.planName}${subscription?.formattedPrice ? ` (${subscription.formattedPrice})` : ''}`
+                  : isAdmin
                   ? 'Enterprise (Lifetime Admin)'
                   : `${subscription?.planName}${subscription?.formattedPrice ? ` (${subscription.formattedPrice})` : ''}`}
               </span>
             </div>
             <div className="flex items-center gap-3 text-indigo-200 text-[11px]">
-              {isAdmin ? (
+              {isAdmin && !hasRealTimedExpiry ? (
                 <span className="flex items-center gap-1 text-emerald-300 font-bold">
                   <Clock className="w-3.5 h-3.5 text-amber-400" />
                   <span>Lifetime Unlimited Access</span>
@@ -672,7 +707,7 @@ export const UpgradeScreen: React.FC<UpgradeScreenProps> = ({
                 <>
                   <span className="flex items-center gap-1">
                     <Clock className="w-3.5 h-3.5 text-amber-400" />
-                    <span>{daysRemaining} days remaining</span>
+                    <span>{daysRemaining} {daysRemaining === 1 ? 'day' : 'days'} remaining</span>
                   </span>
                   {subscription?.expiresAt && (
                     <span>Expires: {new Date(subscription.expiresAt).toLocaleDateString()}</span>

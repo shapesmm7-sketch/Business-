@@ -2171,6 +2171,9 @@ export const CloudflareService = {
     const cleanUrl = normalizeUrl(config.workerUrl);
     const sub = StorageService.getSubscription();
     const installDate = StorageService.getInstallDate();
+    const subExpMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : NaN;
+    const isRealSubExpiry =
+      Number.isFinite(subExpMs) && subExpMs < Date.UTC(2050, 0, 1);
 
     try {
       const headers = this.getAuthHeaders();
@@ -2187,7 +2190,7 @@ export const CloudflareService = {
             userEmail,
             installDate,
             subscriptionStatus: sub?.status || 'none',
-            subscriptionExpiresAt: sub?.expiresAt || null,
+            subscriptionExpiresAt: isRealSubExpiry ? sub?.expiresAt : null,
             tierId: sub?.tierId || (sub ? normalizeSubscriptionTier(sub.planName) : null),
             planId: sub?.planId || null,
             playVerifiedNoPurchase: Boolean(options?.playVerifiedNoPurchase),
@@ -2225,11 +2228,21 @@ export const CloudflareService = {
 
         // Restore or update active subscription status locally (prevents wipe after reinstall, new device, or cleared cache)
         const existingLocalSub = StorageService.getSubscription();
-        const serverExpIso = data.trialInfo?.subscriptionExpiresAt || '';
+        const serverExpIso = String(data.trialInfo?.subscriptionExpiresAt || '').trim();
+        const serverExpMs = serverExpIso ? Date.parse(serverExpIso) : NaN;
+        const serverHasRealExpiry =
+          Number.isFinite(serverExpMs) && serverExpMs < Date.UTC(2050, 0, 1);
+        const localExpMs = existingLocalSub?.expiresAt ? Date.parse(existingLocalSub.expiresAt) : NaN;
+        const localHasRealExpiry =
+          existingLocalSub?.status === 'active' &&
+          Number.isFinite(localExpMs) &&
+          localExpMs > Date.now() &&
+          localExpMs < Date.UTC(2050, 0, 1);
+
         const shouldRefreshLocal =
           !StorageService.isSubscribed() ||
-          existingLocalSub?.tierId !== serverTier ||
-          (serverExpIso && existingLocalSub?.expiresAt !== serverExpIso);
+          (!localHasRealExpiry && existingLocalSub?.tierId !== serverTier) ||
+          (serverHasRealExpiry && existingLocalSub?.expiresAt !== serverExpIso);
 
         if (shouldRefreshLocal) {
           const fallbackExp = new Date(Date.now() + 31 * 24 * 60 * 60 * 1000).toISOString();
@@ -2242,7 +2255,7 @@ export const CloudflareService = {
             price: existingLocalSub?.price ?? 0,
             formattedPrice: existingLocalSub?.formattedPrice || '',
             startDate: existingLocalSub?.startDate || data.trialInfo?.trialStartedAt || new Date().toISOString(),
-            expiresAt: serverExpIso || fallbackExp,
+            expiresAt: (serverHasRealExpiry ? serverExpIso : '') || (localHasRealExpiry ? existingLocalSub!.expiresAt : '') || fallbackExp,
             isGooglePlay: isAndroidNative,
           });
         }

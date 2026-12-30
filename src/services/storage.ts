@@ -10736,6 +10736,16 @@ export const StorageService = {
         localStorage.setItem(STORAGE_KEYS.INSTALL_DATE, ownerTrialInfo.trialStartedAt);
       }
       if (this.isCurrentUserAdmin()) {
+        const existingSub = readFromStorage<UserSubscription | null>(STORAGE_KEYS.SUBSCRIPTION, null);
+        const existingExpMs = existingSub?.expiresAt ? Date.parse(existingSub.expiresAt) : NaN;
+        if (
+          existingSub?.status === 'active' &&
+          Number.isFinite(existingExpMs) &&
+          existingExpMs > Date.now() &&
+          existingExpMs < Date.UTC(2050, 0, 1)
+        ) {
+          return;
+        }
         const adminSub: UserSubscription = {
           tierId: 'enterprise',
           planId: '1-year',

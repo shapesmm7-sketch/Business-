@@ -369,26 +369,39 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
           </div>
 
           {/* Active status banner if already subscribed */}
-          {(isCurrentlyActive || StorageService.isCurrentUserAdmin()) && (
-            <div className="mt-3 p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>
-                  <strong>Active Plan:</strong>{' '}
-                  {StorageService.isCurrentUserAdmin()
-                    ? 'Enterprise (Lifetime Admin)'
-                    : `${currentSubscription?.planName} (Expires: ${
-                        currentSubscription?.expiresAt
-                          ? new Date(currentSubscription.expiresAt).toLocaleDateString()
-                          : 'Active'
-                      })`}
+          {(isCurrentlyActive || StorageService.isCurrentUserAdmin()) && (() => {
+            const subExpMs = currentSubscription?.expiresAt ? Date.parse(currentSubscription.expiresAt) : NaN;
+            const hasRealExpiry =
+              currentSubscription?.status === 'active' &&
+              Number.isFinite(subExpMs) &&
+              subExpMs < Date.UTC(2050, 0, 1);
+            const modalDaysRemaining = hasRealExpiry
+              ? Math.max(0, Math.ceil((subExpMs - Date.now()) / (1000 * 60 * 60 * 24)))
+              : null;
+
+            return (
+              <div className="mt-3 p-2.5 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    <strong>Active Plan:</strong>{' '}
+                    {hasRealExpiry
+                      ? `${currentSubscription?.planName} (${modalDaysRemaining} ${modalDaysRemaining === 1 ? 'day' : 'days'} left • Expires: ${new Date(currentSubscription!.expiresAt).toLocaleDateString()})`
+                      : StorageService.isCurrentUserAdmin()
+                      ? 'Enterprise (Lifetime Admin)'
+                      : `${currentSubscription?.planName} (Expires: ${
+                          currentSubscription?.expiresAt
+                            ? new Date(currentSubscription.expiresAt).toLocaleDateString()
+                            : 'Active'
+                        })`}
+                  </span>
+                </div>
+                <span className="text-[10px] uppercase font-extrabold bg-emerald-500 text-slate-950 px-1.5 py-0.5 rounded">
+                  {activeTierName.toUpperCase()}
                 </span>
               </div>
-              <span className="text-[10px] uppercase font-extrabold bg-emerald-500 text-slate-950 px-1.5 py-0.5 rounded">
-                {activeTierName.toUpperCase()}
-              </span>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* Scrollable Content */}

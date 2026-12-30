@@ -371,6 +371,16 @@ export async function ensurePesapalD1Tables(
       await stmt.run();
     }
   }
+  await db
+    .prepare(`ALTER TABLE pesapal_transactions ADD COLUMN expires_at TEXT`)
+    .run()
+    .catch(() => {});
+}
+
+const MAX_REAL_EXPIRY_MS = Date.UTC(2050, 0, 1);
+
+function isRealSubscriptionExpiryMs(ms: number): boolean {
+  return Number.isFinite(ms) && ms > 0 && ms < MAX_REAL_EXPIRY_MS;
 }
 
 function addMonthsIso(baseMs: number, monthsCount: number, fallbackDays: number): string {
@@ -515,28 +525,37 @@ async function applyVerifiedPesapalTransactionToUser(params: {
     .catch(() => null);
 
   const nowMs = Date.now();
-  let nextExpiresAt = addMonthsIso(
-    nowMs,
-    Number(txRow.months_count) || 1,
-    Number(txRow.duration_days) || 31
-  );
+  const txBaseMs = txRow.applied_at
+    ? Date.parse(String(txRow.applied_at))
+    : txRow.created_at
+    ? Date.parse(String(txRow.created_at))
+    : nowMs;
+  const storedTxExpMs = txRow.expires_at ? Date.parse(String(txRow.expires_at)) : NaN;
+  const existingExpMs = existingUser?.subscription_expires_at
+    ? Date.parse(String(existingUser.subscription_expires_at))
+    : NaN;
+
+  const isSameTierRenewal =
+    String(existingUser?.subscription_status || '').toLowerCase() === 'active' &&
+    String(existingUser?.subscription_tier || '').toLowerCase() === String(txRow.tier_id).toLowerCase() &&
+    isRealSubscriptionExpiryMs(existingExpMs) &&
+    existingExpMs > nowMs;
+
+  const anchorMs = isSameTierRenewal ? existingExpMs : nowMs;
+  let nextExpiresAt = isRealSubscriptionExpiryMs(storedTxExpMs)
+    ? new Date(storedTxExpMs).toISOString()
+    : addMonthsIso(
+        appliedNow ? anchorMs : Number.isFinite(txBaseMs) ? txBaseMs : nowMs,
+        Number(txRow.months_count) || 1,
+        Number(txRow.duration_days) || 31
+      );
 
   if (appliedNow) {
-    const existingExpMs = existingUser?.subscription_expires_at
-      ? Date.parse(String(existingUser.subscription_expires_at))
-      : NaN;
-    const isSameTierRenewal =
-      String(existingUser?.subscription_status || '').toLowerCase() === 'active' &&
-      String(existingUser?.subscription_tier || '').toLowerCase() === String(txRow.tier_id).toLowerCase() &&
-      Number.isFinite(existingExpMs) &&
-      existingExpMs > nowMs;
-
-    const anchorMs = isSameTierRenewal ? existingExpMs : nowMs;
-    nextExpiresAt = addMonthsIso(
-      anchorMs,
-      Number(txRow.months_count) || 1,
-      Number(txRow.duration_days) || 31
-    );
+    await db
+      .prepare(`UPDATE pesapal_transactions SET expires_at = ? WHERE merchant_reference = ?`)
+      .bind(nextExpiresAt, txRow.merchant_reference)
+      .run()
+      .catch(() => {});
 
     if (existingUser) {
       await db
@@ -573,8 +592,29 @@ async function applyVerifiedPesapalTransactionToUser(params: {
     }
 
     invalidateCachePattern('qrCache:');
-  } else if (existingUser?.subscription_expires_at) {
-    nextExpiresAt = String(existingUser.subscription_expires_at);
+  } else {
+    if (!isRealSubscriptionExpiryMs(storedTxExpMs)) {
+      await db
+        .prepare(`UPDATE pesapal_transactions SET expires_at = ? WHERE merchant_reference = ?`)
+        .bind(nextExpiresAt, txRow.merchant_reference)
+        .run()
+        .catch(() => {});
+    }
+    if (existingUser && (!isRealSubscriptionExpiryMs(existingExpMs) || existingExpMs < Date.parse(nextExpiresAt))) {
+      await db
+        .prepare(`
+          UPDATE users
+          SET subscription_status = 'active',
+              subscription_tier = ?,
+              subscription_expires_at = ?,
+              updated_at = ?
+          WHERE id = ?
+        `)
+        .bind(txRow.tier_id, nextExpiresAt, nowIso, existingUser.id)
+        .run()
+        .catch(() => {});
+      invalidateCachePattern('qrCache:');
+    }
   }
 
   const refreshedUser: any = await db
@@ -592,6 +632,13 @@ async function applyVerifiedPesapalTransactionToUser(params: {
     }));
 
   const trialInfo = computeUserTrialState(refreshedUser, Date.now());
+  const refreshedExpMs = refreshedUser?.subscription_expires_at
+    ? Date.parse(String(refreshedUser.subscription_expires_at))
+    : NaN;
+  const finalExpiresAt = isRealSubscriptionExpiryMs(refreshedExpMs)
+    ? new Date(refreshedExpMs).toISOString()
+    : nextExpiresAt;
+  const startedAtIso = String(txRow.applied_at || txRow.created_at || nowIso);
 
   const subscription = {
     tierId: txRow.tier_id,
@@ -600,8 +647,8 @@ async function applyVerifiedPesapalTransactionToUser(params: {
     status: 'active',
     price: Number(txRow.charge_amount || txRow.usd_amount || 0),
     formattedPrice: `${txRow.charge_currency} ${Number(txRow.charge_amount || 0).toLocaleString()}`,
-    startDate: nowIso,
-    expiresAt: refreshedUser?.subscription_expires_at || nextExpiresAt,
+    startDate: startedAtIso,
+    expiresAt: finalExpiresAt,
     paymentMethod: statusPayload?.payment_method ? `pesapal:${String(statusPayload.payment_method)}` : 'pesapal',
     orderId: orderTrackingId || txRow.order_tracking_id || txRow.merchant_reference,
     purchaseToken: txRow.merchant_reference,
@@ -921,8 +968,12 @@ export async function handlePesapalRoutes(params: PesapalRouteContext): Promise<
         : session.userEmail;
 
     const body: any = await request.json().catch(() => ({}));
-    const orderTrackingId = cleanSecret(body?.orderTrackingId || body?.OrderTrackingId);
-    const merchantReference = cleanSecret(body?.merchantReference || body?.OrderMerchantReference);
+    const orderTrackingId = cleanSecret(
+      body?.orderTrackingId || body?.OrderTrackingId || body?.order_tracking_id
+    );
+    const merchantReference = cleanSecret(
+      body?.merchantReference || body?.OrderMerchantReference || body?.order_merchant_reference
+    );
 
     let txRow: any = null;
     if (orderTrackingId || merchantReference) {

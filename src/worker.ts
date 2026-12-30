@@ -1523,13 +1523,22 @@ export function computeUserTrialState(
     : 0;
 
   if (isAdminLifetimeEmail(cleanEmail)) {
+    const adminRowExpRaw = row?.subscription_expires_at ? String(row.subscription_expires_at).trim() : '';
+    const adminRowExpMs = adminRowExpRaw ? Date.parse(adminRowExpRaw) : NaN;
+    const hasRealTimedExpiry =
+      Number.isFinite(adminRowExpMs) &&
+      adminRowExpMs > nowMs &&
+      adminRowExpMs < Date.UTC(2050, 0, 1);
+
     return {
       userEmail: cleanEmail,
       hasUserRow: Boolean(row),
       isSubscribed: true,
       subscriptionStatus: 'active',
-      subscriptionTier: 'enterprise',
-      subscriptionExpiresAt: '2099-12-31T23:59:59.000Z',
+      subscriptionTier: hasRealTimedExpiry
+        ? normalizeWorkerSubscriptionTier(row?.subscription_tier)
+        : 'enterprise',
+      subscriptionExpiresAt: hasRealTimedExpiry ? adminRowExpRaw : '2099-12-31T23:59:59.000Z',
       trialStartedAt,
       createdAt,
       gracePurgedAt: null,
@@ -8062,9 +8071,16 @@ export default {
         const incomingInstallDate = body?.installDate;
         const incomingStatus = String(body?.subscriptionStatus || '').toLowerCase().trim();
         const playVerifiedNoPurchase = body?.playVerifiedNoPurchase === true;
-        const incomingExpiresAt = typeof body?.subscriptionExpiresAt === 'string' && !isNaN(Date.parse(body.subscriptionExpiresAt))
-          ? new Date(Date.parse(body.subscriptionExpiresAt)).toISOString()
-          : null;
+        const MAX_REAL_EXPIRY_MS = Date.UTC(2050, 0, 1);
+        const parsedIncomingExpMs = typeof body?.subscriptionExpiresAt === 'string'
+          ? Date.parse(body.subscriptionExpiresAt)
+          : NaN;
+        const incomingExpiresAt =
+          Number.isFinite(parsedIncomingExpMs) &&
+          parsedIncomingExpMs > nowMs &&
+          parsedIncomingExpMs < MAX_REAL_EXPIRY_MS
+            ? new Date(parsedIncomingExpMs).toISOString()
+            : null;
 
         // Protect existing authenticated accounts against unauthenticated subscription spoofing
         const hasAuthCredential = Boolean(existingRow && (existingRow.password_hash || existingRow.google_sub));
@@ -8115,9 +8131,23 @@ export default {
         let nextGracePurgedAt: string | null = existingRow?.grace_purged_at || null;
 
         if (incomingStatus === 'active' && session) {
-          const validFutureExpiry = incomingExpiresAt && Date.parse(incomingExpiresAt) > nowMs
-            ? incomingExpiresAt
-            : new Date(nowMs + 31 * DAY_MS).toISOString();
+          const existingExpMs = existingRow?.subscription_expires_at
+            ? Date.parse(String(existingRow.subscription_expires_at))
+            : NaN;
+          const existingValidExpiry =
+            Number.isFinite(existingExpMs) &&
+            existingExpMs > nowMs &&
+            existingExpMs < MAX_REAL_EXPIRY_MS
+              ? new Date(existingExpMs).toISOString()
+              : null;
+
+          const planKey = String(body?.planId || '').toLowerCase().trim();
+          const fallbackDays = planKey === '1-year' ? 365 : planKey === '6-months' ? 183 : 31;
+          const validFutureExpiry =
+            incomingExpiresAt ||
+            existingValidExpiry ||
+            new Date(nowMs + fallbackDays * DAY_MS).toISOString();
+
           nextStatus = 'active';
           nextTier = normalizeWorkerSubscriptionTier(body?.tierId || body?.planTier || body?.planName);
           nextExpiresAt = validFutureExpiry;

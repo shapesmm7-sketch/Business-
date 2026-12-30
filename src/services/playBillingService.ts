@@ -206,6 +206,21 @@ export interface NativePlayBillingPlugin {
 
 const PlayBillingNative = registerPlugin<NativePlayBillingPlugin>('PlayBillingPlugin');
 
+function addSubscriptionMonthsSafe(baseDate: Date, monthsCount: number): Date {
+  const result = new Date(baseDate.getTime());
+  if (Number.isNaN(result.getTime())) {
+    const fallback = new Date();
+    fallback.setUTCDate(fallback.getUTCDate() + Math.max(1, monthsCount) * 30);
+    return fallback;
+  }
+  const origDay = result.getUTCDate();
+  result.setUTCMonth(result.getUTCMonth() + monthsCount);
+  if (result.getUTCDate() !== origDay) {
+    result.setUTCDate(0);
+  }
+  return result;
+}
+
 export class PlayBillingService {
   private static isInitialized = false;
   private static lastSilentSyncAt = 0;
@@ -285,21 +300,25 @@ export class PlayBillingService {
 
       // ONLY when user actually completed purchase through Google Play bottom sheet:
       const now = new Date();
-      const expiresAt = new Date(now);
-      expiresAt.setMonth(expiresAt.getMonth() + product.monthsCount);
+      const expiresAt = addSubscriptionMonthsSafe(now, product.monthsCount);
 
       const subscription: UserSubscription = {
         tierId,
         planId: product.planId,
         planName: product.name,
         status: 'active',
-        startedAt: now.toISOString(),
+        price: product.priceAmountMicros / 1000000,
+        formattedPrice: product.formattedPrice,
+        startDate: now.toISOString(),
         expiresAt: expiresAt.toISOString(),
-        amountPaid: product.priceAmountMicros / 1000000,
-        currency: product.priceCurrencyCode,
-        isGooglePlay: true,
+        paymentMethod: 'google_play',
+        productId: product.productId,
         orderId: result.orderId || `GPA.${Date.now()}`,
-      } as any;
+        purchaseToken: result.purchaseToken,
+        isGooglePlay: true,
+        autoRenewing: true,
+        acknowledged: true,
+      };
 
       StorageService.saveSubscription(subscription);
       CloudflareService.syncSubscriptionStatusToCloud().catch(() => {});
@@ -361,17 +380,16 @@ export class PlayBillingService {
         const product = (GOOGLE_PLAY_TIER_PRODUCTS[matchedTierId] || GOOGLE_PLAY_PRODUCTS)[matchedPlanKey];
         const now = new Date();
         const purchaseDate = purchase.purchaseTime ? new Date(purchase.purchaseTime) : now;
-        const expiresAt = new Date(purchaseDate);
+        let expiresAt = purchaseDate;
         // Google Play queryPurchases returns currently active (including auto-renewed) entitlements
-        // while keeping original purchaseTime. Advance billing periods until expiresAt is in the future.
+        // while keeping original purchaseTime. Advance billing periods from original purchaseDate until expiresAt is in the future.
         let periodSteps = 0;
         do {
-          expiresAt.setMonth(expiresAt.getMonth() + product.monthsCount);
           periodSteps++;
+          expiresAt = addSubscriptionMonthsSafe(purchaseDate, product.monthsCount * periodSteps);
         } while (expiresAt.getTime() <= now.getTime() && periodSteps < 240);
         if (expiresAt.getTime() <= now.getTime()) {
-          expiresAt.setTime(now.getTime());
-          expiresAt.setMonth(expiresAt.getMonth() + product.monthsCount);
+          expiresAt = addSubscriptionMonthsSafe(now, product.monthsCount);
         }
 
         const restoredSubscription: UserSubscription = {
@@ -379,13 +397,18 @@ export class PlayBillingService {
           planId: product.planId,
           planName: product.name,
           status: 'active',
-          startedAt: purchaseDate.toISOString(),
+          price: product.priceAmountMicros / 1000000,
+          formattedPrice: product.formattedPrice,
+          startDate: purchaseDate.toISOString(),
           expiresAt: expiresAt.toISOString(),
-          amountPaid: product.priceAmountMicros / 1000000,
-          currency: product.priceCurrencyCode,
-          isGooglePlay: true,
+          paymentMethod: 'google_play',
+          productId: product.productId,
           orderId: purchase.orderId,
-        } as any;
+          purchaseToken: purchase.purchaseToken,
+          isGooglePlay: true,
+          autoRenewing: true,
+          acknowledged: true,
+        };
 
         StorageService.saveSubscription(restoredSubscription);
         CloudflareService.syncSubscriptionStatusToCloud().catch(() => {});
