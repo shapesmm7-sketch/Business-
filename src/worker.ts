@@ -2741,6 +2741,50 @@ export async function ensureD1Tables(db: any): Promise<void> {
         `ALTER TABLE brivu_sessions ADD COLUMN admin_member_id TEXT`,
         `CREATE INDEX IF NOT EXISTS idx_brivu_sessions_expires_at ON brivu_sessions(expires_at)`,
         `CREATE INDEX IF NOT EXISTS idx_brivu_sessions_last_seen ON brivu_sessions(last_seen_at)`,
+        `CREATE TABLE IF NOT EXISTS educational_assets (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          alt_names TEXT NOT NULL DEFAULT '[]',
+          subject TEXT NOT NULL,
+          topic TEXT NOT NULL,
+          subtopic TEXT NOT NULL DEFAULT '',
+          educational_levels TEXT NOT NULL DEFAULT '[]',
+          classes TEXT NOT NULL DEFAULT '[]',
+          institution_types TEXT NOT NULL DEFAULT '[]',
+          keywords TEXT NOT NULL DEFAULT '[]',
+          diagram_type TEXT NOT NULL DEFAULT 'diagram',
+          supports_labels INTEGER NOT NULL DEFAULT 0,
+          caption TEXT NOT NULL DEFAULT '',
+          r2_key_unlabelled TEXT,
+          r2_key_labelled TEXT,
+          r2_key_letter TEXT,
+          mime_type TEXT NOT NULL DEFAULT 'image/svg+xml',
+          source_type TEXT NOT NULL DEFAULT 'r2_upload',
+          created_by TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          is_active INTEGER NOT NULL DEFAULT 1
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_edu_assets_active_subject ON educational_assets(is_active, subject)`,
+        `CREATE INDEX IF NOT EXISTS idx_edu_assets_topic ON educational_assets(topic)`,
+        `CREATE INDEX IF NOT EXISTS idx_edu_assets_updated_at ON educational_assets(updated_at)`,
+        `CREATE TABLE IF NOT EXISTS educational_asset_requests (
+          id TEXT PRIMARY KEY,
+          requested_name TEXT NOT NULL,
+          subject TEXT NOT NULL DEFAULT '',
+          class_name TEXT NOT NULL DEFAULT '',
+          institution_type TEXT NOT NULL DEFAULT '',
+          topic TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'open',
+          requested_by_email TEXT,
+          requested_by_name TEXT,
+          fulfilled_asset_id TEXT,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_edu_asset_req_status ON educational_asset_requests(status, created_at)`,
+        `CREATE INDEX IF NOT EXISTS idx_edu_asset_req_subject ON educational_asset_requests(subject)`,
       ];
       await Promise.allSettled(
         additiveStatements.map((sql) => db.prepare(sql).run().catch(() => {}))
@@ -12598,6 +12642,670 @@ export default {
           JSON.stringify({ ok: false, error: String(err?.message || err) }),
           { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
         );
+      }
+    }
+
+// 8z. Educational Image Library Endpoints (D1 metadata + R2 asset storage)
+    const sanitizeEduSvg = (rawSvg: string): string => {
+      return rawSvg
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+        .replace(/<(iframe|object|embed|applet|meta|link)[^>]*\/?>/gi, '')
+        .replace(/<\/(iframe|object|embed|applet)>/gi, '')
+        .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+        .replace(/\s(href|xlink:href)\s*=\s*(?:"\s*(?:javascript|data):[^"]*"|'\s*(?:javascript|data):[^']*')/gi, '');
+    };
+
+    const parseEduDataUrlOrSvg = (
+      input: string
+    ): { ok: boolean; bytes?: Uint8Array; mimeType?: string; ext?: string; error?: string } => {
+      const trimmed = String(input || '').trim();
+      if (!trimmed) return { ok: false, error: 'Empty image payload.' };
+      const MAX_BYTES = 2 * 1024 * 1024;
+      if (trimmed.startsWith('<svg') || trimmed.startsWith('<?xml')) {
+        const clean = sanitizeEduSvg(trimmed);
+        const bytes = new TextEncoder().encode(clean);
+        if (bytes.byteLength > MAX_BYTES) return { ok: false, error: 'SVG exceeds 2 MB limit.' };
+        return { ok: true, bytes, mimeType: 'image/svg+xml', ext: 'svg' };
+      }
+      const match = /^data:(image\/(?:svg\+xml|png|jpeg|webp))(;charset=[^;,]+)?(;base64)?,([\s\S]+)$/i.exec(trimmed);
+      if (!match) return { ok: false, error: 'Unsupported format. Use SVG, PNG, JPEG, or WebP.' };
+      const mimeType = match[1].toLowerCase();
+      const isBase64 = Boolean(match[3]);
+      const payload = match[4];
+      if (mimeType === 'image/svg+xml') {
+        let svgText = '';
+        if (isBase64) {
+          const bin = atob(payload);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          svgText = new TextDecoder().decode(arr);
+        } else {
+          try {
+            svgText = decodeURIComponent(payload);
+          } catch {
+            svgText = payload;
+          }
+        }
+        const clean = sanitizeEduSvg(svgText);
+        const bytes = new TextEncoder().encode(clean);
+        if (bytes.byteLength > MAX_BYTES) return { ok: false, error: 'SVG exceeds 2 MB limit.' };
+        return { ok: true, bytes, mimeType: 'image/svg+xml', ext: 'svg' };
+      }
+      if (!isBase64) return { ok: false, error: 'Raster images must be base64-encoded.' };
+      const bin = atob(payload);
+      if (bin.length > MAX_BYTES) return { ok: false, error: 'Image exceeds 2 MB limit.' };
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+      return { ok: true, bytes, mimeType, ext };
+    };
+
+    const verifyEduLibraryAdmin = async (): Promise<{
+      ok: boolean;
+      actorEmail?: string;
+      response?: Response;
+    }> => {
+      const secretCheck = verifyAdminSecretRequest(request, env);
+      if (secretCheck.ok) {
+        return { ok: true, actorEmail: 'system-admin' };
+      }
+      const db = getD1Database(env);
+      const session = await resolveAuthenticatedSession(request, db, ctx).catch(() => null);
+      if (session && isAdminLifetimeEmail(session.userEmail)) {
+        return { ok: true, actorEmail: String(session.userEmail || '').toLowerCase() };
+      }
+      return {
+        ok: false,
+        response: new Response(
+          JSON.stringify({ ok: false, error: 'Forbidden: Brivu administrator access required.' }),
+          { status: session ? 403 : 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        ),
+      };
+    };
+
+    const safeJsonArray = (val: unknown): string[] => {
+      if (Array.isArray(val)) return val.map((x) => String(x || '').trim()).filter(Boolean);
+      if (typeof val === 'string' && val.trim()) {
+        try {
+          const parsed = JSON.parse(val);
+          if (Array.isArray(parsed)) return parsed.map((x) => String(x || '').trim()).filter(Boolean);
+        } catch {
+          return val.split(',').map((x) => x.trim()).filter(Boolean);
+        }
+      }
+      return [];
+    };
+
+    const mapEduAssetRow = (row: any) => ({
+      id: String(row.id || ''),
+      name: String(row.name || ''),
+      altNames: safeJsonArray(row.alt_names),
+      subject: String(row.subject || ''),
+      topic: String(row.topic || ''),
+      subtopic: String(row.subtopic || ''),
+      educationalLevels: safeJsonArray(row.educational_levels),
+      classes: safeJsonArray(row.classes),
+      institutionTypes: safeJsonArray(row.institution_types),
+      keywords: safeJsonArray(row.keywords),
+      diagramType: String(row.diagram_type || 'diagram'),
+      supportsLabels: Boolean(Number(row.supports_labels || 0)),
+      caption: String(row.caption || `Fig: ${row.name || ''}`),
+      urlUnlabelled: row.r2_key_unlabelled ? `/api/edu-library/asset/${String(row.r2_key_unlabelled)}` : null,
+      urlLabelled: row.r2_key_labelled ? `/api/edu-library/asset/${String(row.r2_key_labelled)}` : null,
+      urlLetter: row.r2_key_letter ? `/api/edu-library/asset/${String(row.r2_key_letter)}` : null,
+      mimeType: String(row.mime_type || 'image/svg+xml'),
+      sourceType: String(row.source_type || 'r2_upload'),
+      createdBy: row.created_by ? String(row.created_by) : null,
+      createdAt: String(row.created_at || ''),
+      updatedAt: String(row.updated_at || ''),
+      isActive: Number(row.is_active ?? 1) === 1,
+    });
+
+    // Public read: serve R2-backed educational illustration safely
+    if (url.pathname.startsWith('/api/edu-library/asset/') && request.method === 'GET') {
+      try {
+        const key = decodeURIComponent(url.pathname.slice('/api/edu-library/asset/'.length)).trim();
+        if (!key || !key.startsWith('edu-library/') || key.includes('..') || key.includes('\\')) {
+          return new Response(JSON.stringify({ ok: false, error: 'Invalid asset key.' }), {
+            status: 400,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const bucket = getR2Bucket(env);
+        if (!bucket || typeof bucket.get !== 'function') {
+          return new Response(JSON.stringify({ ok: false, error: 'R2 storage unavailable.' }), {
+            status: 503,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const obj = await bucket.get(key);
+        if (!obj) {
+          return new Response(JSON.stringify({ ok: false, error: 'Asset not found.' }), {
+            status: 404,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const contentType = String(
+          obj.httpMetadata?.contentType ||
+            (key.endsWith('.svg')
+              ? 'image/svg+xml'
+              : key.endsWith('.png')
+              ? 'image/png'
+              : key.endsWith('.webp')
+              ? 'image/webp'
+              : 'image/jpeg')
+        );
+        const resHeaders: Record<string, string> = {
+          ...CORS_HEADERS,
+          'Content-Type': contentType,
+          'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
+          'X-Content-Type-Options': 'nosniff',
+        };
+        if (contentType === 'image/svg+xml') {
+          resHeaders['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+        }
+        return new Response(obj.body, { status: 200, headers: resHeaders });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Public read: paginated custom educational assets from D1 (max 20/page)
+    if (url.pathname === '/api/edu-library/assets' && request.method === 'GET') {
+      try {
+        const db = getD1Database(env);
+        if (!db) {
+          return new Response(
+            JSON.stringify({ ok: true, items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+        const subject = String(url.searchParams.get('subject') || '').trim().toLowerCase();
+        const level = String(url.searchParams.get('level') || '').trim().toLowerCase();
+        const browseAll = url.searchParams.get('browseAll') === '1' || url.searchParams.get('browseAll') === 'true';
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
+        const pageSize = Math.min(20, Math.max(1, parseInt(url.searchParams.get('pageSize') || '20', 10) || 20));
+        const offset = (page - 1) * pageSize;
+
+        const clauses: string[] = ['is_active = 1'];
+        const bindings: any[] = [];
+        if (q) {
+          const tokens = q.split(/\s+/).filter(Boolean).slice(0, 6);
+          for (const tk of tokens) {
+            const like = `%${tk}%`;
+            clauses.push(
+              '(LOWER(name) LIKE ? OR LOWER(alt_names) LIKE ? OR LOWER(subject) LIKE ? OR LOWER(topic) LIKE ? OR LOWER(subtopic) LIKE ? OR LOWER(keywords) LIKE ? OR LOWER(classes) LIKE ?)'
+            );
+            bindings.push(like, like, like, like, like, like, like);
+          }
+        }
+        if (subject && !browseAll && !q) {
+          clauses.push('LOWER(subject) LIKE ?');
+          bindings.push(`%${subject}%`);
+        }
+        if (level && !browseAll && !q) {
+          clauses.push('(LOWER(educational_levels) LIKE ? OR LOWER(classes) LIKE ?)');
+          bindings.push(`%${level}%`, `%${level}%`);
+        }
+        const whereSql = clauses.join(' AND ');
+        const countRow: any = await db
+          .prepare(`SELECT COUNT(*) as cnt FROM educational_assets WHERE ${whereSql}`)
+          .bind(...bindings)
+          .first()
+          .catch(() => ({ cnt: 0 }));
+        const total = Number(countRow?.cnt || 0);
+        const res: any = await db
+          .prepare(
+            `SELECT * FROM educational_assets WHERE ${whereSql} ORDER BY updated_at DESC, name ASC LIMIT ? OFFSET ?`
+          )
+          .bind(...bindings, pageSize, offset)
+          .all()
+          .catch(() => ({ results: [] }));
+        const items = (res?.results || []).map(mapEduAssetRow);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            items,
+            total,
+            page,
+            pageSize,
+            totalPages: total > 0 ? Math.ceil(total / pageSize) : 0,
+          }),
+          {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'application/json',
+              'Cache-Control': 'public, max-age=60',
+            },
+          }
+        );
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Teacher submits missing illustration request
+    if (url.pathname === '/api/edu-library/requests' && request.method === 'POST') {
+      try {
+        const db = getD1Database(env);
+        if (!db) {
+          return new Response(JSON.stringify({ ok: false, error: 'Database unavailable.' }), {
+            status: 503,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const requestedName = String(body?.requestedName || '').trim().slice(0, 140);
+        if (!requestedName) {
+          return new Response(JSON.stringify({ ok: false, error: 'Please enter the illustration name.' }), {
+            status: 400,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const sessionCheck = await verifySessionIfHeaderPresent(request, db, ctx);
+        if (!sessionCheck.ok && sessionCheck.response) return sessionCheck.response;
+        const email = String(sessionCheck.session?.userEmail || body?.requestedByEmail || '')
+          .trim()
+          .toLowerCase()
+          .slice(0, 160);
+        const name = String(body?.requestedByName || '').trim().slice(0, 120);
+        const now = new Date().toISOString();
+        const id = `edureq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        await db
+          .prepare(
+            `INSERT INTO educational_asset_requests
+              (id, requested_name, subject, class_name, institution_type, topic, notes, status, requested_by_email, requested_by_name, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)`
+          )
+          .bind(
+            id,
+            requestedName,
+            String(body?.subject || '').trim().slice(0, 120),
+            String(body?.className || '').trim().slice(0, 80),
+            String(body?.institutionType || '').trim().slice(0, 80),
+            String(body?.topic || '').trim().slice(0, 120),
+            String(body?.notes || '').trim().slice(0, 500),
+            email || null,
+            name || null,
+            now,
+            now
+          )
+          .run();
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            request: {
+              id,
+              requestedName,
+              subject: String(body?.subject || '').trim(),
+              className: String(body?.className || '').trim(),
+              institutionType: String(body?.institutionType || '').trim(),
+              topic: String(body?.topic || '').trim(),
+              notes: String(body?.notes || '').trim(),
+              status: 'open',
+              requestedByEmail: email || null,
+              requestedByName: name || null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+          { status: 201, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Admin: list missing illustration requests
+    if (url.pathname === '/api/admin/edu-library/requests' && request.method === 'GET') {
+      const auth = await verifyEduLibraryAdmin();
+      if (!auth.ok && auth.response) return auth.response;
+      try {
+        const db = getD1Database(env);
+        const statusFilter = String(url.searchParams.get('status') || '').trim().toLowerCase();
+        const sql =
+          statusFilter && ['open', 'fulfilled', 'dismissed'].includes(statusFilter)
+            ? `SELECT * FROM educational_asset_requests WHERE status = ? ORDER BY created_at DESC LIMIT 200`
+            : `SELECT * FROM educational_asset_requests ORDER BY created_at DESC LIMIT 200`;
+        const stmt =
+          statusFilter && ['open', 'fulfilled', 'dismissed'].includes(statusFilter)
+            ? db.prepare(sql).bind(statusFilter)
+            : db.prepare(sql);
+        const res: any = await stmt.all().catch(() => ({ results: [] }));
+        const requests = (res?.results || []).map((r: any) => ({
+          id: String(r.id || ''),
+          requestedName: String(r.requested_name || ''),
+          subject: String(r.subject || ''),
+          className: String(r.class_name || ''),
+          institutionType: String(r.institution_type || ''),
+          topic: String(r.topic || ''),
+          notes: String(r.notes || ''),
+          status: String(r.status || 'open'),
+          requestedByEmail: r.requested_by_email ? String(r.requested_by_email) : null,
+          requestedByName: r.requested_by_name ? String(r.requested_by_name) : null,
+          fulfilledAssetId: r.fulfilled_asset_id ? String(r.fulfilled_asset_id) : null,
+          createdAt: String(r.created_at || ''),
+          updatedAt: String(r.updated_at || ''),
+        }));
+        return new Response(JSON.stringify({ ok: true, requests }), {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Admin: update missing illustration request status
+    if (url.pathname.startsWith('/api/admin/edu-library/requests/') && request.method === 'PATCH') {
+      const auth = await verifyEduLibraryAdmin();
+      if (!auth.ok && auth.response) return auth.response;
+      try {
+        const reqId = decodeURIComponent(url.pathname.slice('/api/admin/edu-library/requests/'.length)).trim();
+        if (!reqId) {
+          return new Response(JSON.stringify({ ok: false, error: 'Missing request ID.' }), {
+            status: 400,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const nextStatus = String(body?.status || '').trim().toLowerCase();
+        if (!['open', 'fulfilled', 'dismissed'].includes(nextStatus)) {
+          return new Response(JSON.stringify({ ok: false, error: 'Invalid status.' }), {
+            status: 400,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const db = getD1Database(env);
+        const now = new Date().toISOString();
+        await db
+          .prepare(
+            `UPDATE educational_asset_requests SET status = ?, fulfilled_asset_id = ?, updated_at = ? WHERE id = ?`
+          )
+          .bind(
+            nextStatus,
+            body?.fulfilledAssetId ? String(body.fulfilledAssetId).trim().slice(0, 120) : null,
+            now,
+            reqId
+          )
+          .run();
+        return new Response(JSON.stringify({ ok: true, id: reqId, status: nextStatus, updatedAt: now }), {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Admin: list all custom assets (including inactive)
+    if (url.pathname === '/api/admin/edu-library/assets' && request.method === 'GET') {
+      const auth = await verifyEduLibraryAdmin();
+      if (!auth.ok && auth.response) return auth.response;
+      try {
+        const db = getD1Database(env);
+        const res: any = await db
+          .prepare(`SELECT * FROM educational_assets ORDER BY updated_at DESC LIMIT 300`)
+          .all()
+          .catch(() => ({ results: [] }));
+        return new Response(JSON.stringify({ ok: true, items: (res?.results || []).map(mapEduAssetRow) }), {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Admin: create/upload new educational asset to R2 + D1
+    if (url.pathname === '/api/admin/edu-library/assets' && request.method === 'POST') {
+      const auth = await verifyEduLibraryAdmin();
+      if (!auth.ok && auth.response) return auth.response;
+      try {
+        const db = getD1Database(env);
+        const bucket = getR2Bucket(env);
+        if (!db || !bucket) {
+          return new Response(JSON.stringify({ ok: false, error: 'D1 or R2 storage unavailable.' }), {
+            status: 503,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const name = String(body?.name || '').trim().slice(0, 140);
+        const subject = String(body?.subject || '').trim().slice(0, 120);
+        const topic = String(body?.topic || '').trim().slice(0, 120);
+        if (!name || !subject || !topic) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Name, subject, and topic are required.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const unlabelledInput = String(body?.unlabelledData || body?.imageData || '').trim();
+        if (!unlabelledInput) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'An image or SVG file is required.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const parsedUnlab = parseEduDataUrlOrSvg(unlabelledInput);
+        if (!parsedUnlab.ok) {
+          return new Response(JSON.stringify({ ok: false, error: parsedUnlab.error }), {
+            status: 400,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const slug = name
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 48) || 'asset';
+        const id = `r2-${slug}-${Date.now().toString(36)}`;
+        const baseKey = `edu-library/${id}`;
+        const keyUnlab = `${baseKey}/unlabelled.${parsedUnlab.ext}`;
+        await bucket.put(keyUnlab, parsedUnlab.bytes, {
+          httpMetadata: { contentType: parsedUnlab.mimeType },
+        });
+
+        let keyLab: string | null = null;
+        if (body?.labelledData && String(body.labelledData).trim()) {
+          const p = parseEduDataUrlOrSvg(String(body.labelledData));
+          if (!p.ok) {
+            await bucket.delete(keyUnlab).catch(() => {});
+            return new Response(JSON.stringify({ ok: false, error: `Labelled version: ${p.error}` }), {
+              status: 400,
+              headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+            });
+          }
+          keyLab = `${baseKey}/labelled.${p.ext}`;
+          await bucket.put(keyLab, p.bytes, { httpMetadata: { contentType: p.mimeType } });
+        }
+
+        let keyLetter: string | null = null;
+        if (body?.letterData && String(body.letterData).trim()) {
+          const p = parseEduDataUrlOrSvg(String(body.letterData));
+          if (!p.ok) {
+            await bucket.delete(keyUnlab).catch(() => {});
+            if (keyLab) await bucket.delete(keyLab).catch(() => {});
+            return new Response(JSON.stringify({ ok: false, error: `Letter-labelled version: ${p.error}` }), {
+              status: 400,
+              headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+            });
+          }
+          keyLetter = `${baseKey}/letter.${p.ext}`;
+          await bucket.put(keyLetter, p.bytes, { httpMetadata: { contentType: p.mimeType } });
+        }
+
+        const now = new Date().toISOString();
+        const supportsLabels = Boolean(keyLab || keyLetter || body?.supportsLabels);
+        await db
+          .prepare(
+            `INSERT INTO educational_assets
+              (id, name, alt_names, subject, topic, subtopic, educational_levels, classes, institution_types, keywords, diagram_type, supports_labels, caption, r2_key_unlabelled, r2_key_labelled, r2_key_letter, mime_type, source_type, created_by, created_at, updated_at, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'r2_upload', ?, ?, ?, 1)`
+          )
+          .bind(
+            id,
+            name,
+            JSON.stringify(safeJsonArray(body?.altNames)),
+            subject,
+            topic,
+            String(body?.subtopic || '').trim().slice(0, 120),
+            JSON.stringify(safeJsonArray(body?.educationalLevels)),
+            JSON.stringify(safeJsonArray(body?.classes)),
+            JSON.stringify(safeJsonArray(body?.institutionTypes)),
+            JSON.stringify(safeJsonArray(body?.keywords)),
+            String(body?.diagramType || 'diagram').trim().slice(0, 60),
+            supportsLabels ? 1 : 0,
+            String(body?.caption || `Fig: ${name}`).trim().slice(0, 160),
+            keyUnlab,
+            keyLab,
+            keyLetter,
+            parsedUnlab.mimeType,
+            auth.actorEmail,
+            now,
+            now
+          )
+          .run();
+
+        const created: any = await db.prepare(`SELECT * FROM educational_assets WHERE id = ?`).bind(id).first();
+        if (body?.requestId) {
+          await db
+            .prepare(
+              `UPDATE educational_asset_requests SET status = 'fulfilled', fulfilled_asset_id = ?, updated_at = ? WHERE id = ?`
+            )
+            .bind(id, now, String(body.requestId).trim())
+            .run()
+            .catch(() => {});
+        }
+        return new Response(JSON.stringify({ ok: true, item: mapEduAssetRow(created) }), {
+          status: 201,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Admin: update metadata / active flag on educational asset
+    if (url.pathname.startsWith('/api/admin/edu-library/assets/') && request.method === 'PATCH') {
+      const auth = await verifyEduLibraryAdmin();
+      if (!auth.ok && auth.response) return auth.response;
+      try {
+        const assetId = decodeURIComponent(url.pathname.slice('/api/admin/edu-library/assets/'.length)).trim();
+        const db = getD1Database(env);
+        const existing: any = await db
+          .prepare(`SELECT * FROM educational_assets WHERE id = ?`)
+          .bind(assetId)
+          .first();
+        if (!existing) {
+          return new Response(JSON.stringify({ ok: false, error: 'Asset not found.' }), {
+            status: 404,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const now = new Date().toISOString();
+        await db
+          .prepare(
+            `UPDATE educational_assets SET
+              name = ?, alt_names = ?, subject = ?, topic = ?, subtopic = ?,
+              educational_levels = ?, classes = ?, institution_types = ?, keywords = ?,
+              diagram_type = ?, caption = ?, is_active = ?, updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(
+            body?.name !== undefined ? String(body.name).trim().slice(0, 140) : existing.name,
+            body?.altNames !== undefined ? JSON.stringify(safeJsonArray(body.altNames)) : existing.alt_names,
+            body?.subject !== undefined ? String(body.subject).trim().slice(0, 120) : existing.subject,
+            body?.topic !== undefined ? String(body.topic).trim().slice(0, 120) : existing.topic,
+            body?.subtopic !== undefined ? String(body.subtopic).trim().slice(0, 120) : existing.subtopic,
+            body?.educationalLevels !== undefined
+              ? JSON.stringify(safeJsonArray(body.educationalLevels))
+              : existing.educational_levels,
+            body?.classes !== undefined ? JSON.stringify(safeJsonArray(body.classes)) : existing.classes,
+            body?.institutionTypes !== undefined
+              ? JSON.stringify(safeJsonArray(body.institutionTypes))
+              : existing.institution_types,
+            body?.keywords !== undefined ? JSON.stringify(safeJsonArray(body.keywords)) : existing.keywords,
+            body?.diagramType !== undefined ? String(body.diagramType).trim().slice(0, 60) : existing.diagram_type,
+            body?.caption !== undefined ? String(body.caption).trim().slice(0, 160) : existing.caption,
+            body?.isActive !== undefined ? (body.isActive ? 1 : 0) : existing.is_active,
+            now,
+            assetId
+          )
+          .run();
+        const updated: any = await db
+          .prepare(`SELECT * FROM educational_assets WHERE id = ?`)
+          .bind(assetId)
+          .first();
+        return new Response(JSON.stringify({ ok: true, item: mapEduAssetRow(updated) }), {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      }
+    }
+
+    // Admin: delete educational asset from D1 and R2
+    if (url.pathname.startsWith('/api/admin/edu-library/assets/') && request.method === 'DELETE') {
+      const auth = await verifyEduLibraryAdmin();
+      if (!auth.ok && auth.response) return auth.response;
+      try {
+        const assetId = decodeURIComponent(url.pathname.slice('/api/admin/edu-library/assets/'.length)).trim();
+        const db = getD1Database(env);
+        const bucket = getR2Bucket(env);
+        const existing: any = await db
+          .prepare(`SELECT * FROM educational_assets WHERE id = ?`)
+          .bind(assetId)
+          .first();
+        if (!existing) {
+          return new Response(JSON.stringify({ ok: false, error: 'Asset not found.' }), {
+            status: 404,
+            headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+          });
+        }
+        if (bucket && typeof bucket.delete === 'function') {
+          const keys = [existing.r2_key_unlabelled, existing.r2_key_labelled, existing.r2_key_letter].filter(Boolean);
+          await Promise.allSettled(keys.map((k: string) => bucket.delete(k)));
+        }
+        await db.prepare(`DELETE FROM educational_assets WHERE id = ?`).bind(assetId).run();
+        return new Response(JSON.stringify({ ok: true, deletedId: assetId }), {
+          status: 200,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
+      } catch (err: any) {
+        return new Response(JSON.stringify({ ok: false, error: String(err?.message || err) }), {
+          status: 500,
+          headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+        });
       }
     }
 

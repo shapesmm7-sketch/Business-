@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Eraser,
   Highlighter,
@@ -33,9 +37,16 @@ import {
 import {
   EDUCATIONAL_IMAGE_LIBRARY,
   EducationalImageItem,
-  searchEducationalImages,
+  searchEducationalImagesPage,
   svgToDataUrl,
 } from './educationalImageLibrary';
+import {
+  fetchRemoteEduAssets,
+  getLibraryItemImageSrc,
+  submitMissingIllustrationRequest,
+} from '../../services/eduLibraryService';
+import { EduLibraryManagerModal } from './EduLibraryManagerModal';
+import { StorageService } from '../../services/storage';
 import {
   getShapeBounds,
   recognizeAndSnapShape,
@@ -94,6 +105,18 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [browseAll, setBrowseAll] = useState(false);
   const [labelMode, setLabelMode] = useState<DiagramLabelMode>(initialLabelMode || 'unlabelled');
+  const [libPage, setLibPage] = useState(1);
+  const [remoteAssets, setRemoteAssets] = useState<EducationalImageItem[]>([]);
+  const [remoteRefreshKey, setRemoteRefreshKey] = useState(0);
+
+  // Missing-illustration request & Coverage/Admin manager state
+  const [showRequestForm, setShowRequestForm] = useState(false);
+  const [reqName, setReqName] = useState('');
+  const [reqTopic, setReqTopic] = useState('');
+  const [reqNotes, setReqNotes] = useState('');
+  const [submittingReq, setSubmittingReq] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const isAdmin = useMemo(() => StorageService.isCurrentUserAdmin(), [open]);
 
   // Upload state
   const [uploading, setUploading] = useState(false);
@@ -138,25 +161,84 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
     setDragState(null);
     setSearchQuery('');
     setBrowseAll(false);
+    setLibPage(1);
+    setShowRequestForm(false);
   }, [open, initialTab, initialImageDataUrl, initialCaption, initialDrawingData, initialSourceId, initialLabelMode]);
 
-  const libraryResults = useMemo(() => {
-    // Search-only browsing, auto-filtered to exam class & subject, max 20 results
-    const hasFilter = Boolean(searchQuery.trim() || browseAll || className.trim() || subject.trim());
-    if (!hasFilter) return EDUCATIONAL_IMAGE_LIBRARY.slice(0, 12);
-    const matched = searchEducationalImages({
+  // Reset pagination when search query or browseAll changes
+  useEffect(() => {
+    setLibPage(1);
+  }, [searchQuery, browseAll, className, subject]);
+
+  // Load remote R2/D1 assets opportunistically (silently degrades offline)
+  useEffect(() => {
+    if (!open || tab !== 'library') return;
+    let cancelled = false;
+    fetchRemoteEduAssets({
+      query: searchQuery,
+      subject: browseAll ? '' : subject,
+      level: browseAll ? '' : className,
+      browseAll,
+      page: 1,
+      pageSize: 20,
+    }).then((res) => {
+      if (!cancelled) setRemoteAssets(res.items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab, searchQuery, subject, className, browseAll, remoteRefreshKey]);
+
+  const libraryPageData = useMemo(() => {
+    const res = searchEducationalImagesPage({
       query: searchQuery,
       className,
       subject,
       browseAll,
-      limit: 20,
+      page: libPage,
+      pageSize: 20,
+      extraItems: remoteAssets,
     });
-    if (matched.length === 0 && !searchQuery.trim() && !browseAll) {
-      // Fallback to showing top recommended illustrations when subject has no exact match
-      return EDUCATIONAL_IMAGE_LIBRARY.slice(0, 12);
+    // If subject/class filter had zero matches and teacher hasn't searched yet, gracefully show general recommendations
+    if (res.total === 0 && !searchQuery.trim() && !browseAll) {
+      return searchEducationalImagesPage({
+        browseAll: true,
+        page: libPage,
+        pageSize: 20,
+        extraItems: remoteAssets,
+      });
     }
-    return matched;
-  }, [searchQuery, className, subject, browseAll]);
+    return res;
+  }, [searchQuery, className, subject, browseAll, libPage, remoteAssets]);
+
+  const libraryResults = libraryPageData.items;
+
+  const handleSubmitMissingRequest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = reqName.trim();
+    if (!trimmed) {
+      showToast('Enter the name of the picture or diagram you need.');
+      return;
+    }
+    setSubmittingReq(true);
+    const res = await submitMissingIllustrationRequest({
+      requestedName: trimmed,
+      className,
+      subject,
+      topic: reqTopic.trim() || undefined,
+      notes: reqNotes.trim() || undefined,
+    });
+    setSubmittingReq(false);
+    if (!res.ok) {
+      showToast(res.error || 'Could not submit request.');
+      return;
+    }
+    showToast('Request sent! Administrators can now add this illustration.');
+    setReqName('');
+    setReqTopic('');
+    setReqNotes('');
+    setShowRequestForm(false);
+  };
 
   const pushShapes = (next: VectorShape[]) => {
     setHistoryPast((past) => [...past.slice(-25), shapes]);
@@ -184,7 +266,7 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
 
   const handlePickLibraryItem = (item: EducationalImageItem, annotate = false) => {
     const mode: DiagramLabelMode = item.supportsLabels ? labelMode : 'unlabelled';
-    const dataUrl = svgToDataUrl(item.renderSvg(mode));
+    const dataUrl = getLibraryItemImageSrc(item, mode, svgToDataUrl);
     if (annotate) {
       setBaseImageUrl(dataUrl);
       setCaption(item.caption);
@@ -530,6 +612,7 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
   };
 
   return (
+    <>
     <SchoolModal
       open={open}
       title={title}
@@ -592,11 +675,10 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-500">
               <span>
                 {browseAll
-                  ? 'Showing all available illustrations'
+                  ? `Showing all illustrations (${libraryPageData.total} total)`
                   : className || subject
-                  ? `Recommended for ${[className, subject].filter(Boolean).join(' · ')}`
-                  : 'Showing ready-to-use exam illustrations'}{' '}
-                (max 20 results)
+                  ? `Recommended for ${[className, subject].filter(Boolean).join(' · ')} (${libraryPageData.total})`
+                  : `Library (${EDUCATIONAL_IMAGE_LIBRARY.length + remoteAssets.length} available)`}
               </span>
               <div className="flex items-center gap-1">
                 <span className="font-bold">Labels:</span>
@@ -623,8 +705,7 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
               {libraryResults.map((item) => {
-                const mode: DiagramLabelMode = item.supportsLabels ? labelMode : 'unlabelled';
-                const preview = svgToDataUrl(item.renderSvg(mode));
+                const preview = getLibraryItemImageSrc(item, labelMode, svgToDataUrl);
                 return (
                   <div
                     key={item.id}
@@ -633,12 +714,16 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
                     <img
                       src={preview}
                       alt={item.name}
+                      loading="lazy"
                       className="w-full h-24 object-contain bg-white rounded-lg border border-slate-100"
                     />
                     <div className="text-[11px] font-extrabold text-slate-900 dark:text-white truncate">
                       {item.name}
                     </div>
-                    <div className="text-[9.5px] text-slate-400 truncate">{item.subject}</div>
+                    <div className="text-[9.5px] text-slate-400 truncate">
+                      {item.subject}
+                      {item.topics[0] ? ` · ${item.topics[0]}` : ''}
+                    </div>
                     <div className="flex gap-1 mt-auto">
                       <button
                         type="button"
@@ -659,10 +744,123 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
                 );
               })}
               {libraryResults.length === 0 && (
-                <div className="col-span-full py-8 text-center text-xs text-slate-400">
-                  No matching pictures found. Try a different word or tap &ldquo;Browse All&rdquo;.
+                <div className="col-span-full py-6 text-center space-y-2">
+                  <div className="text-xs text-slate-400">
+                    No matching pictures found. Try a different word, tap &ldquo;Browse All&rdquo;, or request it below.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReqName(searchQuery.trim());
+                      setShowRequestForm(true);
+                    }}
+                    className={schoolPrimaryBtnCls}
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>Request Missing Illustration</span>
+                  </button>
                 </div>
               )}
+            </div>
+
+            {/* Pagination (max 20 per page across entire library) */}
+            {libraryPageData.totalPages > 1 && (
+              <div className="flex items-center justify-between gap-2 pt-1 text-[10.5px] text-slate-600 dark:text-slate-300">
+                <span>
+                  Showing {(libraryPageData.page - 1) * libraryPageData.pageSize + 1}–
+                  {Math.min(libraryPageData.page * libraryPageData.pageSize, libraryPageData.total)} of{' '}
+                  {libraryPageData.total}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={libraryPageData.page <= 1}
+                    onClick={() => setLibPage((p) => Math.max(1, p - 1))}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer inline-flex items-center gap-0.5 font-bold"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    Prev
+                  </button>
+                  <span className="font-extrabold">
+                    Page {libraryPageData.page} / {libraryPageData.totalPages}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!libraryPageData.hasMore}
+                    onClick={() => setLibPage((p) => p + 1)}
+                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer inline-flex items-center gap-0.5 font-bold"
+                  >
+                    Next
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Inline Request Missing Illustration & Coverage/Admin Bar */}
+            {showRequestForm && (
+              <form
+                onSubmit={handleSubmitMissingRequest}
+                className="rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-2.5 space-y-2"
+              >
+                <div className="text-[11px] font-extrabold text-amber-900 dark:text-amber-200">
+                  Request a Missing Picture or Diagram
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  <input
+                    value={reqName}
+                    onChange={(e) => setReqName(e.target.value)}
+                    placeholder="Illustration name *"
+                    className={schoolInputCls}
+                  />
+                  <input
+                    value={reqTopic}
+                    onChange={(e) => setReqTopic(e.target.value)}
+                    placeholder="Topic / subtopic (optional)"
+                    className={schoolInputCls}
+                  />
+                </div>
+                <input
+                  value={reqNotes}
+                  onChange={(e) => setReqNotes(e.target.value)}
+                  placeholder="Extra details (e.g. needs A/B/C labels, cross-section view)"
+                  className={schoolInputCls}
+                />
+                <div className="flex gap-2 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setShowRequestForm(false)}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" disabled={submittingReq} className={schoolPrimaryBtnCls}>
+                    {submittingReq ? 'Sending...' : 'Send Request'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setReqName(searchQuery.trim());
+                  setShowRequestForm((v) => !v);
+                }}
+                className="text-[10.5px] font-bold text-[#0E6A33] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <AlertCircle className="w-3.5 h-3.5" />
+                <span>Can&apos;t find a diagram? Request it</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setManagerOpen(true)}
+                className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <BarChart3 className="w-3.5 h-3.5" />
+                <span>{isAdmin ? 'Coverage & Manage Library' : 'Coverage Report'}</span>
+              </button>
             </div>
           </div>
         )}
@@ -903,5 +1101,13 @@ export const ExamDiagramStudioModal: React.FC<ExamDiagramStudioModalProps> = ({
         </div>
       </div>
     </SchoolModal>
+    <EduLibraryManagerModal
+      open={managerOpen}
+      initialTab="coverage"
+      onClose={() => setManagerOpen(false)}
+      onLibraryChanged={() => setRemoteRefreshKey((k) => k + 1)}
+      showToast={showToast}
+    />
+    </>
   );
 };

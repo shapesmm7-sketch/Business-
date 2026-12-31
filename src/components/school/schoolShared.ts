@@ -50,6 +50,7 @@ export const SCHOOL_SECTION_KEYS = {
   MK_SCALES: 'school_mk_scales',
   MK_ENTRIES: 'school_mk_entries',
   MK_ASSESSMENTS: 'school_mk_assessments',
+  MK_EXAM_TYPES: 'school_mk_exam_types',
   MK_WEIGHTING: 'school_mk_weighting',
   MK_COMMENTS: 'school_mk_comments',
 

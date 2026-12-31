@@ -236,27 +236,27 @@ export interface NcdcIdentifierBand {
 export const NCDC_TOPIC_IDENTIFIERS: NcdcIdentifierBand[] = [
   {
     score: 3,
-    shortLabel: 'All LOs',
-    label: 'All LOs achieved',
-    descriptor: 'All LOs achieved – achievement of the topic competency with ease',
+    shortLabel: 'All achieved',
+    label: 'All learning outcomes achieved',
+    descriptor: 'All learning outcomes achieved – achievement of the topic competency with ease',
   },
   {
     score: 2,
-    shortLabel: 'Most LOs',
-    label: 'Most LOs achieved',
-    descriptor: 'Most LOs achieved, enough for overall achievement of the topic competency',
+    shortLabel: 'Most achieved',
+    label: 'Most learning outcomes achieved',
+    descriptor: 'Most learning outcomes achieved, enough for overall achievement of the topic competency',
   },
   {
     score: 1,
-    shortLabel: 'Some LOs',
-    label: 'Some LOs achieved',
-    descriptor: 'Some LOs achieved, but not sufficient for overall achievement of the competency',
+    shortLabel: 'Some achieved',
+    label: 'Some learning outcomes achieved',
+    descriptor: 'Some learning outcomes achieved, but not sufficient for overall achievement of the competency',
   },
   {
     score: 0,
-    shortLabel: 'No LO',
-    label: 'No LO achieved',
-    descriptor: 'No Learning Outcome (LO) achieved',
+    shortLabel: 'None achieved',
+    label: 'None achieved',
+    descriptor: 'None achieved (no learning outcome achieved yet)',
   },
 ];
 
@@ -345,6 +345,12 @@ export interface CustomAssessment {
   category: AssessmentCategory;
   scoringMode?: AssessmentScoringMode;
   evidenceType?: TriangulationEvidenceType;
+  /** Optional CBC syllabus subject topic (kept separate from Assessment Category) */
+  subjectTopic?: string;
+  /** Optional CBC overall topic competency statement */
+  topicCompetency?: string;
+  /** Optional CBC syllabus learning outcomes assessed */
+  learningOutcomes?: string[];
   academicYear: string;
   termId: string;
   termName: string;
@@ -357,10 +363,31 @@ export interface CustomAssessment {
   assessmentDate: string;
   contributionPercent: number;
   includeInFinal: boolean;
+  /** Display-only flag: controls whether this assessment appears on learner report cards. Strictly independent of includeInFinal. */
+  includeInReportCard: boolean;
   isDiagnostic: boolean;
   isLegacyVirtual?: boolean;
+  /** True when derived from a school-created Custom Examination Type (not MK_ASSESSMENTS) */
+  isCustomExamType?: boolean;
+  customExamTypeId?: string;
   legacyExamType?: string;
   notes?: string;
+}
+
+export interface CustomExamType {
+  id: string;
+  name: string;
+  maxMarks: number;
+  allClasses: boolean;
+  classIds: string[];
+  classNames: string[];
+  allSubjects: boolean;
+  subjectNames: string[];
+  includeInFinal: boolean;
+  includeInReportCard: boolean;
+  isActive: boolean;
+  notes?: string;
+  createdAt?: string;
 }
 
 export interface WeightingConfig {
@@ -370,6 +397,8 @@ export interface WeightingConfig {
   classLevelOverrides: Record<string, EducationLevel>;
   /** Optional default category weight templates (0–100) for quick setup */
   categoryWeights: Record<string, number>;
+  /** Optional display-only inclusion toggles for legacy virtual assessments (e.g. 'legacy::mid-term': true) */
+  legacyReportCardInclusion?: Record<string, boolean>;
 }
 
 export const CBC_20_80_CATEGORY_WEIGHTS: Record<string, number> = {
@@ -600,7 +629,7 @@ export function resolveDefaultScale(scaleRecords: SectorRecord[]): GradingScaleC
 
 export function parseWeightingConfig(records: SectorRecord[]): WeightingConfig {
   const rec = records[0];
-  if (!rec?.schoolMeta) return { ...DEFAULT_WEIGHTING_CONFIG };
+  if (!rec?.schoolMeta) return { ...DEFAULT_WEIGHTING_CONFIG, legacyReportCardInclusion: {} };
   return {
     id: rec.id,
     weightedEnabled: Boolean(rec.schoolMeta.weightedEnabled),
@@ -613,6 +642,10 @@ export function parseWeightingConfig(records: SectorRecord[]): WeightingConfig {
       rec.schoolMeta.categoryWeights && typeof rec.schoolMeta.categoryWeights === 'object'
         ? { ...rec.schoolMeta.categoryWeights }
         : { ...DEFAULT_WEIGHTING_CONFIG.categoryWeights },
+    legacyReportCardInclusion:
+      rec.schoolMeta.legacyReportCardInclusion && typeof rec.schoolMeta.legacyReportCardInclusion === 'object'
+        ? { ...rec.schoolMeta.legacyReportCardInclusion }
+        : {},
   };
 }
 
@@ -626,12 +659,18 @@ export function parseCustomAssessment(rec: SectorRecord): CustomAssessment {
     rawScoringMode === 'ncdc_0_3' || (maxMarks === 3 && /0[\s–-]3|aoi|topic/i.test(category))
       ? 'ncdc_0_3'
       : 'marks';
+  const learningOutcomes = Array.isArray(m.learningOutcomes)
+    ? m.learningOutcomes.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+    : undefined;
   return {
     id: rec.id,
     name: rec.title || 'Assessment',
     category,
     scoringMode,
     evidenceType: m.evidenceType ? String(m.evidenceType) : undefined,
+    subjectTopic: m.subjectTopic ? String(m.subjectTopic).trim() : undefined,
+    topicCompetency: m.topicCompetency ? String(m.topicCompetency).trim() : undefined,
+    learningOutcomes: learningOutcomes && learningOutcomes.length > 0 ? learningOutcomes : undefined,
     academicYear: String(m.academicYear || (rec.date ? rec.date.slice(0, 4) : String(new Date().getFullYear()))),
     termId: String(m.termId || 'term1'),
     termName: String(m.termName || 'Term 1'),
@@ -644,9 +683,53 @@ export function parseCustomAssessment(rec: SectorRecord): CustomAssessment {
     assessmentDate: String(m.assessmentDate || rec.date || ''),
     contributionPercent: Math.max(0, Number(m.contributionPercent ?? 0)),
     includeInFinal: isDiag ? false : m.includeInFinal !== false,
+    includeInReportCard: m.includeInReportCard === true,
     isDiagnostic: isDiag,
     notes: rec.notes,
   };
+}
+
+export function parseCustomExamType(rec: SectorRecord): CustomExamType {
+  const m = rec.schoolMeta || {};
+  return {
+    id: rec.id,
+    name: String(rec.title || 'Exam').trim(),
+    maxMarks: Math.max(1, Number(m.maxMarks || rec.amount || 100)),
+    allClasses: m.allClasses !== false,
+    classIds: Array.isArray(m.classIds) ? m.classIds.map(String) : [],
+    classNames: Array.isArray(m.classNames) ? m.classNames.map(String) : [],
+    allSubjects: m.allSubjects !== false,
+    subjectNames: Array.isArray(m.subjectNames) ? m.subjectNames.map(String) : [],
+    includeInFinal: m.includeInFinal !== false,
+    includeInReportCard: m.includeInReportCard === true,
+    isActive: m.isActive !== false && rec.status !== 'Inactive',
+    notes: rec.notes ? String(rec.notes) : undefined,
+    createdAt: rec.createdAt,
+  };
+}
+
+export function examTypeAppliesToClass(
+  examType: Pick<CustomExamType, 'allClasses' | 'classIds' | 'classNames'>,
+  classId: string | undefined,
+  classLabel: string | undefined
+): boolean {
+  if (examType.allClasses) return true;
+  if (classId && examType.classIds.includes(classId)) return true;
+  const cleanLabel = (classLabel || '').trim().toLowerCase();
+  if (!cleanLabel) return examType.classIds.length === 0 && examType.classNames.length === 0;
+  return examType.classNames.some((cn) => {
+    const c = cn.trim().toLowerCase();
+    return c === cleanLabel || cleanLabel.includes(c) || c.includes(cleanLabel);
+  });
+}
+
+export function examTypeAppliesToSubject(
+  examType: Pick<CustomExamType, 'allSubjects' | 'subjectNames'>,
+  subjectName: string
+): boolean {
+  if (examType.allSubjects) return true;
+  const clean = subjectName.trim().toLowerCase();
+  return examType.subjectNames.some((sn) => sn.trim().toLowerCase() === clean);
 }
 
 export function parseStudentComment(rec: SectorRecord): StudentTermCommentRecord {
@@ -757,17 +840,31 @@ export interface MarkEntryCell {
   snapshotRemark?: string;
   snapshotPoints?: number;
   teacherRemark?: string;
+  /** Optional CBC per-learner achieved syllabus learning outcomes */
+  achievedOutcomes?: string[];
+  /** Optional CBC per-learner evidence approach override (Observation / Conversation / Product / Triangulation) */
+  evidenceTypeOverride?: string;
   date?: string;
 }
 
 export interface ConsolidatedSubjectResult {
   subject: string;
   byAssessment: Record<string, MarkEntryCell | null>;
+  /** Normalized 0–100 score used internally for grading & cross-subject totals */
   finalPercent: number | null;
+  /** Actual raw mark for display (equals single exam raw mark if 1 mark exists, or normalized score out of 100 when combined) */
+  displayRawScore: number | null;
+  /** Max marks matching displayRawScore (e.g. 50 for a single /50 exam, or 100 for combined term total) */
+  displayMaxMarks: number;
   topicScore03Avg: number | null;
   topicCount03: number;
   weightCovered: number;
+  /** Total included records used to compute finalPercent (includes standard/custom exam marks) */
   assessmentCount: number;
+  /** Count of ONLY genuine, saved, non-virtual assessment records from MK_ASSESSMENTS that have a mark for this learner/subject */
+  linkedAssessmentCount: number;
+  /** Count of genuine non-virtual assessment records included in final calculation */
+  linkedIncludedCount: number;
   grade: GradeBand | null;
   calculationMode: 'weighted' | 'average';
 }
@@ -823,6 +920,7 @@ export function computeMarkScorePercent(entry: SectorRecord, fallbackMaxMarks = 
  */
 export function buildTermAssessments(params: {
   customAssessments: CustomAssessment[];
+  customExamTypes?: CustomExamType[];
   markEntries: SectorRecord[];
   termId: string;
   termName: string;
@@ -830,8 +928,20 @@ export function buildTermAssessments(params: {
   classId?: string;
   classLabel?: string;
   subjectName?: string; // if omitted, returns assessments across all subjects
+  legacyReportCardInclusion?: Record<string, boolean>;
 }): CustomAssessment[] {
-  const { customAssessments, markEntries, termId, termName, academicYear, classId, classLabel, subjectName } = params;
+  const {
+    customAssessments,
+    customExamTypes = [],
+    markEntries,
+    termId,
+    termName,
+    academicYear,
+    classId,
+    classLabel,
+    subjectName,
+    legacyReportCardInclusion,
+  } = params;
 
   const matchedCustom = customAssessments.filter((a) => {
     if (a.termId !== termId) return false;
@@ -864,6 +974,8 @@ export function buildTermAssessments(params: {
   };
 
   const customIds = new Set(matchedCustom.map((a) => a.id));
+  const examTypesById = new Map(customExamTypes.map((et) => [et.id, et]));
+  const examTypesByName = new Map(customExamTypes.map((et) => [et.name.trim().toLowerCase(), et]));
   const virtualMap = new Map<string, CustomAssessment>();
 
   for (const m of markEntries) {
@@ -875,9 +987,48 @@ export function buildTermAssessments(params: {
       const mSubj = String(m.schoolMeta?.subject || '').trim().toLowerCase();
       if (mSubj !== subjectName.trim().toLowerCase()) continue;
     }
+
+    const etId = m.schoolMeta?.examTypeId ? String(m.schoolMeta.examTypeId) : '';
     const examType = String(m.schoolMeta?.examType || 'End of Term').trim();
+    const matchedCustomEt =
+      (etId ? examTypesById.get(etId) : undefined) || examTypesByName.get(examType.toLowerCase());
+
+    if (matchedCustomEt) {
+      const vKey = `examtype::${matchedCustomEt.id}`;
+      if (!virtualMap.has(vKey)) {
+        const overrideFlag = legacyReportCardInclusion?.[vKey];
+        virtualMap.set(vKey, {
+          id: vKey,
+          name: matchedCustomEt.name,
+          category: matchedCustomEt.name,
+          academicYear: academicYear === 'all' ? String(m.schoolMeta?.academicYear || '') : academicYear,
+          termId,
+          termName,
+          allClasses: matchedCustomEt.allClasses,
+          classIds: matchedCustomEt.classIds,
+          classNames: matchedCustomEt.classNames,
+          allSubjects: matchedCustomEt.allSubjects,
+          subjectNames: matchedCustomEt.subjectNames,
+          maxMarks: matchedCustomEt.maxMarks || Number(m.schoolMeta?.maxMarks || 100),
+          assessmentDate: m.date || '',
+          contributionPercent: 0,
+          includeInFinal: matchedCustomEt.includeInFinal,
+          includeInReportCard:
+            overrideFlag !== undefined ? Boolean(overrideFlag) : matchedCustomEt.includeInReportCard,
+          isDiagnostic: !matchedCustomEt.includeInFinal,
+          isLegacyVirtual: true,
+          isCustomExamType: true,
+          customExamTypeId: matchedCustomEt.id,
+          legacyExamType: matchedCustomEt.name,
+        });
+      }
+      continue;
+    }
+
     const vKey = `legacy::${examType.toLowerCase()}`;
     if (!virtualMap.has(vKey)) {
+      const explicitReportFlag = legacyReportCardInclusion?.[vKey];
+      const defaultReportFlag = examType.toLowerCase() === 'end of term';
       virtualMap.set(vKey, {
         id: vKey,
         name: examType,
@@ -890,10 +1041,12 @@ export function buildTermAssessments(params: {
         classNames: [],
         allSubjects: true,
         subjectNames: [],
-        maxMarks: 100,
+        maxMarks: Number(m.schoolMeta?.maxMarks || 100),
         assessmentDate: m.date || '',
         contributionPercent: 0,
         includeInFinal: examType.toLowerCase() !== 'diagnostic',
+        includeInReportCard:
+          explicitReportFlag !== undefined ? Boolean(explicitReportFlag) : defaultReportFlag,
         isDiagnostic: examType.toLowerCase() === 'diagnostic',
         isLegacyVirtual: true,
         legacyExamType: examType,
@@ -926,12 +1079,19 @@ export function findEntryForStudentAssessment(
     if (m.schoolMeta?.termId !== termId) return false;
     if (!entryMatchesYear(m, academicYear)) return false;
     if (String(m.schoolMeta?.subject || '').trim().toLowerCase() !== cleanSubj) return false;
+    if (assessment.isCustomExamType && assessment.customExamTypeId) {
+      if (m.schoolMeta?.assessmentId) return false;
+      if (m.schoolMeta?.examTypeId === assessment.customExamTypeId) return true;
+      return (
+        String(m.schoolMeta?.examType || '').trim().toLowerCase() ===
+        (assessment.legacyExamType || assessment.name).trim().toLowerCase()
+      );
+    }
     if (assessment.isLegacyVirtual) {
       if (m.schoolMeta?.assessmentId) return false;
       return String(m.schoolMeta?.examType || '').trim().toLowerCase() === (assessment.legacyExamType || assessment.name).trim().toLowerCase();
     }
     if (m.schoolMeta?.assessmentId === assessment.id) return true;
-    // Allow soft link only if no assessmentId is present and examType matches assessment name? No, keep strict so custom assessments stay distinct from legacy exams.
     return false;
   });
 }
@@ -988,6 +1148,10 @@ export function buildConsolidatedResults(params: {
       let weightCovered = 0;
       let includedPercentSum = 0;
       let includedCount = 0;
+      let linkedAssessmentCount = 0;
+      let linkedIncludedCount = 0;
+      let singleIncludedRaw: number | null = null;
+      let singleIncludedMax = 100;
       let anyHasWeight = false;
       let topic03Sum = 0;
       let topic03Count = 0;
@@ -1003,6 +1167,12 @@ export function buildConsolidatedResults(params: {
         const w = included ? Number(assess.contributionPercent || 0) : 0;
         if (included && w > 0) anyHasWeight = true;
         const weightedContribution = included && w > 0 ? Math.round(((percent * w) / 100) * 100) / 100 : 0;
+        const achievedOutcomes = Array.isArray(entry.schoolMeta?.achievedOutcomes)
+          ? entry.schoolMeta.achievedOutcomes.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+          : undefined;
+        const evidenceTypeOverride = entry.schoolMeta?.evidenceTypeOverride
+          ? String(entry.schoolMeta.evidenceTypeOverride).trim()
+          : undefined;
         byAssessment[assess.id] = {
           entryId: entry.id,
           rawScore,
@@ -1016,8 +1186,14 @@ export function buildConsolidatedResults(params: {
           snapshotPoints:
             entry.schoolMeta?.points !== undefined ? Number(entry.schoolMeta.points) : undefined,
           teacherRemark: entry.schoolMeta?.teacherRemark ? String(entry.schoolMeta.teacherRemark) : undefined,
+          achievedOutcomes: achievedOutcomes && achievedOutcomes.length > 0 ? achievedOutcomes : undefined,
+          evidenceTypeOverride: evidenceTypeOverride || undefined,
           date: entry.date,
         };
+        if (!assess.isLegacyVirtual) {
+          linkedAssessmentCount += 1;
+          if (included) linkedIncludedCount += 1;
+        }
         if (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3) {
           topic03Sum += Math.min(3, Math.max(0, rawScore));
           topic03Count += 1;
@@ -1025,6 +1201,13 @@ export function buildConsolidatedResults(params: {
         if (included) {
           includedPercentSum += percent;
           includedCount += 1;
+          if (includedCount === 1) {
+            singleIncludedRaw = rawScore;
+            singleIncludedMax = maxMarks;
+          } else {
+            singleIncludedRaw = null;
+            singleIncludedMax = 100;
+          }
           if (w > 0) {
             weightedSum += (percent * w) / 100;
             weightCovered += w;
@@ -1042,14 +1225,27 @@ export function buildConsolidatedResults(params: {
         }
       }
 
+      const displayRawScore =
+        finalPercent === null
+          ? null
+          : includedCount === 1 && !useWeighted && singleIncludedRaw !== null
+          ? singleIncludedRaw
+          : finalPercent;
+      const displayMaxMarks =
+        includedCount === 1 && !useWeighted && singleIncludedRaw !== null ? singleIncludedMax : 100;
+
       return {
         subject: subj,
         byAssessment,
         finalPercent,
+        displayRawScore,
+        displayMaxMarks,
         topicScore03Avg: topic03Count > 0 ? Math.round((topic03Sum / topic03Count) * 10) / 10 : null,
         topicCount03: topic03Count,
         weightCovered: Math.round(weightCovered * 100) / 100,
         assessmentCount: includedCount,
+        linkedAssessmentCount,
+        linkedIncludedCount,
         grade: finalPercent !== null ? resolveGrade(finalPercent, scale.bands) : null,
         calculationMode: useWeighted ? 'weighted' : 'average',
       };
@@ -1096,13 +1292,120 @@ export function buildConsolidatedResults(params: {
   });
 }
 
+export function formatCleanNumber(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+export function formatRawMark(rawScore: number, maxMarks: number): string {
+  return `${formatCleanNumber(rawScore)}/${formatCleanNumber(maxMarks)}`;
+}
+
+export function formatFinalMark(sr: ConsolidatedSubjectResult): string {
+  if (sr.finalPercent === null) return '—';
+  const score = sr.displayRawScore ?? sr.finalPercent;
+  const max = sr.displayMaxMarks || 100;
+  return formatRawMark(score, max);
+}
+
+export function formatResultForScale(params: {
+  rawScore: number;
+  maxMarks: number;
+  percent: number;
+  grade: GradeBand | null;
+  scale: GradingScaleConfig;
+  isNcdc03?: boolean;
+}): string {
+  const { rawScore, maxMarks, grade, scale, isNcdc03 } = params;
+  const isCbc = isCbcScale(scale);
+  if (isCbc && isNcdc03) {
+    const ncdc = resolveNcdcIdentifier(rawScore);
+    return `${ncdc.score}/3 · ${ncdc.label}`;
+  }
+  const markStr = formatRawMark(rawScore, maxMarks);
+  if (scale.numericOnly) {
+    return grade?.remark ? `${markStr} · ${grade.remark}` : markStr;
+  }
+  if (isCbc) {
+    return grade ? `${markStr} · ${grade.grade} (${grade.remark})` : markStr;
+  }
+  return grade ? `${markStr} · ${grade.grade}` : markStr;
+}
+
 export function formatGradeOrNumeric(score: number | null, grade: GradeBand | null, scale: GradingScaleConfig): string {
   if (score === null) return '—';
   if (scale.numericOnly) {
-    return grade?.remark ? `${score.toFixed(0)} (${grade.remark})` : `${score.toFixed(0)}`;
+    return grade?.remark ? `${formatCleanNumber(score)}/100 (${grade.remark})` : `${formatCleanNumber(score)}/100`;
   }
   if (isCbcScale(scale)) {
     return grade ? (grade.remark ? `${grade.grade} (${grade.remark})` : grade.grade) : '—';
   }
   return grade?.grade || '—';
+}
+
+export type AssessmentPeriodKey = 'beginning' | 'continuous' | 'midterm' | 'endterm';
+
+export const ASSESSMENT_PERIOD_LABELS: Record<AssessmentPeriodKey, string> = {
+  beginning: 'Beginning of Term Examinations',
+  continuous: 'Continuous & Formative Assessments',
+  midterm: 'Mid-Term Examinations',
+  endterm: 'End of Term Examinations',
+};
+
+const PERIOD_ORDER: AssessmentPeriodKey[] = ['beginning', 'continuous', 'midterm', 'endterm'];
+
+export function classifyAssessmentPeriod(assessment: Pick<CustomAssessment, 'category' | 'name'>): AssessmentPeriodKey {
+  const cat = String(assessment.category || '').toLowerCase();
+  const nm = String(assessment.name || '').toLowerCase();
+  const combined = `${cat} ${nm}`;
+  if (/beginning\s*of\s*term|\bb\.?o\.?t\b/.test(cat) || /\bbeginning\s*of\s*term\b/.test(nm)) return 'beginning';
+  if (/mid[\s-]*term|\bm\.?t\b/.test(cat) || /\bmid[\s-]*term\b/.test(nm)) return 'midterm';
+  if (/end\s*of\s*term|\be\.?o\.?t\b|final\s*exam|controlled\s*assessment\s*task|\bcat\b/.test(cat) || /\bend\s*of\s*term\b/.test(nm)) {
+    return 'endterm';
+  }
+  if (/beginning/.test(combined) && /exam|test/.test(combined)) return 'beginning';
+  return 'continuous';
+}
+
+export interface GroupedReportCardAssessments {
+  periodKey: AssessmentPeriodKey;
+  periodLabel: string;
+  categories: {
+    category: string;
+    assessments: CustomAssessment[];
+  }[];
+}
+
+/**
+ * Organizes assessments selected for display on report cards clearly by
+ * Examination Period (Beginning of Term, Continuous/Formative, Mid-Term, End of Term)
+ * and Category within each period.
+ */
+export function groupReportCardAssessments(assessments: CustomAssessment[]): GroupedReportCardAssessments[] {
+  const byPeriod = new Map<AssessmentPeriodKey, Map<string, CustomAssessment[]>>();
+  for (const a of assessments) {
+    const pKey = classifyAssessmentPeriod(a);
+    let catMap = byPeriod.get(pKey);
+    if (!catMap) {
+      catMap = new Map<string, CustomAssessment[]>();
+      byPeriod.set(pKey, catMap);
+    }
+    const catName = String(a.category || 'Other').trim() || 'Other';
+    const list = catMap.get(catName) || [];
+    list.push(a);
+    catMap.set(catName, list);
+  }
+
+  return PERIOD_ORDER.filter((pk) => byPeriod.has(pk)).map((pk) => {
+    const catMap = byPeriod.get(pk)!;
+    return {
+      periodKey: pk,
+      periodLabel: ASSESSMENT_PERIOD_LABELS[pk],
+      categories: Array.from(catMap.entries()).map(([category, list]) => ({
+        category,
+        assessments: list,
+      })),
+    };
+  });
 }

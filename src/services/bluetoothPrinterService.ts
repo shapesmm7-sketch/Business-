@@ -964,6 +964,128 @@ export class BluetoothPrinterService {
   }
 
   /**
+   * Print any standalone HTML document (e.g. a school report card) without printing the surrounding app page.
+   * Uses Android PrintManager natively on APK, or an isolated #brivu-system-print-spooler container on web.
+   */
+  static async printHtmlDocument(
+    fullHtml: string,
+    jobName: string
+  ): Promise<{ success: boolean; opened?: boolean; unimplemented?: boolean; message: string }> {
+    const safeJob = String(jobName || 'Document').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || 'Document';
+
+    if (this.isAndroidNative()) {
+      try {
+        const res = await BluetoothPrinterNative.systemPrint({ html: fullHtml, jobName: safeJob });
+        if (res && res.success) {
+          return {
+            success: true,
+            opened: Boolean(res.opened ?? true),
+            message: res.message || 'Android Print preview opened.',
+          };
+        }
+        return {
+          success: false,
+          message: res?.message || 'Unable to open Android Print dialog.',
+        };
+      } catch (err: any) {
+        const msg = String(err?.message || err || '');
+        const isUnimplemented =
+          msg.toLowerCase().includes('not implemented') ||
+          msg.toLowerCase().includes('unimplemented');
+        return {
+          success: false,
+          unimplemented: isUnimplemented,
+          message: isUnimplemented
+            ? 'Please connect a Bluetooth, USB, or Wi-Fi thermal printer in Printer Settings.'
+            : msg || 'Could not open Android Print dialog.',
+        };
+      }
+    }
+
+    if (typeof document !== 'undefined' && typeof window !== 'undefined' && typeof window.print === 'function') {
+      return new Promise((resolve) => {
+        const bodyMatch = fullHtml.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+        const bodyFragment = bodyMatch ? bodyMatch[1] : fullHtml;
+        const styleMatch = fullHtml.match(/<style[^>]*>([\s\S]*?)<\/style>/i);
+        const extraStyle = styleMatch ? styleMatch[1] : '';
+
+        const existing = document.getElementById('brivu-system-print-spooler');
+        if (existing && existing.parentNode) {
+          existing.parentNode.removeChild(existing);
+        }
+
+        const printContainer = document.createElement('div');
+        printContainer.id = 'brivu-system-print-spooler';
+        printContainer.innerHTML = `
+          <style>
+            #brivu-system-print-spooler { display: none; }
+            @media print {
+              body > *:not(#brivu-system-print-spooler) { display: none !important; }
+              #brivu-system-print-spooler {
+                display: block !important;
+                width: 100%;
+                margin: 0;
+                padding: 0;
+                background: #fff !important;
+                color: #0f172a !important;
+              }
+              @page {
+                size: auto;
+                margin: 10mm;
+              }
+              ${extraStyle}
+            }
+          </style>
+          ${bodyFragment}
+        `;
+
+        document.body.appendChild(printContainer);
+
+        let cleanedUp = false;
+        const cleanup = () => {
+          if (cleanedUp) return;
+          cleanedUp = true;
+          window.removeEventListener('afterprint', cleanup);
+          if (printContainer.parentNode) {
+            printContainer.parentNode.removeChild(printContainer);
+          }
+          resolve({
+            success: true,
+            opened: true,
+            message: 'Print dialog opened.',
+          });
+        };
+
+        window.addEventListener('afterprint', cleanup);
+        setTimeout(() => {
+          try {
+            window.print();
+          } catch (printErr: any) {
+            if (!cleanedUp) {
+              cleanedUp = true;
+              window.removeEventListener('afterprint', cleanup);
+              if (printContainer.parentNode) {
+                printContainer.parentNode.removeChild(printContainer);
+              }
+              resolve({
+                success: false,
+                message: printErr?.message || 'Unable to open browser print dialog.',
+              });
+            }
+            return;
+          }
+          setTimeout(cleanup, 1200);
+        }, 120);
+      });
+    }
+
+    return {
+      success: false,
+      message: 'No thermal printer is connected and system printing is unavailable.',
+    };
+  }
+
+  /**
    * Build clean vector HTML for Android PrintManager / System Print
    */
   private static buildPrintableHtml(receipt: Receipt, fragmentOnly: boolean): string {

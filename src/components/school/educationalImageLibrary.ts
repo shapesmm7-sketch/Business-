@@ -1,71 +1,32 @@
-import { DiagramLabelMode } from './schoolExamTypes';
+import {
+  CoverageReport,
+  DiagramType,
+  EDUCATION_CATALOGUE,
+  EducationBand,
+  EducationalImageItem,
+  InstitutionTypeTag,
+  defaultClassesForBands,
+  defaultInstitutionsForBands,
+  inferBandFromClass,
+  lbl,
+  svgToDataUrl,
+  wrapSvg,
+} from './eduAssets/eduLibraryTypes';
+import { PACK_NURSERY_PRIMARY } from './eduAssets/packNurseryPrimary';
+import { PACK_SECONDARY_SCIENCE_MATH } from './eduAssets/packSecondaryScienceMath';
+import { PACK_GEO_HIST_SOCIAL_RE } from './eduAssets/packGeoHistSocialRe';
+import { PACK_TERTIARY_TECHNICAL } from './eduAssets/packTertiaryTechnical';
 
-export type EducationBand = 'nursery' | 'primary' | 'secondary' | 'tertiary';
+export type {
+  CoverageReport,
+  DiagramType,
+  EducationBand,
+  EducationalImageItem,
+  InstitutionTypeTag,
+};
+export { EDUCATION_CATALOGUE, inferBandFromClass, svgToDataUrl };
 
-export interface EducationalImageItem {
-  id: string;
-  name: string;
-  subject: string;
-  topics: string[];
-  bands: EducationBand[];
-  keywords: string[];
-  supportsLabels: boolean;
-  caption: string;
-  renderSvg: (mode: DiagramLabelMode) => string;
-}
-
-const wrapSvg = (body: string, w = 420, h = 260) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="Arial, sans-serif"><rect width="${w}" height="${h}" fill="#ffffff"/>${body}</svg>`;
-
-function lbl(
-  mode: DiagramLabelMode,
-  x: number,
-  y: number,
-  text: string,
-  letter: string,
-  px?: number,
-  py?: number,
-  anchor: 'start' | 'middle' | 'end' = 'start'
-): string {
-  if (mode === 'unlabelled') {
-    if (px !== undefined && py !== undefined) {
-      return `<line x1="${px}" y1="${py}" x2="${x}" y2="${y}" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 2"/><circle cx="${px}" cy="${py}" r="2.5" fill="#334155"/>`;
-    }
-    return '';
-  }
-  const shown = mode === 'letter_labelled' ? letter : text;
-  const line =
-    px !== undefined && py !== undefined
-      ? `<line x1="${px}" y1="${py}" x2="${x}" y2="${y}" stroke="#334155" stroke-width="1.3"/><circle cx="${px}" cy="${py}" r="2.5" fill="#0f172a"/>`
-      : '';
-  const tx = anchor === 'start' ? x + 5 : anchor === 'end' ? x - 5 : x;
-  const ty = anchor === 'middle' ? y - 5 : y + 4;
-  return `${line}<text x="${tx}" y="${ty}" font-size="${mode === 'letter_labelled' ? 14 : 11.5}" font-weight="${mode === 'letter_labelled' ? 800 : 700}" fill="#0f172a" text-anchor="${anchor}">${shown}</text>`;
-}
-
-export function svgToDataUrl(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-export function inferBandFromClass(className?: string): EducationBand | null {
-  const s = String(className || '').toLowerCase();
-  if (!s.trim()) return null;
-  if (/\b(nursery|baby|middle|top|kg|kindergarten|pre[\s-]*primary|pp\s*\d|daycare|ecde|reception)\b/.test(s)) {
-    return 'nursery';
-  }
-  if (/\b(p\.?\s*[1-7]|primary\s*[1-7]|grade\s*[1-6]|std\s*[1-6]|standard\s*[1-6])\b/.test(s)) {
-    return 'primary';
-  }
-  if (/\b(s\.?\s*[1-6]|senior\s*[1-6]|form\s*[1-6]|secondary|o[\s-]*level|a[\s-]*level|grade\s*(7|8|9|10|11|12))\b/.test(s)) {
-    return 'secondary';
-  }
-  if (/\b(year\s*[1-5]|uni|university|college|diploma|degree|certificate|vocational|technical|ncc|nd)\b/.test(s)) {
-    return 'tertiary';
-  }
-  return null;
-}
-
-export const EDUCATIONAL_IMAGE_LIBRARY: EducationalImageItem[] = [
+const STARTER_EDUCATIONAL_IMAGES: EducationalImageItem[] = [
   // =========================================================================
   // NURSERY / PRE-PRIMARY & EARLY PRIMARY
   // =========================================================================
@@ -830,11 +791,161 @@ export const EDUCATIONAL_IMAGE_LIBRARY: EducationalImageItem[] = [
   },
 ];
 
+function normalizeEduItem(item: EducationalImageItem): EducationalImageItem {
+  return {
+    ...item,
+    classes: item.classes && item.classes.length > 0 ? item.classes : defaultClassesForBands(item.bands),
+    institutionTypes:
+      item.institutionTypes && item.institutionTypes.length > 0
+        ? item.institutionTypes
+        : defaultInstitutionsForBands(item.bands),
+    diagramType: item.diagramType || 'diagram',
+    source: item.source || 'builtin',
+  };
+}
+
+// Deduplicate strictly by ID so no duplicate records ever inflate counts
+const combinedMap = new Map<string, EducationalImageItem>();
+for (const raw of [
+  ...STARTER_EDUCATIONAL_IMAGES,
+  ...PACK_NURSERY_PRIMARY,
+  ...PACK_SECONDARY_SCIENCE_MATH,
+  ...PACK_GEO_HIST_SOCIAL_RE,
+  ...PACK_TERTIARY_TECHNICAL,
+]) {
+  if (!combinedMap.has(raw.id)) {
+    combinedMap.set(raw.id, normalizeEduItem(raw));
+  }
+}
+
+export const EDUCATIONAL_IMAGE_LIBRARY: EducationalImageItem[] = Array.from(combinedMap.values());
+
+export interface EduSearchParams {
+  query?: string;
+  className?: string;
+  subject?: string;
+  browseAll?: boolean;
+  page?: number;
+  pageSize?: number;
+  extraItems?: EducationalImageItem[];
+}
+
+export interface EduSearchPageResult {
+  items: EducationalImageItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
+function matchesSubjectLoose(itemSubject: string, targetSubject: string): boolean {
+  const is = itemSubject.toLowerCase();
+  const ts = targetSubject.toLowerCase();
+  if (is.includes(ts) || ts.includes(is)) return true;
+  const words = ts.split(/[\s/,&-]+/).filter((w) => w.length > 2);
+  if (words.length === 0) return false;
+  // Map common abbreviations used in Ugandan/international schools
+  const expanded = words.flatMap((w) => {
+    if (w === 'math' || w === 'maths' || w === 'mtc') return ['math', 'mathematics'];
+    if (w === 'eng') return ['english'];
+    if (w === 'sci') return ['science'];
+    if (w === 'sst') return ['social', 'geography', 'history'];
+    if (w === 'bio') return ['biology'];
+    if (w === 'chem') return ['chemistry'];
+    if (w === 'phy') return ['physics'];
+    if (w === 'geo' || w === 'geog') return ['geography'];
+    if (w === 'hist') return ['history'];
+    if (w === 'agr' || w === 'agric') return ['agriculture'];
+    if (w === 'cre' || w === 'ire') return ['religious'];
+    if (w === 'ict' || w === 'comp') return ['computer', 'ict'];
+    if (w === 'td') return ['technical', 'drawing'];
+    return [w];
+  });
+  return expanded.some((w) => is.includes(w));
+}
+
 /**
- * Search-only educational image library.
- * - Automatically recommends/filters using the exam's already-selected className and subject.
- * - Returns at most 20 results per search.
+ * Paginated search over the full educational image library (+ optional remote D1/R2 items).
+ * - Automatically recommends based on exam's already-selected className and subject.
+ * - Strictly caps each page at <= 20 results while allowing full browsing across pages.
  */
+export function searchEducationalImagesPage(params: EduSearchParams): EduSearchPageResult {
+  const pageSize = Math.min(20, Math.max(1, params.pageSize ?? 20));
+  const page = Math.max(1, params.page ?? 1);
+  const q = String(params.query || '').trim().toLowerCase();
+  const band = inferBandFromClass(params.className);
+  const subj = String(params.subject || '').trim().toLowerCase();
+
+  const pool =
+    params.extraItems && params.extraItems.length > 0
+      ? [
+          ...params.extraItems.map(normalizeEduItem),
+          ...EDUCATIONAL_IMAGE_LIBRARY.filter((b) => !params.extraItems!.some((e) => e.id === b.id)),
+        ]
+      : EDUCATIONAL_IMAGE_LIBRARY;
+
+  const scoreItem = (item: EducationalImageItem): number => {
+    const haystack = [
+      item.name,
+      ...(item.altNames || []),
+      item.subject,
+      ...item.topics,
+      item.subtopic || '',
+      ...(item.classes || []),
+      ...item.bands,
+      ...(item.institutionTypes || []),
+      ...item.keywords,
+    ]
+      .join(' ')
+      .toLowerCase();
+
+    if (q) {
+      const tokens = q.split(/\s+/).filter(Boolean);
+      const matchesAll = tokens.every((tk) => haystack.includes(tk));
+      if (!matchesAll) return -1;
+    }
+
+    let score = item.source === 'r2_remote' ? 2 : 1;
+    if (q) {
+      if (item.name.toLowerCase().includes(q)) score += 8;
+      if ((item.altNames || []).some((a) => a.toLowerCase().includes(q))) score += 6;
+      if (item.topics.some((t) => t.toLowerCase().includes(q))) score += 4;
+    }
+    if (subj) {
+      if (matchesSubjectLoose(item.subject, subj)) score += 6;
+      else if (!params.browseAll && !q) return -1;
+    }
+    if (band) {
+      if (item.bands.includes(band)) score += 4;
+      else if (!params.browseAll && !q && subj) score -= 1;
+      else if (!params.browseAll && !q && !subj) return -1;
+    }
+    return score;
+  };
+
+  const ranked = pool
+    .map((item) => ({ item, score: scoreItem(item) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+    .map((entry) => entry.item);
+
+  const total = ranked.length;
+  const totalPages = total > 0 ? Math.ceil(total / pageSize) : 0;
+  const safePage = totalPages > 0 ? Math.min(page, totalPages) : 1;
+  const start = (safePage - 1) * pageSize;
+
+  return {
+    items: ranked.slice(start, start + pageSize),
+    total,
+    page: safePage,
+    pageSize,
+    totalPages,
+    hasMore: safePage < totalPages,
+  };
+}
+
+/** Compatibility wrapper returning the first page (max 20 items). */
 export function searchEducationalImages(params: {
   query?: string;
   className?: string;
@@ -842,38 +953,121 @@ export function searchEducationalImages(params: {
   browseAll?: boolean;
   limit?: number;
 }): EducationalImageItem[] {
-  const maxResults = Math.min(20, Math.max(1, params.limit ?? 20));
-  const q = String(params.query || '').trim().toLowerCase();
-  const band = inferBandFromClass(params.className);
-  const subj = String(params.subject || '').trim().toLowerCase();
-
-  const scoreItem = (item: EducationalImageItem): number => {
-    const haystack = [item.name, item.subject, ...item.topics, ...item.keywords].join(' ').toLowerCase();
-    if (q) {
-      const tokens = q.split(/\s+/).filter(Boolean);
-      const matchesAll = tokens.every((tk) => haystack.includes(tk));
-      if (!matchesAll) return -1;
-    }
-
-    let score = 1;
-    if (q && item.name.toLowerCase().includes(q)) score += 6;
-    if (subj) {
-      const subjMatch =
-        item.subject.toLowerCase().includes(subj) ||
-        subj.split(/[\s/,&-]+/).some((w) => w.length > 2 && item.subject.toLowerCase().includes(w));
-      if (subjMatch) score += 5;
-      else if (!params.browseAll && !q) return -1;
-    }
-    if (band) {
-      if (item.bands.includes(band)) score += 3;
-      else if (!params.browseAll && !q && subj) score -= 1;
-    }
-    return score;
-  };
-
-  return EDUCATIONAL_IMAGE_LIBRARY.map((item) => ({ item, score: scoreItem(item) }))
-    .filter((entry) => entry.score >= 0)
-    .sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
-    .slice(0, maxResults)
-    .map((entry) => entry.item);
+  return searchEducationalImagesPage({
+    query: params.query,
+    className: params.className,
+    subject: params.subject,
+    browseAll: params.browseAll,
+    page: 1,
+    pageSize: Math.min(20, Math.max(1, params.limit ?? 20)),
+  }).items;
 }
+
+/**
+ * Generates an honest coverage report comparing the actual library against
+ * EDUCATION_CATALOGUE so teachers and Brivu admins see exact gaps.
+ */
+export function getEducationalCoverageReport(extraItems: EducationalImageItem[] = []): CoverageReport {
+  const seen = new Set<string>();
+  const all: EducationalImageItem[] = [];
+  for (const item of [...EDUCATIONAL_IMAGE_LIBRARY, ...extraItems]) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      all.push(normalizeEduItem(item));
+    }
+  }
+
+  const byBand: Record<EducationBand, number> = {
+    nursery: 0,
+    primary: 0,
+    secondary: 0,
+    tertiary: 0,
+  };
+  const byInstitution: Record<InstitutionTypeTag, number> = {
+    nursery_kg: 0,
+    primary_school: 0,
+    secondary_school: 0,
+    university: 0,
+    technical_college: 0,
+    vocational_institute: 0,
+    professional_training: 0,
+  };
+  const byDiagramType: Record<string, number> = {};
+
+  let labelSupportedCount = 0;
+  let remoteCount = 0;
+
+  for (const item of all) {
+    if (item.supportsLabels) labelSupportedCount++;
+    if (item.source === 'r2_remote') remoteCount++;
+    for (const b of item.bands) byBand[b]++;
+    for (const inst of item.institutionTypes || []) byInstitution[inst]++;
+    const dt = item.diagramType || 'diagram';
+    byDiagramType[dt] = (byDiagramType[dt] || 0) + 1;
+  }
+
+  const gaps: CoverageReport['gaps'] = [];
+  const bySubject: CoverageReport['bySubject'] = [];
+  let totalExpectedTopics = 0;
+  let coveredTopicCount = 0;
+  let missingCount = 0;
+  let partialCount = 0;
+
+  for (const def of EDUCATION_CATALOGUE) {
+    const subjLower = def.subject.toLowerCase();
+    const subjWords = subjLower.split(/[\s/,&-]+/).filter((w) => w.length > 3);
+    const subjItems = all.filter((it) => {
+      const s = it.subject.toLowerCase();
+      return s.includes(subjLower) || subjWords.some((w) => s.includes(w));
+    });
+    let subjCovered = 0;
+    for (const topic of def.expectedTopics) {
+      totalExpectedTopics++;
+      const tLower = topic.toLowerCase();
+      const tWords = tLower.split(/[\s/,&-]+/).filter((w) => w.length > 3);
+      const matchingCount = all.filter((it) => {
+        const hay = [...it.topics, it.subtopic || '', it.name, ...it.keywords].join(' ').toLowerCase();
+        return hay.includes(tLower) || (tWords.length > 0 && tWords.every((w) => hay.includes(w)));
+      }).length;
+      const status = matchingCount >= 2 ? 'covered' : matchingCount === 1 ? 'partial' : 'missing';
+      if (status === 'covered') {
+        coveredTopicCount++;
+        subjCovered++;
+      } else if (status === 'partial') {
+        partialCount++;
+      } else {
+        missingCount++;
+      }
+      gaps.push({
+        subject: def.subject,
+        topic,
+        bands: def.bands,
+        count: matchingCount,
+        status,
+      });
+    }
+    bySubject.push({
+      subject: def.subject,
+      count: subjItems.length,
+      expectedTopics: def.expectedTopics.length,
+      coveredTopics: subjCovered,
+    });
+  }
+
+  return {
+    totalIllustrations: all.length,
+    builtinCount: all.length - remoteCount,
+    remoteCount,
+    labelSupportedCount,
+    byBand,
+    byInstitution,
+    bySubject,
+    byDiagramType,
+    gaps,
+    missingCount,
+    partialCount,
+    coveredTopicCount,
+    totalExpectedTopics,
+  };
+}
+

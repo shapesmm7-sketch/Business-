@@ -7,12 +7,15 @@ import {
   CheckCircle2,
   ClipboardList,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   FileText,
   Layers,
   MessageSquareText,
   Pencil,
   Plus,
+  Power,
   Printer,
   Save,
   Settings2,
@@ -20,7 +23,9 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
-import { BusinessProfile, SectorRecord } from '../../types';
+import { AppSettings, BusinessProfile, SectorRecord } from '../../types';
+import { StorageService } from '../../services/storage';
+import { BluetoothPrinterSettings } from '../BluetoothPrinterSettings';
 import { ConfirmActionModal } from '../ConfirmActionModal';
 import { SchoolTermBar, useSchoolTerms } from '../SchoolTermBar';
 import {
@@ -46,6 +51,7 @@ import {
   CompetencyEntry,
   CompetencyRating,
   CustomAssessment,
+  CustomExamType,
   DEFAULT_CBC_GENERIC_SKILLS,
   EDUCATION_LEVELS,
   EducationLevel,
@@ -65,11 +71,18 @@ import {
   buildTermAssessments,
   computeMarkScorePercent,
   entryMatchesYear,
+  examTypeAppliesToClass,
+  examTypeAppliesToSubject,
+  formatCleanNumber,
+  formatFinalMark,
+  formatRawMark,
   getAssessmentWeightValidation,
   getDefaultCompetenciesForLevel,
+  groupReportCardAssessments,
   inferEducationLevel,
   isCbcScale,
   parseCustomAssessment,
+  parseCustomExamType,
   parseStudentComment,
   parseWeightingConfig,
   resolveDefaultScale,
@@ -86,6 +99,7 @@ import {
   downloadIndividualAssessmentsPdf,
   downloadReportCardsExcel,
   downloadReportCardsPdf,
+  printSchoolReportCard,
 } from './schoolReportsExport';
 import {
   SchoolBadge,
@@ -109,6 +123,7 @@ type ReportMode = 'cards' | 'individual' | 'consolidated';
 type ScaleScopeKey = 'default' | EducationLevel | `class:${string}`;
 
 const LEGACY_PREFIX = 'legacy::';
+const EXAM_TYPE_PREFIX = 'examtype::';
 
 function levelBadgeTone(level: EducationLevel): 'cyan' | 'indigo' | 'violet' {
   if (level === 'nursery') return 'cyan';
@@ -148,6 +163,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const scaleRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_SCALES), [tick]);
   const markEntries = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ENTRIES), [tick]);
   const assessmentRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ASSESSMENTS), [tick]);
+  const examTypeRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_EXAM_TYPES), [tick]);
   const weightingRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_WEIGHTING), [tick]);
   const commentRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_COMMENTS), [tick]);
 
@@ -155,6 +171,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const customAssessments = useMemo(
     () => assessmentRecords.map(parseCustomAssessment),
     [assessmentRecords]
+  );
+  const customExamTypes = useMemo(
+    () => examTypeRecords.map(parseCustomExamType),
+    [examTypeRecords]
+  );
+  const activeCustomExamTypes = useMemo(
+    () => customExamTypes.filter((et) => et.isActive),
+    [customExamTypes]
   );
   const parsedComments = useMemo(
     () => commentRecords.map(parseStudentComment),
@@ -198,6 +222,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
   const [draftScores, setDraftScores] = useState<Record<string, string>>({});
   const [draftRemarks, setDraftRemarks] = useState<Record<string, string>>({});
+  const [draftAchievedOutcomes, setDraftAchievedOutcomes] = useState<Record<string, string[]>>({});
+  const [draftEvidenceTypes, setDraftEvidenceTypes] = useState<Record<string, string>>({});
 
   // Custom assessment modal
   const [assessModalOpen, setAssessModalOpen] = useState(false);
@@ -213,10 +239,15 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const [assessMaxMarks, setAssessMaxMarks] = useState('100');
   const [assessScoringMode, setAssessScoringMode] = useState<AssessmentScoringMode>('marks');
   const [assessEvidenceType, setAssessEvidenceType] = useState<string>('');
+  const [assessSubjectTopic, setAssessSubjectTopic] = useState<string>('');
+  const [assessTopicCompetency, setAssessTopicCompetency] = useState<string>('');
+  const [assessLearningOutcomes, setAssessLearningOutcomes] = useState<string[]>([]);
+  const [assessNewOutcome, setAssessNewOutcome] = useState<string>('');
   const [assessDate, setAssessDate] = useState(todayIsoDate());
   const [assessWeight, setAssessWeight] = useState('0');
   const [assessIsDiagnostic, setAssessIsDiagnostic] = useState(false);
   const [assessIncludeInFinal, setAssessIncludeInFinal] = useState(true);
+  const [assessIncludeInReportCard, setAssessIncludeInReportCard] = useState(false);
   const [assessNotes, setAssessNotes] = useState('');
 
   // Custom grading scale modal (structured bands editor)
@@ -227,9 +258,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const [scaleDraftKind, setScaleDraftKind] = useState<GradingScaleKind>('standard');
   const [scaleDraftBands, setScaleDraftBands] = useState<GradeBand[]>([]);
 
-  // Report, Individual & CBC Guidelines modals
+  // Report, Individual, Report Card Selector & CBC Guidelines modals
   const [reportStudentId, setReportStudentId] = useState<string | null>(null);
   const [individualStudentId, setIndividualStudentId] = useState<string | null>(null);
+  const [reportSelectOpen, setReportSelectOpen] = useState(false);
   const [cbcGuideOpen, setCbcGuideOpen] = useState(false);
 
   // Comments & Competencies modal
@@ -246,6 +278,28 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     label: string;
     title: string;
   } | null>(null);
+
+  // Custom Examination Type modal
+  const [examTypeModalOpen, setExamTypeModalOpen] = useState(false);
+  const [editingExamTypeId, setEditingExamTypeId] = useState<string | null>(null);
+  const [etName, setEtName] = useState('');
+  const [etMaxMarks, setEtMaxMarks] = useState('100');
+  const [etAllClasses, setEtAllClasses] = useState(true);
+  const [etClassIds, setEtClassIds] = useState<string[]>([]);
+  const [etAllSubjects, setEtAllSubjects] = useState(true);
+  const [etSubjectNames, setEtSubjectNames] = useState<string[]>([]);
+  const [etIncludeInFinal, setEtIncludeInFinal] = useState(true);
+  const [etIncludeInReportCard, setEtIncludeInReportCard] = useState(true);
+  const [etIsActive, setEtIsActive] = useState(true);
+  const [etNotes, setEtNotes] = useState('');
+
+  // Thermal / USB / Bluetooth / Network Printer modal
+  const [printerModalOpen, setPrinterModalOpen] = useState(false);
+  const [appSettings, setAppSettings] = useState<AppSettings>(() => StorageService.getSettings());
+  const connectedThermalPrinter =
+    appSettings.defaultPrinter && appSettings.defaultPrinter.id !== 'system-default'
+      ? appSettings.defaultPrinter
+      : undefined;
 
   const selectedClassObj = useMemo(
     () => (selectedClassKey === 'all' ? undefined : classes.find((c) => c.id === selectedClassKey)),
@@ -358,56 +412,89 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     [scopedCustomForWeighting]
   );
 
-  // Selected assessment metadata for Enter Marks tab
+  // Selected assessment / custom exam type metadata for Enter Marks tab
+  const selectedEntryExamType: CustomExamType | null = useMemo(() => {
+    if (!selectedAssessmentKey.startsWith(EXAM_TYPE_PREFIX)) return null;
+    const id = selectedAssessmentKey.slice(EXAM_TYPE_PREFIX.length);
+    return customExamTypes.find((et) => et.id === id) || null;
+  }, [selectedAssessmentKey, customExamTypes]);
+
   const selectedEntryAssessment: CustomAssessment | null = useMemo(() => {
-    if (selectedAssessmentKey.startsWith(LEGACY_PREFIX)) return null;
+    if (selectedAssessmentKey.startsWith(LEGACY_PREFIX) || selectedAssessmentKey.startsWith(EXAM_TYPE_PREFIX)) {
+      return null;
+    }
     const found = customAssessments.find((a) => a.id === selectedAssessmentKey);
     return found || null;
   }, [selectedAssessmentKey, customAssessments]);
 
   const selectedLegacyExamType = selectedAssessmentKey.startsWith(LEGACY_PREFIX)
     ? selectedAssessmentKey.slice(LEGACY_PREFIX.length)
+    : selectedEntryExamType
+    ? selectedEntryExamType.name
     : selectedEntryAssessment?.category || LEGACY_EXAM_TYPES[0];
 
-  const entryMaxMarks = selectedEntryAssessment?.maxMarks || 100;
+  const entryMaxMarks = selectedEntryAssessment?.maxMarks || selectedEntryExamType?.maxMarks || 100;
   const isNcdc03Entry = Boolean(
     selectedEntryAssessment &&
       (selectedEntryAssessment.scoringMode === 'ncdc_0_3' || selectedEntryAssessment.maxMarks === 3)
   );
 
   const entryScopeWarning = useMemo(() => {
-    if (!selectedEntryAssessment) return null;
+    const scoped = selectedEntryAssessment || selectedEntryExamType;
+    if (!scoped) return null;
     const issues: string[] = [];
     if (
       selectedClassKey !== 'all' &&
       selectedClassObj &&
-      !assessmentAppliesToClass(selectedEntryAssessment, selectedClassObj.id, selectedClassObj.title)
+      !(selectedEntryAssessment
+        ? assessmentAppliesToClass(selectedEntryAssessment, selectedClassObj.id, selectedClassObj.title)
+        : examTypeAppliesToClass(selectedEntryExamType!, selectedClassObj.id, selectedClassObj.title))
     ) {
       issues.push(`class "${selectedClassObj.title}"`);
     }
     if (
       activeSubjectName &&
-      !assessmentAppliesToSubject(selectedEntryAssessment, activeSubjectName)
+      !(selectedEntryAssessment
+        ? assessmentAppliesToSubject(selectedEntryAssessment, activeSubjectName)
+        : examTypeAppliesToSubject(selectedEntryExamType!, activeSubjectName))
     ) {
       issues.push(`subject "${activeSubjectName}"`);
     }
     if (issues.length === 0) return null;
-    return `Note: "${selectedEntryAssessment.name}" is not configured for ${issues.join(' or ')}.`;
-  }, [selectedEntryAssessment, selectedClassKey, selectedClassObj, activeSubjectName]);
+    return `Note: "${scoped.name}" is not configured for ${issues.join(' or ')}.`;
+  }, [selectedEntryAssessment, selectedEntryExamType, selectedClassKey, selectedClassObj, activeSubjectName]);
 
-  // Build combined term assessments (custom + legacy virtual) for Consolidated & Reports
+  // Build combined term assessments (custom + custom exam types + legacy virtual) for Consolidated & Reports
   const termAllAssessments = useMemo(
     () =>
       buildTermAssessments({
         customAssessments,
+        customExamTypes,
         markEntries,
         termId: effectiveTermId,
         termName: effectiveTermName,
         academicYear: selectedYear,
         classId: selectedClassKey === 'all' ? undefined : selectedClassObj?.id,
         classLabel: selectedClassKey === 'all' ? undefined : selectedClassObj?.title,
+        legacyReportCardInclusion: weighting.legacyReportCardInclusion,
       }),
-    [customAssessments, markEntries, effectiveTermId, effectiveTermName, selectedYear, selectedClassKey, selectedClassObj]
+    [
+      customAssessments,
+      customExamTypes,
+      markEntries,
+      effectiveTermId,
+      effectiveTermName,
+      selectedYear,
+      selectedClassKey,
+      selectedClassObj,
+      weighting.legacyReportCardInclusion,
+    ]
+  );
+
+  // Assessments explicitly enabled to appear on learner report cards (display only — independent of final calculations)
+  const reportCardAssessments = useMemo(
+    () => termAllAssessments.filter((a) => a.includeInReportCard),
+    [termAllAssessments]
   );
 
   const consolidatedAssessments = useMemo(() => {
@@ -496,6 +583,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         return m.schoolMeta?.assessmentId === selectedEntryAssessment.id;
       }
       if (m.schoolMeta?.assessmentId) return false;
+      if (selectedEntryExamType) {
+        if (m.schoolMeta?.examTypeId === selectedEntryExamType.id) return true;
+        return (
+          String(m.schoolMeta?.examType || '').trim().toLowerCase() ===
+          selectedEntryExamType.name.trim().toLowerCase()
+        );
+      }
       return String(m.schoolMeta?.examType || '').trim().toLowerCase() === selectedLegacyExamType.trim().toLowerCase();
     });
   };
@@ -516,9 +610,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       const key = entryKeyForStudent(stu.id);
       const rawDraft = draftScores[key];
       const remarkDraft = draftRemarks[key];
+      const outcomesDraft = draftAchievedOutcomes[key];
+      const evidenceDraft = draftEvidenceTypes[key];
       const existing = findExistingEntry(stu.id, activeSubjectName);
 
-      if ((rawDraft === undefined || rawDraft.trim() === '') && remarkDraft === undefined) {
+      if (
+        (rawDraft === undefined || rawDraft.trim() === '') &&
+        remarkDraft === undefined &&
+        outcomesDraft === undefined &&
+        evidenceDraft === undefined
+      ) {
         continue;
       }
 
@@ -537,7 +638,33 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       const band = resolveGrade(percent, scale.bands);
       const usesPoints = scaleUsesPoints(scale);
       const customRemark = remarkDraft !== undefined ? remarkDraft.trim() : existing?.schoolMeta?.teacherRemark || '';
-      const displayLabel = selectedEntryAssessment ? selectedEntryAssessment.name : selectedLegacyExamType;
+      const achievedOutcomes =
+        outcomesDraft !== undefined
+          ? outcomesDraft
+          : Array.isArray(existing?.schoolMeta?.achievedOutcomes)
+          ? existing.schoolMeta.achievedOutcomes.map(String)
+          : [];
+      const evidenceTypeOverride =
+        evidenceDraft !== undefined
+          ? evidenceDraft.trim()
+          : existing?.schoolMeta?.evidenceTypeOverride
+          ? String(existing.schoolMeta.evidenceTypeOverride).trim()
+          : '';
+      const displayLabel = selectedEntryAssessment
+        ? selectedEntryAssessment.name
+        : selectedEntryExamType
+        ? selectedEntryExamType.name
+        : selectedLegacyExamType;
+      const includeFinalFlag = selectedEntryAssessment
+        ? selectedEntryAssessment.includeInFinal && !selectedEntryAssessment.isDiagnostic
+        : selectedEntryExamType
+        ? selectedEntryExamType.includeInFinal
+        : true;
+      const includeReportFlag = selectedEntryAssessment
+        ? selectedEntryAssessment.includeInReportCard
+        : selectedEntryExamType
+        ? selectedEntryExamType.includeInReportCard
+        : undefined;
 
       saveSchoolRecord({
         id: existing?.id || makeSchoolRecordId('mark'),
@@ -547,13 +674,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         category: stu.subtitle || 'Class',
         amount: percent, // Kept as normalized 0-100% for backward compatibility with SchoolTermService
         date: selectedEntryAssessment?.assessmentDate || todayIsoDate(),
-        status: scale.numericOnly ? `${percent.toFixed(0)}/100` : band.grade,
+        status: scale.numericOnly ? formatRawMark(rawScore, entryMaxMarks) : band.grade,
         schoolMeta: {
           studentId: stu.id,
           termId: effectiveTermId,
           termName: effectiveTermName,
           academicYear: yearToSave,
           examType: selectedLegacyExamType,
+          examTypeId: selectedEntryExamType?.id || undefined,
           assessmentId: selectedEntryAssessment?.id || undefined,
           assessmentName: displayLabel,
           assessmentCategory: selectedEntryAssessment?.category || selectedLegacyExamType,
@@ -561,13 +689,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           rawScore,
           maxMarks: entryMaxMarks,
           contributionPercent: selectedEntryAssessment ? selectedEntryAssessment.contributionPercent : 0,
-          includeInFinal: selectedEntryAssessment ? selectedEntryAssessment.includeInFinal && !selectedEntryAssessment.isDiagnostic : true,
+          includeInFinal: includeFinalFlag,
+          includeInReportCard: includeReportFlag,
           isDiagnostic: selectedEntryAssessment ? selectedEntryAssessment.isDiagnostic : false,
-          grade: scale.numericOnly ? `${percent.toFixed(0)}/100` : band.grade,
+          grade: scale.numericOnly ? formatRawMark(rawScore, entryMaxMarks) : band.grade,
           points: usesPoints ? band.points : undefined,
           remark: band.remark,
           descriptor: band.descriptor || undefined,
           teacherRemark: customRemark || undefined,
+          achievedOutcomes: achievedOutcomes.length > 0 ? achievedOutcomes : undefined,
+          evidenceTypeOverride: evidenceTypeOverride || undefined,
           scaleName: scale.name,
           educationLevel: level,
           classId: matchedCls?.id,
@@ -583,6 +714,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     }
     setDraftScores({});
     setDraftRemarks({});
+    setDraftAchievedOutcomes({});
+    setDraftEvidenceTypes({});
     showToast(`Saved ${savedCount} mark${savedCount === 1 ? '' : 's'} for ${activeSubjectName}.`);
     reload();
   };
@@ -600,6 +733,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           strictTotalValidation: next.strictTotalValidation,
           classLevelOverrides: next.classLevelOverrides,
           categoryWeights: next.categoryWeights,
+          legacyReportCardInclusion: next.legacyReportCardInclusion || {},
         },
         createdAt: weightingRecords[0]?.createdAt,
       },
@@ -612,6 +746,179 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     reload();
   };
 
+  // Toggle "Include in Report Card" independently of "Include in Final Term Calculations"
+  const handleToggleIncludeInReportCard = (assess: CustomAssessment) => {
+    const nextVal = !assess.includeInReportCard;
+    if (assess.isCustomExamType && assess.customExamTypeId) {
+      const existingEt = examTypeRecords.find((r) => r.id === assess.customExamTypeId);
+      if (existingEt) {
+        saveSchoolRecord(
+          {
+            ...existingEt,
+            schoolMeta: {
+              ...(existingEt.schoolMeta || {}),
+              includeInReportCard: nextVal,
+            },
+          },
+          {
+            module: 'Marks & Grading',
+            action: 'edited',
+            summary: `${nextVal ? 'Included' : 'Hidden'} exam type "${assess.name}" on report cards`,
+          }
+        );
+        // Also clear any legacy override key so the exam type record is the single source of truth
+        if (weighting.legacyReportCardInclusion && assess.id in weighting.legacyReportCardInclusion) {
+          const nextInc = { ...weighting.legacyReportCardInclusion };
+          delete nextInc[assess.id];
+          persistWeighting(
+            { ...weighting, legacyReportCardInclusion: nextInc },
+            `${nextVal ? 'Included' : 'Hidden'} "${assess.name}" on report cards`
+          );
+        } else {
+          reload();
+        }
+        showToast(nextVal ? `"${assess.name}" will appear on report cards.` : `"${assess.name}" hidden from report cards.`);
+        return;
+      }
+    }
+    if (assess.isLegacyVirtual) {
+      persistWeighting(
+        {
+          ...weighting,
+          legacyReportCardInclusion: {
+            ...(weighting.legacyReportCardInclusion || {}),
+            [assess.id]: nextVal,
+          },
+        },
+        `${nextVal ? 'Included' : 'Hidden'} "${assess.name}" on report cards`
+      );
+      showToast(nextVal ? `"${assess.name}" will appear on report cards.` : `"${assess.name}" hidden from report cards.`);
+      return;
+    }
+    const existingRec = assessmentRecords.find((r) => r.id === assess.id);
+    if (!existingRec) return;
+    saveSchoolRecord(
+      {
+        ...existingRec,
+        schoolMeta: {
+          ...(existingRec.schoolMeta || {}),
+          includeInReportCard: nextVal,
+        },
+      },
+      {
+        module: 'Marks & Grading',
+        action: 'edited',
+        summary: `${nextVal ? 'Included' : 'Hidden'} "${assess.name}" on report cards`,
+      }
+    );
+    showToast(nextVal ? `"${assess.name}" will appear on report cards.` : `"${assess.name}" hidden from report cards.`);
+    reload();
+  };
+
+  // Custom Examination Type CRUD
+  const openCreateExamType = () => {
+    setEditingExamTypeId(null);
+    setEtName('');
+    setEtMaxMarks('100');
+    setEtAllClasses(true);
+    setEtClassIds([]);
+    setEtAllSubjects(true);
+    setEtSubjectNames([]);
+    setEtIncludeInFinal(true);
+    setEtIncludeInReportCard(true);
+    setEtIsActive(true);
+    setEtNotes('');
+    setExamTypeModalOpen(true);
+  };
+
+  const openEditExamType = (et: CustomExamType) => {
+    setEditingExamTypeId(et.id);
+    setEtName(et.name);
+    setEtMaxMarks(String(et.maxMarks));
+    setEtAllClasses(et.allClasses);
+    setEtClassIds(et.classIds);
+    setEtAllSubjects(et.allSubjects);
+    setEtSubjectNames(et.subjectNames);
+    setEtIncludeInFinal(et.includeInFinal);
+    setEtIncludeInReportCard(et.includeInReportCard);
+    setEtIsActive(et.isActive);
+    setEtNotes(et.notes || '');
+    setExamTypeModalOpen(true);
+  };
+
+  const handleSaveExamType = () => {
+    const cleanName = etName.trim();
+    if (!cleanName) {
+      showToast('Enter an examination type name.');
+      return;
+    }
+    if (LEGACY_EXAM_TYPES.some((std) => std.toLowerCase() === cleanName.toLowerCase())) {
+      showToast(`"${cleanName}" is already a standard examination type.`);
+      return;
+    }
+    const maxVal = Math.max(1, Number(etMaxMarks) || 100);
+    const chosenClasses = classes.filter((c) => etClassIds.includes(c.id));
+    const existing = editingExamTypeId ? examTypeRecords.find((r) => r.id === editingExamTypeId) : undefined;
+    saveSchoolRecord(
+      {
+        id: existing?.id || makeSchoolRecordId('mket'),
+        sectionKey: SCHOOL_SECTION_KEYS.MK_EXAM_TYPES,
+        title: cleanName,
+        subtitle: `Max ${maxVal}`,
+        category: 'Custom Exam Type',
+        amount: maxVal,
+        status: etIsActive ? 'Active' : 'Inactive',
+        notes: etNotes.trim() || undefined,
+        schoolMeta: {
+          maxMarks: maxVal,
+          allClasses: etAllClasses || etClassIds.length === 0,
+          classIds: etAllClasses ? [] : etClassIds,
+          classNames: etAllClasses ? [] : chosenClasses.map((c) => c.title),
+          allSubjects: etAllSubjects || etSubjectNames.length === 0,
+          subjectNames: etAllSubjects ? [] : etSubjectNames,
+          includeInFinal: etIncludeInFinal,
+          includeInReportCard: etIncludeInReportCard,
+          isActive: etIsActive,
+        },
+        createdAt: existing?.createdAt,
+      },
+      {
+        module: 'Marks & Grading',
+        action: existing ? 'edited' : 'added',
+        summary: `${existing ? 'Updated' : 'Created'} custom exam type "${cleanName}" (Max ${maxVal})`,
+      }
+    );
+    setExamTypeModalOpen(false);
+    showToast(existing ? `Updated "${cleanName}".` : `Created "${cleanName}".`);
+    reload();
+  };
+
+  const handleToggleExamTypeActive = (et: CustomExamType) => {
+    const existing = examTypeRecords.find((r) => r.id === et.id);
+    if (!existing) return;
+    const nextActive = !et.isActive;
+    saveSchoolRecord(
+      {
+        ...existing,
+        status: nextActive ? 'Active' : 'Inactive',
+        schoolMeta: {
+          ...(existing.schoolMeta || {}),
+          isActive: nextActive,
+        },
+      },
+      {
+        module: 'Marks & Grading',
+        action: 'edited',
+        summary: `${nextActive ? 'Activated' : 'Deactivated'} custom exam type "${et.name}"`,
+      }
+    );
+    if (!nextActive && selectedAssessmentKey === `${EXAM_TYPE_PREFIX}${et.id}`) {
+      setSelectedAssessmentKey(`${LEGACY_PREFIX}${LEGACY_EXAM_TYPES[0]}`);
+    }
+    showToast(nextActive ? `"${et.name}" activated.` : `"${et.name}" deactivated (historical marks preserved).`);
+    reload();
+  };
+
   // Custom assessment CRUD
   const openCreateAssessment = () => {
     setEditingAssessId(null);
@@ -619,6 +926,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setAssessCategory('Coursework');
     setAssessScoringMode('marks');
     setAssessEvidenceType('');
+    setAssessSubjectTopic('');
+    setAssessTopicCompetency('');
+    setAssessLearningOutcomes([]);
+    setAssessNewOutcome('');
     setAssessYear(selectedYear === 'all' ? defaultTermYear : selectedYear);
     setAssessTermId(effectiveTermId);
     setAssessAllClasses(selectedClassKey === 'all');
@@ -631,6 +942,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setAssessWeight(suggestedWt !== undefined ? String(suggestedWt) : '10');
     setAssessIsDiagnostic(false);
     setAssessIncludeInFinal(true);
+    setAssessIncludeInReportCard(false);
     setAssessNotes('');
     setAssessModalOpen(true);
   };
@@ -641,6 +953,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setAssessCategory(String(a.category));
     setAssessScoringMode(a.scoringMode || (a.maxMarks === 3 ? 'ncdc_0_3' : 'marks'));
     setAssessEvidenceType(a.evidenceType || '');
+    setAssessSubjectTopic(a.subjectTopic || '');
+    setAssessTopicCompetency(a.topicCompetency || '');
+    setAssessLearningOutcomes(a.learningOutcomes ? [...a.learningOutcomes] : []);
+    setAssessNewOutcome('');
     setAssessYear(a.academicYear || defaultTermYear);
     setAssessTermId(a.termId || effectiveTermId);
     setAssessAllClasses(a.allClasses);
@@ -652,6 +968,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setAssessWeight(String(a.contributionPercent ?? 0));
     setAssessIsDiagnostic(a.isDiagnostic);
     setAssessIncludeInFinal(a.isDiagnostic ? false : a.includeInFinal);
+    setAssessIncludeInReportCard(a.includeInReportCard === true);
     setAssessNotes(a.notes || '');
     setAssessModalOpen(true);
   };
@@ -681,6 +998,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       ? assessmentRecords.find((r) => r.id === editingAssessId)
       : undefined;
 
+    const cleanOutcomes = assessLearningOutcomes.map((x) => x.trim()).filter(Boolean);
+    const pendingOutcome = assessNewOutcome.trim();
+    if (pendingOutcome && !cleanOutcomes.includes(pendingOutcome)) {
+      cleanOutcomes.push(pendingOutcome);
+    }
+
     const newId = existingRec?.id || makeSchoolRecordId('assess');
     saveSchoolRecord(
       {
@@ -697,6 +1020,9 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           category: assessCategory,
           scoringMode: assessScoringMode,
           evidenceType: assessEvidenceType || undefined,
+          subjectTopic: assessSubjectTopic.trim() || undefined,
+          topicCompetency: assessTopicCompetency.trim() || undefined,
+          learningOutcomes: cleanOutcomes.length > 0 ? cleanOutcomes : undefined,
           academicYear: assessYear,
           termId: assessTermId,
           termName: termNameForAssess,
@@ -709,6 +1035,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           assessmentDate: assessDate || todayIsoDate(),
           contributionPercent: weightNum,
           includeInFinal: assessIsDiagnostic ? false : assessIncludeInFinal,
+          includeInReportCard: assessIncludeInReportCard,
           isDiagnostic: assessIsDiagnostic,
         },
         createdAt: existingRec?.createdAt,
@@ -1063,12 +1390,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             academicYear: yr,
             weightedMode: weighting.weightedEnabled,
             filenameSuffix: selectedClassLabel,
+            reportCardAssessments,
           })
         : await downloadReportCardsExcel({
             rows: targetRows,
             termName: effectiveTermName,
             academicYear: yr,
             filenameSuffix: selectedClassLabel,
+            reportCardAssessments,
           });
     showToast(res.success ? `All report cards (${format.toUpperCase()}) saved!` : res.message || 'Export failed.');
   };
@@ -1188,6 +1517,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   setSelectedAssessmentKey(e.target.value);
                   setDraftScores({});
                   setDraftRemarks({});
+                  setDraftAchievedOutcomes({});
+                  setDraftEvidenceTypes({});
                 }}
                 className={schoolInputCls}
               >
@@ -1198,6 +1529,15 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                         {a.name} ({a.maxMarks}m
                         {a.isDiagnostic ? ' · Diagnostic' : a.includeInFinal ? ` · ${a.contributionPercent}%` : ' · Excluded'}
                         )
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {activeCustomExamTypes.length > 0 && (
+                  <optgroup label="Custom Examination Types">
+                    {activeCustomExamTypes.map((et) => (
+                      <option key={et.id} value={`${EXAM_TYPE_PREFIX}${et.id}`}>
+                        {et.name} ({et.maxMarks}m{et.includeInFinal ? '' : ' · Excluded'})
                       </option>
                     ))}
                   </optgroup>
@@ -1267,7 +1607,32 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 <option value="individual">Individual Assessment Reports</option>
                 <option value="consolidated">Class Consolidated Marks</option>
               </select>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {reportMode === 'cards' && (adminPerms.edit || adminPerms.add) && (
+                  <button
+                    type="button"
+                    onClick={() => setReportSelectOpen(true)}
+                    className={schoolSecondaryBtnCls}
+                    title="Choose which assessments appear on learner report cards"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Report Items ({reportCardAssessments.length})</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppSettings(StorageService.getSettings());
+                    setPrinterModalOpen(true);
+                  }}
+                  className={schoolSecondaryBtnCls}
+                  title="Connect Bluetooth, USB, Wi-Fi or LAN thermal printer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span className="truncate max-w-[110px]">
+                    {connectedThermalPrinter ? connectedThermalPrinter.name : 'Printer'}
+                  </span>
+                </button>
                 <button type="button" onClick={() => void handleBulkReportsDownload('pdf')} className={`${schoolSecondaryBtnCls} flex-1`}>
                   <Download className="w-3.5 h-3.5" />
                   <span>All PDF</span>
@@ -1306,7 +1671,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   </h4>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <SchoolBadge
-                      label={selectedEntryAssessment ? selectedEntryAssessment.name : selectedLegacyExamType}
+                      label={
+                        selectedEntryAssessment
+                          ? selectedEntryAssessment.name
+                          : selectedEntryExamType
+                          ? selectedEntryExamType.name
+                          : selectedLegacyExamType
+                      }
                       tone="emerald"
                     />
                     <SchoolBadge
@@ -1320,6 +1691,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       <SchoolBadge label="Diagnostic (Excluded)" tone="amber" />
                     ) : selectedEntryAssessment && !selectedEntryAssessment.includeInFinal ? (
                       <SchoolBadge label="Excluded from Final" tone="slate" />
+                    ) : selectedEntryExamType && !selectedEntryExamType.includeInFinal ? (
+                      <SchoolBadge label="Excluded from Final" tone="slate" />
                     ) : selectedEntryAssessment && selectedEntryAssessment.contributionPercent > 0 ? (
                       <SchoolBadge label={`Weight: ${selectedEntryAssessment.contributionPercent}%`} tone="blue" />
                     ) : null}
@@ -1332,6 +1705,37 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   </button>
                 )}
               </div>
+
+              {activeContextHasCbc &&
+                selectedEntryAssessment &&
+                (selectedEntryAssessment.subjectTopic ||
+                  selectedEntryAssessment.topicCompetency ||
+                  (selectedEntryAssessment.learningOutcomes && selectedEntryAssessment.learningOutcomes.length > 0)) && (
+                  <div className="rounded-xl bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200/80 dark:border-indigo-800/60 px-3 py-2.5 text-[11px] text-slate-800 dark:text-slate-100 space-y-1">
+                    {selectedEntryAssessment.subjectTopic && (
+                      <p>
+                        <strong className="text-indigo-800 dark:text-indigo-300">Subject Topic:</strong>{' '}
+                        {selectedEntryAssessment.subjectTopic}
+                      </p>
+                    )}
+                    {selectedEntryAssessment.topicCompetency && (
+                      <p>
+                        <strong className="text-indigo-800 dark:text-indigo-300">Topic Competency:</strong>{' '}
+                        {selectedEntryAssessment.topicCompetency}
+                      </p>
+                    )}
+                    {selectedEntryAssessment.learningOutcomes && selectedEntryAssessment.learningOutcomes.length > 0 && (
+                      <div className="pt-0.5">
+                        <strong className="text-indigo-800 dark:text-indigo-300">Learning Outcomes:</strong>
+                        <ul className="list-disc pl-4 mt-0.5 space-y-0.5 text-[10.5px] text-slate-600 dark:text-slate-300">
+                          {selectedEntryAssessment.learningOutcomes.map((lo, idx) => (
+                            <li key={`${idx}-${lo}`}>{lo}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {isNcdc03Entry && activeContextHasCbc && (
                 <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2 text-[10.5px] text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1361,6 +1765,15 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     draftRemarks[key] !== undefined
                       ? draftRemarks[key]
                       : String(existing?.schoolMeta?.teacherRemark || '');
+                  const savedOutcomes = Array.isArray(existing?.schoolMeta?.achievedOutcomes)
+                    ? existing.schoolMeta.achievedOutcomes.map(String)
+                    : [];
+                  const achievedOutcomesVal =
+                    draftAchievedOutcomes[key] !== undefined ? draftAchievedOutcomes[key] : savedOutcomes;
+                  const evidenceVal =
+                    draftEvidenceTypes[key] !== undefined
+                      ? draftEvidenceTypes[key]
+                      : String(existing?.schoolMeta?.evidenceTypeOverride || '');
                   const numeric = val !== '' ? Number(val) : NaN;
                   const percent = Number.isFinite(numeric)
                     ? Math.min(100, Math.max(0, (numeric / entryMaxMarks) * 100))
@@ -1370,87 +1783,146 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   const rowShowNcdc03 = isNcdc03Entry && stuIsCbc;
                   const band = Number.isFinite(percent) ? resolveGrade(percent, scale.bands) : null;
                   const ncdcId = rowShowNcdc03 && Number.isFinite(numeric) ? resolveNcdcIdentifier(numeric) : null;
+                  const definedOutcomes = selectedEntryAssessment?.learningOutcomes || [];
 
                   return (
-                    <div key={stu.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
-                      <div className="flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                            {stu.title}
+                    <div key={stu.id} className="py-2.5 space-y-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                        <div className="flex-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
+                              {stu.title}
+                            </p>
+                            <SchoolBadge label={levelShortLabel(level)} tone={levelBadgeTone(level)} />
+                          </div>
+                          <p className="text-[10.5px] text-slate-500 truncate">
+                            {stu.subtitle || 'Class N/A'} · {scale.name}
                           </p>
-                          <SchoolBadge label={levelShortLabel(level)} tone={levelBadgeTone(level)} />
                         </div>
-                        <p className="text-[10.5px] text-slate-500 truncate">
-                          {stu.subtitle || 'Class N/A'} · {scale.name}
-                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {stuIsCbc && (
+                            <select
+                              disabled={!adminPerms.add && !adminPerms.edit}
+                              value={evidenceVal}
+                              onChange={(e) =>
+                                setDraftEvidenceTypes((prev) => ({ ...prev, [key]: e.target.value }))
+                              }
+                              aria-label={`Evidence approach for ${stu.title}`}
+                              className="w-32 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10.5px] font-semibold focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40"
+                            >
+                              <option value="">
+                                {selectedEntryAssessment?.evidenceType
+                                  ? `Default (${selectedEntryAssessment.evidenceType.split(' ')[0]})`
+                                  : 'Evidence: Mixed'}
+                              </option>
+                              {TRIANGULATION_EVIDENCE_TYPES.filter(Boolean).map((ev) => (
+                                <option key={ev} value={ev}>
+                                  {ev}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <input
+                            type="text"
+                            disabled={!adminPerms.add && !adminPerms.edit}
+                            value={remarkVal}
+                            onChange={(e) => setDraftRemarks((prev) => ({ ...prev, [key]: e.target.value }))}
+                            placeholder={stuIsCbc ? 'Actionable feedback (what next)' : 'Optional remark'}
+                            className="w-36 sm:w-44 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40"
+                          />
+                          {rowShowNcdc03 && (
+                            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-900">
+                              {[0, 1, 2, 3].map((scoreOpt) => {
+                                const activeOpt = Number.isFinite(numeric) && Math.round(numeric) === scoreOpt;
+                                return (
+                                  <button
+                                    key={scoreOpt}
+                                    type="button"
+                                    disabled={!adminPerms.add && !adminPerms.edit}
+                                    onClick={() => setDraftScores((prev) => ({ ...prev, [key]: String(scoreOpt) }))}
+                                    title={resolveNcdcIdentifier(scoreOpt).descriptor}
+                                    className={`px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                                      activeOpt
+                                        ? 'bg-[#0E6A33] text-white'
+                                        : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                                    }`}
+                                  >
+                                    {scoreOpt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div className="relative">
+                            <input
+                              type="number"
+                              min={0}
+                              max={entryMaxMarks}
+                              step="any"
+                              disabled={!adminPerms.add && !adminPerms.edit}
+                              value={val}
+                              onChange={(e) => setDraftScores((prev) => ({ ...prev, [key]: e.target.value }))}
+                              placeholder={`0–${entryMaxMarks}`}
+                              className={`${
+                                rowShowNcdc03 ? 'w-14' : 'w-20'
+                              } px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40`}
+                            />
+                          </div>
+                          <div className="w-40 text-right shrink-0">
+                            {band && Number.isFinite(numeric) ? (
+                              <SchoolBadge
+                                label={
+                                  ncdcId
+                                    ? `${ncdcId.score}/3 · ${ncdcId.shortLabel}`
+                                    : scale.numericOnly
+                                    ? `${formatRawMark(numeric, entryMaxMarks)} · ${band.remark.split(' ')[0]}`
+                                    : stuIsCbc
+                                    ? `${formatRawMark(numeric, entryMaxMarks)} · ${band.grade} (${band.remark})`
+                                    : `${formatRawMark(numeric, entryMaxMarks)} · ${band.grade}`
+                                }
+                                tone={scoreTone(percent)}
+                              />
+                            ) : (
+                              <span className="text-[10px] text-slate-400">—</span>
+                            )}
+                          </div>
+                        </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="text"
-                          disabled={!adminPerms.add && !adminPerms.edit}
-                          value={remarkVal}
-                          onChange={(e) => setDraftRemarks((prev) => ({ ...prev, [key]: e.target.value }))}
-                          placeholder={stuIsCbc ? 'Actionable feedback (what next)' : 'Optional remark'}
-                          className="w-36 sm:w-44 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40"
-                        />
-                        {rowShowNcdc03 && (
-                          <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-900">
-                            {[0, 1, 2, 3].map((scoreOpt) => {
-                              const activeOpt = Number.isFinite(numeric) && Math.round(numeric) === scoreOpt;
-                              return (
-                                <button
-                                  key={scoreOpt}
-                                  type="button"
-                                  disabled={!adminPerms.add && !adminPerms.edit}
-                                  onClick={() => setDraftScores((prev) => ({ ...prev, [key]: String(scoreOpt) }))}
-                                  title={resolveNcdcIdentifier(scoreOpt).descriptor}
-                                  className={`px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
-                                    activeOpt
-                                      ? 'bg-[#0E6A33] text-white'
-                                      : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
-                                  }`}
-                                >
-                                  {scoreOpt}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                        <div className="relative">
-                          <input
-                            type="number"
-                            min={0}
-                            max={entryMaxMarks}
-                            step="any"
-                            disabled={!adminPerms.add && !adminPerms.edit}
-                            value={val}
-                            onChange={(e) => setDraftScores((prev) => ({ ...prev, [key]: e.target.value }))}
-                            placeholder={`0–${entryMaxMarks}`}
-                            className={`${
-                              rowShowNcdc03 ? 'w-14' : 'w-20'
-                            } px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40`}
-                          />
+                      {stuIsCbc && definedOutcomes.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pl-0.5">
+                          <span className="text-[10px] font-bold text-slate-500">
+                            Outcomes ({achievedOutcomesVal.length}/{definedOutcomes.length}):
+                          </span>
+                          {definedOutcomes.map((lo, idx) => {
+                            const checked = achievedOutcomesVal.includes(lo);
+                            return (
+                              <button
+                                key={`${idx}-${lo}`}
+                                type="button"
+                                disabled={!adminPerms.add && !adminPerms.edit}
+                                onClick={() =>
+                                  setDraftAchievedOutcomes((prev) => {
+                                    const cur = prev[key] !== undefined ? prev[key] : savedOutcomes;
+                                    const next = cur.includes(lo) ? cur.filter((x) => x !== lo) : [...cur, lo];
+                                    return { ...prev, [key]: next };
+                                  })
+                                }
+                                title={lo}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-[10px] font-semibold transition cursor-pointer ${
+                                  checked
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-[#0E6A33] dark:text-emerald-300'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <span>{checked ? '✓' : '○'}</span>
+                                <span className="max-w-[180px] truncate">{lo}</span>
+                              </button>
+                            );
+                          })}
                         </div>
-                        <div className="w-32 text-right shrink-0">
-                          {band ? (
-                            <SchoolBadge
-                              label={
-                                ncdcId
-                                  ? `${ncdcId.score}/3 · ${ncdcId.shortLabel}`
-                                  : scale.numericOnly
-                                  ? `${percent.toFixed(0)} · ${band.remark.split(' ')[0]}`
-                                  : stuIsCbc
-                                  ? `${band.grade} · ${band.remark}`
-                                  : `${band.grade} (${percent.toFixed(0)}%)`
-                              }
-                              tone={scoreTone(percent)}
-                            />
-                          ) : (
-                            <span className="text-[10px] text-slate-400">—</span>
-                          )}
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1604,7 +2076,32 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       ) : (
                         <SchoolBadge label={`Weight: ${a.contributionPercent}%`} tone="emerald" />
                       )}
+                      <SchoolBadge
+                        label={a.includeInReportCard ? 'On Report Card' : 'Hidden from Report'}
+                        tone={a.includeInReportCard ? 'blue' : 'slate'}
+                      />
                     </div>
+                    {activeContextHasCbc && (a.subjectTopic || a.topicCompetency || (a.learningOutcomes && a.learningOutcomes.length > 0)) && (
+                      <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                        {a.subjectTopic && (
+                          <>
+                            <strong>Topic:</strong> {a.subjectTopic}
+                          </>
+                        )}
+                        {a.subjectTopic && a.topicCompetency ? ' · ' : ''}
+                        {a.topicCompetency && (
+                          <>
+                            <strong>Competency:</strong> {a.topicCompetency}
+                          </>
+                        )}
+                        {a.learningOutcomes && a.learningOutcomes.length > 0 && (
+                          <>
+                            {(a.subjectTopic || a.topicCompetency) ? ' · ' : ''}
+                            <strong>{a.learningOutcomes.length} Learning Outcome{a.learningOutcomes.length === 1 ? '' : 's'}</strong>
+                          </>
+                        )}
+                      </p>
+                    )}
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {a.academicYear} · {a.termName}
                       {a.assessmentDate ? ` · ${a.assessmentDate}` : ''} · Classes:{' '}
@@ -1614,6 +2111,24 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     {a.notes && <p className="text-[11px] text-slate-400 italic">{a.notes}</p>}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {adminPerms.edit && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleIncludeInReportCard(a)}
+                        className={`p-2 rounded-lg transition cursor-pointer ${
+                          a.includeInReportCard
+                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                        title={
+                          a.includeInReportCard
+                            ? 'Shown on report cards — click to hide (keeps final calculations unchanged)'
+                            : 'Hidden from report cards — click to show (display only)'
+                        }
+                      >
+                        {a.includeInReportCard ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
                     {adminPerms.edit && (
                       <button
                         type="button"
@@ -1645,6 +2160,118 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               ))}
             </div>
           )}
+
+          {/* Examination Types Section (Standard Preserved + Custom CRUD) */}
+          <div className={`${schoolCardCls} space-y-3`}>
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <ClipboardList className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
+                  <span>Examination Types</span>
+                </h4>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Manage custom examination types (e.g., Mock, Weekly Test, Pre-Mock). They appear automatically in the Enter Marks dropdown. Standard types remain unchanged.
+                </p>
+              </div>
+              {(adminPerms.add || adminPerms.edit) && (
+                <button type="button" onClick={openCreateExamType} className={schoolPrimaryBtnCls}>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Exam Type</span>
+                </button>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                Standard Examination Types (Unchanged)
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {LEGACY_EXAM_TYPES.map((stdType) => (
+                  <SchoolBadge key={stdType} label={`${stdType} · 100m`} tone="cyan" />
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+              <p className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                Custom Examination Types ({customExamTypes.length})
+              </p>
+              {customExamTypes.length === 0 ? (
+                <p className="text-[11px] text-slate-400 py-2">
+                  No custom examination types yet. Add Mock Examination, Weekly Test, Monthly Test, or Pre-Mock Examination above.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {customExamTypes.map((et) => (
+                    <div key={et.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">{et.name}</span>
+                          <SchoolBadge label={`Max ${et.maxMarks}`} tone="slate" />
+                          <SchoolBadge label={et.isActive ? 'Active' : 'Inactive'} tone={et.isActive ? 'emerald' : 'rose'} />
+                          <SchoolBadge
+                            label={et.includeInFinal ? 'In Final' : 'Excluded'}
+                            tone={et.includeInFinal ? 'blue' : 'amber'}
+                          />
+                          <SchoolBadge
+                            label={et.includeInReportCard ? 'On Report' : 'Hidden'}
+                            tone={et.includeInReportCard ? 'indigo' : 'slate'}
+                          />
+                        </div>
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                          Classes: {et.allClasses ? 'All Classes' : et.classNames.join(', ') || 'Selected'} · Subjects:{' '}
+                          {et.allSubjects ? 'All Subjects' : et.subjectNames.join(', ') || 'Selected'}
+                        </p>
+                        {et.notes && <p className="text-[10.5px] text-slate-400 italic">{et.notes}</p>}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {adminPerms.edit && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleExamTypeActive(et)}
+                              className={`p-2 rounded-lg transition cursor-pointer ${
+                                et.isActive
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                              }`}
+                              title={et.isActive ? 'Deactivate exam type (keeps past marks)' : 'Reactivate exam type'}
+                            >
+                              <Power className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditExamType(et)}
+                              className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                              title="Edit / Rename Exam Type"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        {adminPerms.delete && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeleteTarget({
+                                id: et.id,
+                                label: `exam type "${et.name}"`,
+                                title: 'Delete Custom Exam Type?',
+                              })
+                            }
+                            className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
+                            title="Delete Custom Exam Type"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1702,10 +2329,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       {isAllSubjectsView ? (
                         <>
                           <th className="text-center px-2 py-2">Total</th>
-                          <th className="text-center px-2 py-2">Avg %</th>
+                          <th className="text-center px-2 py-2">Avg Mark</th>
                         </>
                       ) : (
-                        <th className="text-center px-2 py-2">Final %</th>
+                        <th className="text-center px-2 py-2">Final Mark</th>
                       )}
                       <th className={`text-center px-2 py-2 ${!showConsolidatedPts ? 'rounded-r-lg' : ''}`}>
                         Grade / Remark
@@ -1729,8 +2356,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                           </td>
                           {isAllSubjectsView
                             ? row.subjectResults.map((sr) => (
-                                <td key={sr.subject} className="px-2 py-2 text-center font-semibold">
-                                  {sr.finalPercent !== null ? sr.finalPercent.toFixed(1) : '—'}
+                                <td key={sr.subject} className="px-2 py-2 text-center font-semibold whitespace-nowrap">
+                                  {sr.finalPercent !== null ? formatFinalMark(sr) : '—'}
                                 </td>
                               ))
                             : consolidatedAssessments.map((a) => {
@@ -1748,8 +2375,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                                   >
                                     {cell ? (
                                       <span>
-                                        {cell.rawScore}
-                                        <span className="text-[10px] text-slate-400">/{cell.maxMarks}</span>
+                                        {formatCleanNumber(cell.rawScore)}
+                                        <span className="text-[10px] text-slate-400">/{formatCleanNumber(cell.maxMarks)}</span>
                                         {isTopic03 && (
                                           <span className="block text-[9px] text-emerald-700 dark:text-emerald-400 font-bold">
                                             {resolveNcdcIdentifier(cell.rawScore).shortLabel}
@@ -1764,14 +2391,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                               })}
                           {isAllSubjectsView ? (
                             <>
-                              <td className="px-2 py-2 text-center font-black">{row.total.toFixed(1)}</td>
-                              <td className="px-2 py-2 text-center font-black">{row.average.toFixed(1)}%</td>
+                              <td className="px-2 py-2 text-center font-black">{formatCleanNumber(row.total)}</td>
+                              <td className="px-2 py-2 text-center font-black whitespace-nowrap">
+                                {formatRawMark(row.average, 100)}
+                              </td>
                             </>
                           ) : (
-                            <td className="px-2 py-2 text-center font-black">
-                              {singleRes?.finalPercent !== null && singleRes?.finalPercent !== undefined ? (
+                            <td className="px-2 py-2 text-center font-black whitespace-nowrap">
+                              {singleRes && singleRes.finalPercent !== null ? (
                                 <>
-                                  <span>{singleRes.finalPercent.toFixed(1)}%</span>
+                                  <span>{formatFinalMark(singleRes)}</span>
                                   {isCbcScale(row.scale) && singleRes.topicScore03Avg !== null && (
                                     <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-400">
                                       Topics: {singleRes.topicScore03Avg.toFixed(1)}/3
@@ -1901,8 +2530,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     {scoredCount > 0 ? (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {scoredCount} subject{scoredCount === 1 ? '' : 's'} · Total:{' '}
-                        <strong className="text-slate-800 dark:text-slate-200">{row.total.toFixed(1)}</strong> · Avg:{' '}
-                        <strong className="text-slate-800 dark:text-slate-200">{row.average.toFixed(1)}%</strong>
+                        <strong className="text-slate-800 dark:text-slate-200">{formatCleanNumber(row.total)}</strong> · Avg:{' '}
+                        <strong className="text-slate-800 dark:text-slate-200">{formatRawMark(row.average, 100)}</strong>
                         {usesPoints ? (
                           <>
                             {' '}
@@ -2079,43 +2708,75 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       Historical marks keep their saved grades &amp; remarks.
                     </p>
                   </div>
-                  {adminPerms.edit && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {SCALE_PRESETS.map((preset) => (
-                        <button
-                          key={preset.key}
-                          type="button"
-                          onClick={() =>
-                            applyPresetToScope(
-                              preset.name,
-                              preset.bands,
-                              preset.numericOnly,
-                              preset.hidePoints,
-                              preset.scaleKind
-                            )
-                          }
-                          className={schoolSecondaryBtnCls}
-                        >
-                          {preset.shortLabel}
-                        </button>
-                      ))}
-                      {classOverrideId && scopeScaleRecord && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            clearClassScaleOverride(classOverrideId, scopedClassObj?.title || 'Class')
-                          }
-                          className={schoolSecondaryBtnCls}
-                        >
-                          Use Level Default
-                        </button>
-                      )}
-                      <button type="button" onClick={() => openCustomScaleModal()} className={schoolPrimaryBtnCls}>
-                        <Settings2 className="w-3.5 h-3.5" />
-                        <span>Customize</span>
-                      </button>
-                    </div>
-                  )}
+                  {adminPerms.edit &&
+                    (() => {
+                      const normalizeBands = (bands: GradeBand[]) =>
+                        [...bands]
+                          .sort((a, b) => b.minScore - a.minScore || b.maxScore - a.maxScore)
+                          .map((b) => ({
+                            grade: String(b.grade || '').trim(),
+                            minScore: Number(b.minScore) || 0,
+                            maxScore: Number(b.maxScore) || 0,
+                            points: Number(b.points) || 0,
+                            remark: String(b.remark || '').trim(),
+                            descriptor: String(b.descriptor || '').trim(),
+                          }));
+                      const currentBandsKey = JSON.stringify(normalizeBands(currentScopeScale.bands));
+                      const activePreset = SCALE_PRESETS.find(
+                        (preset) =>
+                          preset.name === currentScopeScale.name &&
+                          Boolean(preset.numericOnly) === Boolean(currentScopeScale.numericOnly) &&
+                          Boolean(preset.hidePoints) === Boolean(currentScopeScale.hidePoints) &&
+                          JSON.stringify(normalizeBands(preset.bands)) === currentBandsKey
+                      );
+                      const isCustomScaleActive = !activePreset;
+                      return (
+                        <div className="flex flex-wrap gap-1.5">
+                          {SCALE_PRESETS.map((preset) => {
+                            const isActive = activePreset?.key === preset.key;
+                            return (
+                              <button
+                                key={preset.key}
+                                type="button"
+                                aria-pressed={isActive}
+                                onClick={() =>
+                                  applyPresetToScope(
+                                    preset.name,
+                                    preset.bands,
+                                    preset.numericOnly,
+                                    preset.hidePoints,
+                                    preset.scaleKind
+                                  )
+                                }
+                                className={isActive ? schoolPrimaryBtnCls : schoolSecondaryBtnCls}
+                              >
+                                {preset.shortLabel}
+                              </button>
+                            );
+                          })}
+                          {classOverrideId && scopeScaleRecord && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                clearClassScaleOverride(classOverrideId, scopedClassObj?.title || 'Class')
+                              }
+                              className={schoolSecondaryBtnCls}
+                            >
+                              Use Level Default
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-pressed={isCustomScaleActive}
+                            onClick={() => openCustomScaleModal()}
+                            className={isCustomScaleActive ? schoolPrimaryBtnCls : schoolSecondaryBtnCls}
+                          >
+                            <Settings2 className="w-3.5 h-3.5" />
+                            <span>Customize</span>
+                          </button>
+                        </div>
+                      );
+                    })()}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -2335,38 +2996,144 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             </div>
           </div>
 
-          {(assessModalHasCbc || assessScoringMode === 'ncdc_0_3' || Boolean(assessEvidenceType)) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <div>
-                <label className={schoolLabelCls}>Scoring Mode</label>
-                <select
-                  value={assessScoringMode}
-                  onChange={(e) => {
-                    const mode = e.target.value as AssessmentScoringMode;
-                    setAssessScoringMode(mode);
-                    if (mode === 'ncdc_0_3') setAssessMaxMarks('3');
-                    else if (assessMaxMarks === '3') setAssessMaxMarks('100');
-                  }}
-                  className={schoolInputCls}
-                >
-                  <option value="marks">Standard Marks (0–Max)</option>
-                  <option value="ncdc_0_3">NCDC Topic Competency Identifier (0–3)</option>
-                </select>
+          {(assessModalHasCbc ||
+            assessScoringMode === 'ncdc_0_3' ||
+            Boolean(assessEvidenceType) ||
+            Boolean(assessSubjectTopic) ||
+            Boolean(assessTopicCompetency) ||
+            assessLearningOutcomes.length > 0) && (
+            <div className="rounded-xl bg-emerald-50/50 dark:bg-emerald-950/25 border border-emerald-200/80 dark:border-emerald-800/50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+                  Uganda CBC Competency Details
+                </span>
+                <span className="text-[10px] text-slate-500">Shown only when Uganda CBC (A–E) is active</span>
               </div>
-              <div>
-                <label className={schoolLabelCls}>Evidence Approach (Triangulation)</label>
-                <select
-                  value={assessEvidenceType}
-                  onChange={(e) => setAssessEvidenceType(e.target.value)}
-                  className={schoolInputCls}
-                >
-                  <option value="">General / Mixed</option>
-                  {TRIANGULATION_EVIDENCE_TYPES.filter(Boolean).map((ev) => (
-                    <option key={ev} value={ev}>
-                      {ev}
-                    </option>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className={schoolLabelCls}>Scoring Mode</label>
+                  <select
+                    value={assessScoringMode}
+                    onChange={(e) => {
+                      const mode = e.target.value as AssessmentScoringMode;
+                      setAssessScoringMode(mode);
+                      if (mode === 'ncdc_0_3') setAssessMaxMarks('3');
+                      else if (assessMaxMarks === '3') setAssessMaxMarks('100');
+                    }}
+                    className={schoolInputCls}
+                  >
+                    <option value="marks">Standard Marks (0–Max)</option>
+                    <option value="ncdc_0_3">NCDC Topic Competency Identifier (0–3)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className={schoolLabelCls}>Evidence Approach</label>
+                  <select
+                    value={assessEvidenceType}
+                    onChange={(e) => setAssessEvidenceType(e.target.value)}
+                    className={schoolInputCls}
+                  >
+                    <option value="">General / Mixed</option>
+                    {TRIANGULATION_EVIDENCE_TYPES.filter(Boolean).map((ev) => (
+                      <option key={ev} value={ev}>
+                        {ev}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {assessScoringMode === 'ncdc_0_3' && (
+                <div className="rounded-lg bg-white/80 dark:bg-slate-900/70 border border-emerald-200/70 dark:border-emerald-800/60 px-2.5 py-1.5 text-[10px] text-emerald-900 dark:text-emerald-200 flex flex-wrap gap-x-3 gap-y-0.5">
+                  {NCDC_TOPIC_IDENTIFIERS.map((b) => (
+                    <span key={b.score}>
+                      <strong>{b.score}</strong> = {b.label}
+                    </span>
                   ))}
-                </select>
+                </div>
+              )}
+
+              <div>
+                <label className={schoolLabelCls}>Subject Topic (optional)</label>
+                <input
+                  type="text"
+                  value={assessSubjectTopic}
+                  onChange={(e) => setAssessSubjectTopic(e.target.value)}
+                  placeholder="e.g. Nature of Light & Reflection at Plane Surfaces"
+                  className={schoolInputCls}
+                />
+              </div>
+
+              <div>
+                <label className={schoolLabelCls}>Topic Competency (separate from Category)</label>
+                <textarea
+                  rows={2}
+                  value={assessTopicCompetency}
+                  onChange={(e) => setAssessTopicCompetency(e.target.value)}
+                  placeholder="e.g. The learner should investigate how objects emit or reflect light and apply reflection in everyday life."
+                  className={schoolInputCls}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className={schoolLabelCls}>Learning Outcomes (syllabus criteria)</label>
+                {assessLearningOutcomes.length > 0 && (
+                  <div className="space-y-1">
+                    {assessLearningOutcomes.map((lo, idx) => (
+                      <div
+                        key={`${idx}-${lo}`}
+                        className="flex items-start justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <span className="flex-1">{lo}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAssessLearningOutcomes((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-rose-500 hover:text-rose-700 font-bold text-[10px] shrink-0 cursor-pointer"
+                          title="Remove learning outcome"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={assessNewOutcome}
+                    onChange={(e) => setAssessNewOutcome(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const trimmed = assessNewOutcome.trim();
+                        if (trimmed && !assessLearningOutcomes.includes(trimmed)) {
+                          setAssessLearningOutcomes((prev) => [...prev, trimmed]);
+                          setAssessNewOutcome('');
+                        }
+                      }
+                    }}
+                    placeholder="Add a syllabus learning outcome (e.g. Understand how shadows are formed)"
+                    className={`${schoolInputCls} flex-1`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = assessNewOutcome.trim();
+                      if (!trimmed) return;
+                      if (!assessLearningOutcomes.includes(trimmed)) {
+                        setAssessLearningOutcomes((prev) => [...prev, trimmed]);
+                      }
+                      setAssessNewOutcome('');
+                    }}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add</span>
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -2519,7 +3286,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             )}
           </div>
 
-          {/* Diagnostic & Include toggles */}
+          {/* Diagnostic, Final Calculation & Report Card Display toggles (strictly independent) */}
           <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 p-3 space-y-2">
             <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
               <input
@@ -2544,9 +3311,25 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 onChange={(e) => setAssessIncludeInFinal(e.target.checked)}
               />
               <span className={assessIsDiagnostic ? 'opacity-50' : ''}>
-                Include in final term calculations
+                Include in Final Term Calculations
               </span>
             </label>
+            <div className="border-t border-slate-200/80 dark:border-slate-700 pt-2">
+              <label className="flex items-start gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={assessIncludeInReportCard}
+                  onChange={(e) => setAssessIncludeInReportCard(e.target.checked)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <span className="block text-blue-700 dark:text-blue-300">Include in Report Card</span>
+                  <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                    Display only — does not affect final subject average, weights, grade, or class position.
+                  </span>
+                </span>
+              </label>
+            </div>
           </div>
 
           <div>
@@ -2965,7 +3748,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       <thead>
                         <tr className="bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px]">
                           <th className="text-left px-2 py-1.5 rounded-l-lg">Subject</th>
-                          <th className="text-center px-2 py-1.5">{reportIsNursery ? 'Mark / 100' : 'Final %'}</th>
+                          <th className="text-center px-2 py-1.5">Assessments</th>
+                          <th className="text-center px-2 py-1.5">{reportIsNursery ? 'Mark / 100' : 'Mark'}</th>
                           {!reportIsNursery && (
                             <>
                               <th className="text-center px-2 py-1.5">Grade</th>
@@ -2991,7 +3775,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                                   </span>
                                 )}
                               </td>
-                              <td className="px-2 py-1.5 text-center font-bold align-top">{sr.finalPercent?.toFixed(1)}</td>
+                              <td className="px-2 py-1.5 text-center text-[10.5px] text-slate-500 align-top whitespace-nowrap">
+                                {sr.linkedAssessmentCount > 0
+                                  ? sr.calculationMode === 'weighted'
+                                    ? `${sr.linkedAssessmentCount} (W:${sr.weightCovered}%)`
+                                    : `${sr.linkedAssessmentCount} rec`
+                                  : '—'}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap">
+                                {formatFinalMark(sr)}
+                              </td>
                               {!reportIsNursery && (
                                 <>
                                   <td className="px-2 py-1.5 text-center font-black align-top">{sr.grade?.grade || '—'}</td>
@@ -3020,12 +3813,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     <div>
                       <span className="block text-[9.5px] uppercase text-slate-400">Total</span>
                       <strong className="text-sm">
-                        {reportRow.total.toFixed(1)} / {reportRow.maxTotal}
+                        {formatCleanNumber(reportRow.total)} / {reportRow.maxTotal}
                       </strong>
                     </div>
                     <div>
-                      <span className="block text-[9.5px] uppercase text-slate-400">Average</span>
-                      <strong className="text-sm">{reportRow.average.toFixed(1)}%</strong>
+                      <span className="block text-[9.5px] uppercase text-slate-400">Avg Mark</span>
+                      <strong className="text-sm">{formatRawMark(reportRow.average, 100)}</strong>
                     </div>
                     <div>
                       <span className="block text-[9.5px] uppercase text-slate-400">
@@ -3040,6 +3833,126 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       </strong>
                     </div>
                   </div>
+
+                  {/* Separate section: Selected Individual Assessments (display-only selection, independent of final averages above) */}
+                  {(() => {
+                    const groupedSelected = groupReportCardAssessments(reportCardAssessments)
+                      .map((period) => ({
+                        ...period,
+                        categories: period.categories
+                          .map((cat) => ({
+                            ...cat,
+                            items: cat.assessments.flatMap((assess) =>
+                              reportRow.subjectResults
+                                .map((sr) => ({ sr, assess, cell: sr.byAssessment[assess.id] }))
+                                .filter((x) => Boolean(x.cell))
+                            ),
+                          }))
+                          .filter((cat) => cat.items.length > 0),
+                      }))
+                      .filter((p) => p.categories.length > 0);
+
+                    if (groupedSelected.length === 0) return null;
+                    return (
+                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div>
+                          <h5 className="text-[10.5px] font-black uppercase text-[#0E6A33] dark:text-emerald-400">
+                            Selected Assessment &amp; Examination Results
+                          </h5>
+                          <p className="text-[9.5px] text-slate-500">
+                            Individual assessments chosen for display on this report card (final averages &amp; positions above are calculated separately).
+                          </p>
+                        </div>
+                        {groupedSelected.map((period) => (
+                          <div key={period.periodKey} className="space-y-1.5">
+                            <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-[10px] font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                              {period.periodLabel}
+                            </div>
+                            {period.categories.map((cat) => (
+                              <div key={cat.category} className="space-y-1">
+                                <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 px-1">
+                                  {cat.category}
+                                </p>
+                                <div className="overflow-x-auto">
+                                  <table className="w-full text-[10.5px] border-collapse">
+                                    <thead>
+                                      <tr className="text-slate-500 border-b border-slate-200 dark:border-slate-700">
+                                        <th className="text-left px-1.5 py-1">Subject</th>
+                                        <th className="text-left px-1.5 py-1">Assessment</th>
+                                        <th className="text-center px-1.5 py-1">Mark</th>
+                                        <th className="text-left px-1.5 py-1">
+                                          {reportIsCbc ? 'Achievement / Details' : 'Grade / Remark'}
+                                        </th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                      {cat.items.map(({ sr, assess, cell }) => {
+                                        if (!cell) return null;
+                                        const is03 =
+                                          reportIsCbc &&
+                                          (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3);
+                                        const ncdcBand = is03 ? resolveNcdcIdentifier(cell.rawScore) : null;
+                                        const cellBand = resolveGrade(cell.percent, reportRow.scale.bands);
+                                        const ev = cell.evidenceTypeOverride || assess.evidenceType || '';
+                                        return (
+                                          <tr key={`${sr.subject}-${assess.id}`}>
+                                            <td className="px-1.5 py-1 font-semibold align-top">{sr.subject}</td>
+                                            <td className="px-1.5 py-1 align-top">
+                                              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                                {assess.name}
+                                              </span>
+                                              {reportIsCbc && assess.subjectTopic && (
+                                                <span className="block text-[9.5px] text-slate-500">
+                                                  Topic: {assess.subjectTopic}
+                                                </span>
+                                              )}
+                                              {reportIsCbc && assess.topicCompetency && (
+                                                <span className="block text-[9.5px] text-slate-500">
+                                                  Competency: {assess.topicCompetency}
+                                                </span>
+                                              )}
+                                              {reportIsCbc &&
+                                                assess.learningOutcomes &&
+                                                assess.learningOutcomes.length > 0 && (
+                                                  <span className="block text-[9.5px] text-emerald-700 dark:text-emerald-400">
+                                                    Outcomes achieved: {cell.achievedOutcomes?.length ?? 0}/
+                                                    {assess.learningOutcomes.length}
+                                                  </span>
+                                                )}
+                                              {reportIsCbc && ev && (
+                                                <span className="block text-[9.5px] text-indigo-600 dark:text-indigo-400">
+                                                  Evidence: {ev}
+                                                </span>
+                                              )}
+                                              {cell.teacherRemark && (
+                                                <span className="block text-[9.5px] text-slate-500 italic">
+                                                  Feedback: {cell.teacherRemark}
+                                                </span>
+                                              )}
+                                            </td>
+                                            <td className="px-1.5 py-1 text-center font-bold align-top whitespace-nowrap">
+                                              {formatRawMark(cell.rawScore, cell.maxMarks)}
+                                            </td>
+                                            <td className="px-1.5 py-1 align-top text-slate-600 dark:text-slate-300">
+                                              {ncdcBand
+                                                ? `${ncdcBand.score}/3 · ${ncdcBand.label}`
+                                                : reportIsNursery
+                                                ? cellBand.remark
+                                                : `${cellBand.grade} · ${cellBand.remark}`}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
 
                   {(reportRow.comment?.competencies || []).filter((c) => c.rating || c.comment).length > 0 && (
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
@@ -3104,9 +4017,61 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 </div>
 
             <div className="flex flex-wrap gap-2 print:hidden">
-              <button type="button" onClick={() => window.print()} className={`${schoolSecondaryBtnCls} flex-1`}>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await printSchoolReportCard({
+                    row: reportRow,
+                    totalRanked: totalRankedStudents,
+                    business,
+                    termName: effectiveTermName,
+                    academicYear: selectedYear === 'all' ? '' : selectedYear,
+                    weightedMode: weighting.weightedEnabled,
+                    reportCardAssessments,
+                  });
+                  showToast(
+                    res.message ||
+                      (res.mode === 'thermal' ? 'Sent to thermal printer.' : 'Opened report card print preview.')
+                  );
+                }}
+                className={`${schoolSecondaryBtnCls} flex-1`}
+              >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Print</span>
+                <span>{connectedThermalPrinter ? 'Print (Thermal)' : 'Print Report'}</span>
+              </button>
+              {connectedThermalPrinter && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await printSchoolReportCard({
+                      row: reportRow,
+                      totalRanked: totalRankedStudents,
+                      business,
+                      termName: effectiveTermName,
+                      academicYear: selectedYear === 'all' ? '' : selectedYear,
+                      weightedMode: weighting.weightedEnabled,
+                      reportCardAssessments,
+                      forceSystemPrint: true,
+                    });
+                    showToast(res.message || 'Opened A4 print preview.');
+                  }}
+                  className={schoolSecondaryBtnCls}
+                  title="Print only this report card on A4 / system printer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>A4 Print</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAppSettings(StorageService.getSettings());
+                  setPrinterModalOpen(true);
+                }}
+                className={schoolSecondaryBtnCls}
+                title="Connect or switch thermal / USB / Bluetooth / LAN printer"
+              >
+                <Settings2 className="w-3.5 h-3.5" />
               </button>
               <button
                 type="button"
@@ -3118,6 +4083,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     weightedMode: weighting.weightedEnabled,
                     filenameSuffix: reportRow.student.title,
+                    reportCardAssessments,
                   });
                   showToast(res.success ? 'Report card PDF saved!' : res.message || 'Could not save PDF.');
                 }}
@@ -3134,6 +4100,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     termName: effectiveTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     filenameSuffix: reportRow.student.title,
+                    reportCardAssessments,
                   });
                   showToast(res.success ? 'Report card Excel saved!' : res.message || 'Could not save Excel.');
                 }}
@@ -3149,10 +4116,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           );
         })()}
 
-      {/* Individual Assessment Breakdown Modal */}
+      {/* Individual Assessment Breakdown / Internal CBC Progress Report Modal */}
       <SchoolModal
         open={Boolean(individualRow)}
-        title="Individual Assessment Report"
+        title={
+          individualRow && isCbcScale(individualRow.scale)
+            ? 'Internal CBC Progress Report'
+            : 'Individual Assessment Report'
+        }
         subtitle={individualRow ? `${individualRow.student.title} · ${effectiveTermName} · ${activeYearLabel}` : ''}
         maxWidthClass="max-w-2xl"
         onClose={() => setIndividualStudentId(null)}
@@ -3165,8 +4136,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   <tr className="bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px]">
                     <th className="text-left px-2.5 py-2">Subject</th>
                     <th className="text-left px-2.5 py-2">Assessment</th>
-                    <th className="text-center px-2 py-2">Raw / Max</th>
-                    <th className="text-center px-2 py-2">%</th>
+                    <th className="text-center px-2 py-2">Mark / Max</th>
                     <th className="text-center px-2 py-2">Wt%</th>
                     <th className="text-left px-2.5 py-2">
                       {individualRow.scale.numericOnly ? 'Remark' : 'Grade / Remark'}
@@ -3174,83 +4144,139 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {individualRow.subjectResults.map((sr) => {
-                    const entries = termAllAssessments
-                      .map((a) => ({ assess: a, cell: sr.byAssessment[a.id] }))
-                      .filter((x) => Boolean(x.cell));
-                    if (entries.length === 0) return null;
-                    return (
-                      <React.Fragment key={sr.subject}>
-                        {entries.map(({ assess, cell }) => {
-                          if (!cell) return null;
-                          const band = resolveGrade(cell.percent, individualRow.scale.bands);
-                          const rowIsCbc = isCbcScale(individualRow.scale);
-                          const is03 = rowIsCbc && (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3);
-                          return (
-                            <tr key={`${sr.subject}-${assess.id}`}>
-                              <td className="px-2.5 py-1.5 font-semibold align-top">{sr.subject}</td>
-                              <td className="px-2.5 py-1.5 align-top">
-                                <span>{assess.name}</span>
-                                {assess.isDiagnostic && (
-                                  <span className="ml-1 text-[10px] font-bold text-amber-600">(Diag)</span>
-                                )}
-                                {rowIsCbc && assess.evidenceType && (
-                                  <span className="block text-[9.5px] text-indigo-600 dark:text-indigo-400 font-semibold">
-                                    {assess.evidenceType}
-                                  </span>
-                                )}
-                                {cell.teacherRemark && (
-                                  <span className="block text-[10px] text-slate-500 italic">
-                                    {rowIsCbc ? 'Feedback: ' : 'Remark: '}
-                                    {cell.teacherRemark}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-2 py-1.5 text-center font-bold align-top">
-                                {cell.rawScore} / {cell.maxMarks}
-                                {is03 && (
-                                  <span className="block text-[9.5px] text-emerald-700 dark:text-emerald-400 font-semibold">
-                                    {resolveNcdcIdentifier(cell.rawScore).shortLabel}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-2 py-1.5 text-center align-top">{cell.percent.toFixed(1)}%</td>
-                              <td className="px-2 py-1.5 text-center align-top">
-                                {cell.includedInFinal ? `${assess.contributionPercent || '—'}` : 'Excl'}
-                              </td>
-                              <td className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300 align-top">
-                                {individualRow.scale.numericOnly
-                                  ? band.remark
-                                  : `${band.grade} · ${band.remark}`}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        <tr className="bg-slate-50 dark:bg-slate-900 font-bold">
-                          <td colSpan={3} className="px-2.5 py-1.5">
-                            {sr.subject} Final
-                          </td>
-                          <td className="px-2 py-1.5 text-center">
-                            {sr.finalPercent !== null ? `${sr.finalPercent.toFixed(1)}%` : '—'}
-                          </td>
-                          <td className="px-2 py-1.5 text-center text-[10px] text-slate-400">
-                            {sr.calculationMode === 'weighted' ? `${sr.weightCovered}%` : 'avg'}
-                          </td>
-                          <td className="px-2.5 py-1.5 text-[#0E6A33] dark:text-emerald-400">
-                            {individualRow.scale.numericOnly
-                              ? sr.grade?.remark || '—'
-                              : !scaleUsesPoints(individualRow.scale)
-                              ? sr.grade
-                                ? `${sr.grade.grade} · ${sr.grade.remark}`
-                                : '—'
-                              : sr.grade
-                              ? `${sr.grade.grade} (${sr.grade.points} pt)`
-                              : '—'}
-                          </td>
-                        </tr>
-                      </React.Fragment>
-                    );
-                  })}
+                  {individualRow.subjectResults.every(
+                    (sr) => termAllAssessments.filter((a) => Boolean(sr.byAssessment[a.id])).length === 0
+                  ) ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-6 text-center text-xs text-slate-500">
+                        No assessments recorded for this learner in {effectiveTermName} ({activeYearLabel}).
+                      </td>
+                    </tr>
+                  ) : (
+                    individualRow.subjectResults.map((sr) => {
+                      const entries = termAllAssessments
+                        .map((a) => ({ assess: a, cell: sr.byAssessment[a.id] }))
+                        .filter((x) => Boolean(x.cell));
+                      if (entries.length === 0) return null;
+                      return (
+                        <React.Fragment key={sr.subject}>
+                          {entries.map(({ assess, cell }) => {
+                            if (!cell) return null;
+                            const band = resolveGrade(cell.percent, individualRow.scale.bands);
+                            const rowIsCbc = isCbcScale(individualRow.scale);
+                            const is03 = rowIsCbc && (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3);
+                            const ncdcBand = is03 ? resolveNcdcIdentifier(cell.rawScore) : null;
+                            const ev = cell.evidenceTypeOverride || assess.evidenceType || '';
+                            const achievedSet = new Set(cell.achievedOutcomes || []);
+                            return (
+                              <tr key={`${sr.subject}-${assess.id}`}>
+                                <td className="px-2.5 py-1.5 font-semibold align-top">{sr.subject}</td>
+                                <td className="px-2.5 py-1.5 align-top space-y-0.5">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <span className="font-semibold">{assess.name}</span>
+                                    {assess.isDiagnostic && (
+                                      <span className="text-[9.5px] font-bold text-amber-600">(Diag)</span>
+                                    )}
+                                    <span
+                                      className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
+                                        assess.includeInReportCard
+                                          ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300'
+                                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                                      }`}
+                                    >
+                                      {assess.includeInReportCard ? 'On Report' : 'Hidden'}
+                                    </span>
+                                  </div>
+                                  {rowIsCbc && assess.subjectTopic && (
+                                    <span className="block text-[9.5px] text-slate-600 dark:text-slate-300">
+                                      <strong>Topic:</strong> {assess.subjectTopic}
+                                    </span>
+                                  )}
+                                  {rowIsCbc && assess.topicCompetency && (
+                                    <span className="block text-[9.5px] text-slate-600 dark:text-slate-300">
+                                      <strong>Competency:</strong> {assess.topicCompetency}
+                                    </span>
+                                  )}
+                                  {rowIsCbc && ev && (
+                                    <span className="block text-[9.5px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                                      Evidence: {ev}
+                                    </span>
+                                  )}
+                                  {rowIsCbc && assess.learningOutcomes && assess.learningOutcomes.length > 0 && (
+                                    <div className="text-[9.5px] text-slate-600 dark:text-slate-300 pt-0.5">
+                                      <strong>
+                                        Learning Outcomes ({achievedSet.size}/{assess.learningOutcomes.length}):
+                                      </strong>
+                                      <ul className="space-y-0.5 mt-0.5">
+                                        {assess.learningOutcomes.map((lo, idx) => (
+                                          <li key={`${idx}-${lo}`}>
+                                            <span className={achievedSet.has(lo) ? 'text-emerald-600 font-bold' : 'text-slate-400'}>
+                                              {achievedSet.has(lo) ? '✓ ' : '○ '}
+                                            </span>
+                                            <span>{lo}</span>
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+                                  {cell.teacherRemark && (
+                                    <span className="block text-[10px] text-slate-500 italic">
+                                      {rowIsCbc ? 'Feedback: ' : 'Remark: '}
+                                      {cell.teacherRemark}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap">
+                                  {formatRawMark(cell.rawScore, cell.maxMarks)}
+                                  {ncdcBand && (
+                                    <span className="block text-[9.5px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                                      {ncdcBand.label}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-2 py-1.5 text-center align-top">
+                                  {cell.includedInFinal ? `${assess.contributionPercent || '—'}` : 'Excl'}
+                                </td>
+                                <td className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300 align-top">
+                                  {ncdcBand
+                                    ? `${ncdcBand.score}/3 · ${ncdcBand.shortLabel}`
+                                    : individualRow.scale.numericOnly
+                                    ? band.remark
+                                    : `${band.grade} · ${band.remark}`}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          <tr className="bg-slate-50 dark:bg-slate-900 font-bold">
+                            <td colSpan={2} className="px-2.5 py-1.5">
+                              {sr.subject} Final
+                            </td>
+                            <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                              {formatFinalMark(sr)}
+                            </td>
+                            <td className="px-2 py-1.5 text-center text-[10px] text-slate-400">
+                              {sr.linkedAssessmentCount > 0
+                                ? sr.calculationMode === 'weighted'
+                                  ? `${sr.weightCovered}%`
+                                  : `${sr.linkedAssessmentCount} rec`
+                                : '—'}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-[#0E6A33] dark:text-emerald-400">
+                              {individualRow.scale.numericOnly
+                                ? sr.grade?.remark || '—'
+                                : !scaleUsesPoints(individualRow.scale)
+                                ? sr.grade
+                                  ? `${sr.grade.grade} · ${sr.grade.remark}`
+                                  : '—'
+                                : sr.grade
+                                ? `${sr.grade.grade} (${sr.grade.points} pt)`
+                                : '—'}
+                            </td>
+                          </tr>
+                        </React.Fragment>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -3433,6 +4459,293 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             </button>
           </div>
         </div>
+      </SchoolModal>
+
+      {/* Select Assessments for Report Cards Modal */}
+      <SchoolModal
+        open={reportSelectOpen}
+        title="Select Assessments for Report Cards"
+        subtitle={`${effectiveTermName} · ${activeYearLabel} · Display only (does not affect final calculations)`}
+        maxWidthClass="max-w-xl"
+        onClose={() => setReportSelectOpen(false)}
+      >
+        <div className="space-y-3">
+          <div className="rounded-xl bg-blue-50/70 dark:bg-blue-950/35 border border-blue-200/80 dark:border-blue-800/60 px-3 py-2 text-[11px] text-blue-900 dark:text-blue-200">
+            Choose which assessments and examinations appear in the <strong>Selected Assessment Results</strong> section on learner report cards (preview, print, PDF, and Excel). Final subject averages, grades, and class positions are calculated separately using <em>Include in Final Term Calculations</em>.
+          </div>
+
+          {termAllAssessments.length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-6">
+              No assessments or saved marks found for {effectiveTermName} ({activeYearLabel}).
+            </p>
+          ) : (
+            <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
+              {groupReportCardAssessments(termAllAssessments).map((period) => (
+                <div key={period.periodKey} className="space-y-1.5">
+                  <div className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10.5px] font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                    {period.periodLabel}
+                  </div>
+                  <div className="space-y-1.5">
+                    {period.categories.flatMap((cat) =>
+                      cat.assessments.map((assess) => (
+                        <label
+                          key={assess.id}
+                          className={`flex items-start gap-2.5 px-3 py-2 rounded-xl border transition cursor-pointer ${
+                            assess.includeInReportCard
+                              ? 'bg-blue-50/60 dark:bg-blue-950/30 border-blue-300 dark:border-blue-700'
+                              : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={assess.includeInReportCard}
+                            onChange={() => handleToggleIncludeInReportCard(assess)}
+                            className="mt-0.5"
+                          />
+                          <div className="flex-1 min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-extrabold text-slate-900 dark:text-white">
+                                {assess.name}
+                              </span>
+                              <SchoolBadge label={cat.category} tone="indigo" />
+                              <SchoolBadge label={`Max ${assess.maxMarks}`} tone="slate" />
+                              {assess.isCustomExamType ? (
+                                <SchoolBadge label="Custom Exam" tone="emerald" />
+                              ) : (
+                                assess.isLegacyVirtual && <SchoolBadge label="Standard Exam" tone="cyan" />
+                              )}
+                            </div>
+                            <p className="text-[10.5px] text-slate-500">
+                              {assess.isDiagnostic
+                                ? 'Diagnostic (excluded from final marks)'
+                                : assess.includeInFinal
+                                ? `Counts in final calculations${assess.contributionPercent > 0 ? ` (${assess.contributionPercent}%)` : ''}`
+                                : 'Excluded from final calculations'}
+                            </p>
+                          </div>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+              {reportCardAssessments.length} of {termAllAssessments.length} selected for report cards
+            </span>
+            <button type="button" onClick={() => setReportSelectOpen(false)} className={schoolPrimaryBtnCls}>
+              Done
+            </button>
+          </div>
+        </div>
+      </SchoolModal>
+
+      {/* Custom Examination Type Add/Edit Modal */}
+      <SchoolModal
+        open={examTypeModalOpen}
+        title={editingExamTypeId ? 'Edit Custom Exam Type' : 'Add Custom Exam Type'}
+        subtitle="Appears automatically in the Enter Marks examination dropdown"
+        maxWidthClass="max-w-lg"
+        onClose={() => setExamTypeModalOpen(false)}
+      >
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="sm:col-span-2">
+              <label className={schoolLabelCls}>Examination Type Name</label>
+              <input
+                type="text"
+                value={etName}
+                onChange={(e) => setEtName(e.target.value)}
+                placeholder="e.g., Mock Examination, Weekly Test, Pre-Mock"
+                className={schoolInputCls}
+              />
+            </div>
+            <div>
+              <label className={schoolLabelCls}>Max Marks</label>
+              <input
+                type="number"
+                min={1}
+                step="any"
+                value={etMaxMarks}
+                onChange={(e) => setEtMaxMarks(e.target.value)}
+                placeholder="100"
+                className={schoolInputCls}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className={schoolLabelCls}>Applicable Classes</label>
+            <div className="flex items-center gap-3 text-xs">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  checked={etAllClasses}
+                  onChange={() => setEtAllClasses(true)}
+                />
+                <span>All Classes</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  checked={!etAllClasses}
+                  onChange={() => setEtAllClasses(false)}
+                />
+                <span>Selected Classes</span>
+              </label>
+            </div>
+            {!etAllClasses && (
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {classes.map((c) => {
+                  const active = etClassIds.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() =>
+                        setEtClassIds((prev) =>
+                          prev.includes(c.id) ? prev.filter((id) => id !== c.id) : [...prev, c.id]
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                        active
+                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {c.title}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className={schoolLabelCls}>Applicable Subjects</label>
+            <div className="flex items-center gap-3 text-xs">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  checked={etAllSubjects}
+                  onChange={() => setEtAllSubjects(true)}
+                />
+                <span>All Subjects</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="radio"
+                  checked={!etAllSubjects}
+                  onChange={() => setEtAllSubjects(false)}
+                />
+                <span>Selected Subjects</span>
+              </label>
+            </div>
+            {!etAllSubjects && (
+              <div className="flex flex-wrap gap-1.5 pt-1 max-h-32 overflow-y-auto">
+                {allSubjects.map((s) => {
+                  const active = etSubjectNames.includes(s.name);
+                  return (
+                    <button
+                      key={s.name}
+                      type="button"
+                      onClick={() =>
+                        setEtSubjectNames((prev) =>
+                          prev.includes(s.name) ? prev.filter((n) => n !== s.name) : [...prev, s.name]
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                        active
+                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {s.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+            <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer text-xs">
+              <input
+                type="checkbox"
+                checked={etIncludeInFinal}
+                onChange={(e) => setEtIncludeInFinal(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900 dark:text-white">Include in Final Calculation</strong>
+                <span className="text-[10.5px] text-slate-500">Counts toward subject average &amp; grade</span>
+              </span>
+            </label>
+            <label className="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer text-xs">
+              <input
+                type="checkbox"
+                checked={etIncludeInReportCard}
+                onChange={(e) => setEtIncludeInReportCard(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="block text-slate-900 dark:text-white">Show on Report Card</strong>
+                <span className="text-[10.5px] text-slate-500">Independent of final calculation</span>
+              </span>
+            </label>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={etIsActive}
+              onChange={(e) => setEtIsActive(e.target.checked)}
+            />
+            <span>Active (visible in Enter Marks dropdown)</span>
+          </label>
+
+          <div>
+            <label className={schoolLabelCls}>Notes (Optional)</label>
+            <input
+              type="text"
+              value={etNotes}
+              onChange={(e) => setEtNotes(e.target.value)}
+              placeholder="Optional description for teachers"
+              className={schoolInputCls}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button type="button" onClick={() => setExamTypeModalOpen(false)} className={schoolSecondaryBtnCls}>
+              Cancel
+            </button>
+            <button type="button" onClick={handleSaveExamType} className={schoolPrimaryBtnCls}>
+              <Save className="w-3.5 h-3.5" />
+              <span>{editingExamTypeId ? 'Save Changes' : 'Create Exam Type'}</span>
+            </button>
+          </div>
+        </div>
+      </SchoolModal>
+
+      {/* Thermal / USB / Bluetooth / Network Printer Settings Modal */}
+      <SchoolModal
+        open={printerModalOpen}
+        title="Printer Settings"
+        subtitle="Connect Bluetooth, USB, Wi-Fi or Ethernet printers for report card printing"
+        maxWidthClass="max-w-lg"
+        onClose={() => setPrinterModalOpen(false)}
+      >
+        <BluetoothPrinterSettings
+          settings={appSettings}
+          onUpdateSettings={(next) => setAppSettings(next)}
+          onConnected={() => {
+            setAppSettings(StorageService.getSettings());
+            setPrinterModalOpen(false);
+          }}
+        />
       </SchoolModal>
 
       <ConfirmActionModal
