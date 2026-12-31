@@ -87,6 +87,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [isLanguageModalOpen, setIsLanguageModalOpen] = useState(false);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalNotice, setAuthModalNotice] = useState<string | null>(null);
+  const [authModalOpenSignInDirectly, setAuthModalOpenSignInDirectly] = useState(false);
   const [authUser, setAuthUser] = useState<BrivuUser | null>(() =>
     BrivuAuthService.getCurrentUser()
   );
@@ -171,8 +172,10 @@ export const Header: React.FC<HeaderProps> = ({
       setToastMsg('Your session expired. Please sign in again.');
       setTimeout(() => setToastMsg(null), 4000);
     };
-    const handleOpenAuthEvent = () => {
-      setAuthModalNotice(null);
+    const handleOpenAuthEvent = (e: Event) => {
+      const detail = (e as CustomEvent<any>)?.detail;
+      setAuthModalNotice(typeof detail?.notice === 'string' && detail.notice.trim() ? detail.notice : null);
+      setAuthModalOpenSignInDirectly(Boolean(detail?.openSignInDirectly));
       setIsAuthModalOpen(true);
     };
     window.addEventListener('brivu_auth_changed', handleUserUpdate);
@@ -1186,6 +1189,7 @@ export const Header: React.FC<HeaderProps> = ({
         onClose={() => {
           setIsAuthModalOpen(false);
           setAuthModalNotice(null);
+          setAuthModalOpenSignInDirectly(false);
         }}
         onUserChange={(usr) => {
           setAuthUser(usr);
@@ -1196,6 +1200,7 @@ export const Header: React.FC<HeaderProps> = ({
         }}
         onNavigate={onNavigate}
         initialNotice={authModalNotice}
+        openSignInDirectly={authModalOpenSignInDirectly}
       />
 
       <ConfirmActionModal

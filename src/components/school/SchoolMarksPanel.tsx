@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Award,
+  BookOpen,
   BookOpenCheck,
   Calculator,
   CheckCircle2,
@@ -38,15 +39,25 @@ import {
 import { resolveTermAcademicYear } from './schoolTermService';
 import {
   ASSESSMENT_CATEGORIES,
+  AssessmentScoringMode,
+  CBC_20_80_CATEGORY_WEIGHTS,
+  CBC_EXTRA_ASSESSMENT_CATEGORIES,
   COMPETENCY_RATINGS,
   CompetencyEntry,
   CompetencyRating,
   CustomAssessment,
+  DEFAULT_CBC_GENERIC_SKILLS,
   EDUCATION_LEVELS,
   EducationLevel,
   GradeBand,
+  GradingScaleConfig,
+  GradingScaleKind,
   LEGACY_EXAM_TYPES,
+  NCDC_TOPIC_IDENTIFIERS,
   SCALE_PRESETS,
+  STANDARD_ASSESSMENT_CATEGORIES,
+  TRIANGULATION_EVIDENCE_TYPES,
+  UGANDA_CBC_AE_SCALE,
   WeightingConfig,
   assessmentAppliesToClass,
   assessmentAppliesToSubject,
@@ -57,12 +68,16 @@ import {
   getAssessmentWeightValidation,
   getDefaultCompetenciesForLevel,
   inferEducationLevel,
+  isCbcScale,
   parseCustomAssessment,
   parseStudentComment,
   parseWeightingConfig,
   resolveDefaultScale,
   resolveGrade,
+  resolveNcdcIdentifier,
+  resolveScaleForClassOrLevel,
   resolveScaleForLevel,
+  scaleUsesPoints,
 } from './schoolGradingUtils';
 import {
   downloadConsolidatedClassPdf,
@@ -91,7 +106,7 @@ interface SchoolMarksPanelProps extends SchoolModuleProps {
 
 type MarksTab = 'entry' | 'assessments' | 'consolidated' | 'reports' | 'subjects' | 'grading';
 type ReportMode = 'cards' | 'individual' | 'consolidated';
-type ScaleScopeKey = 'default' | EducationLevel;
+type ScaleScopeKey = 'default' | EducationLevel | `class:${string}`;
 
 const LEGACY_PREFIX = 'legacy::';
 
@@ -196,6 +211,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const [assessAllSubjects, setAssessAllSubjects] = useState(true);
   const [assessSubjectNames, setAssessSubjectNames] = useState<string[]>([]);
   const [assessMaxMarks, setAssessMaxMarks] = useState('100');
+  const [assessScoringMode, setAssessScoringMode] = useState<AssessmentScoringMode>('marks');
+  const [assessEvidenceType, setAssessEvidenceType] = useState<string>('');
   const [assessDate, setAssessDate] = useState(todayIsoDate());
   const [assessWeight, setAssessWeight] = useState('0');
   const [assessIsDiagnostic, setAssessIsDiagnostic] = useState(false);
@@ -206,11 +223,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const [scaleModalOpen, setScaleModalOpen] = useState(false);
   const [scaleDraftName, setScaleDraftName] = useState('');
   const [scaleDraftNumericOnly, setScaleDraftNumericOnly] = useState(false);
+  const [scaleDraftHidePoints, setScaleDraftHidePoints] = useState(false);
+  const [scaleDraftKind, setScaleDraftKind] = useState<GradingScaleKind>('standard');
   const [scaleDraftBands, setScaleDraftBands] = useState<GradeBand[]>([]);
 
-  // Report & Individual modals
+  // Report, Individual & CBC Guidelines modals
   const [reportStudentId, setReportStudentId] = useState<string | null>(null);
   const [individualStudentId, setIndividualStudentId] = useState<string | null>(null);
+  const [cbcGuideOpen, setCbcGuideOpen] = useState(false);
 
   // Comments & Competencies modal
   const [commentStudentId, setCommentStudentId] = useState<string | null>(null);
@@ -244,13 +264,77 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   // Helper to resolve a student's class ID, education level, and scale
   const getStudentLevelAndScale = (stu: SectorRecord) => {
     const classLabel = (stu.subtitle || '').trim();
-    const matchedCls = classes.find((c) =>
-      classLabel.toLowerCase().includes(c.title.trim().toLowerCase())
-    );
+    const matchedCls = classes.find((c) => {
+      const cleanTitle = c.title.trim().toLowerCase();
+      const normTitle = normalizeClassName(c).trim().toLowerCase();
+      const target = classLabel.toLowerCase();
+      return target === cleanTitle || target === normTitle || target.includes(cleanTitle);
+    });
     const level = inferEducationLevel(classLabel, weighting.classLevelOverrides, matchedCls?.id);
-    const scale = resolveScaleForLevel(level, scaleRecords);
+    const scale = resolveScaleForClassOrLevel({
+      level,
+      scaleRecords,
+      classId: matchedCls?.id,
+      classLabel,
+    });
     return { level, scale, matchedCls };
   };
+
+  // Detect whether Uganda CBC (A–E) is actively configured in the school / current filter / modal selection
+  const anySchoolScaleIsCbc = useMemo(() => {
+    if (isCbcScale(resolveDefaultScale(scaleRecords))) return true;
+    if (
+      (['nursery', 'primary', 'secondary'] as EducationLevel[]).some((lvl) =>
+        isCbcScale(resolveScaleForLevel(lvl, scaleRecords))
+      )
+    ) {
+      return true;
+    }
+    return classes.some((cls) => {
+      const lvl = inferEducationLevel(cls.title, weighting.classLevelOverrides, cls.id);
+      return isCbcScale(
+        resolveScaleForClassOrLevel({
+          level: lvl,
+          scaleRecords,
+          classId: cls.id,
+          classLabel: cls.title,
+        })
+      );
+    });
+  }, [scaleRecords, classes, weighting.classLevelOverrides]);
+
+  const activeContextHasCbc = useMemo(() => {
+    if (selectedClassKey !== 'all' && selectedClassObj) {
+      const lvl = inferEducationLevel(selectedClassObj.title, weighting.classLevelOverrides, selectedClassObj.id);
+      return isCbcScale(
+        resolveScaleForClassOrLevel({
+          level: lvl,
+          scaleRecords,
+          classId: selectedClassObj.id,
+          classLabel: selectedClassObj.title,
+        })
+      );
+    }
+    return anySchoolScaleIsCbc;
+  }, [selectedClassKey, selectedClassObj, weighting.classLevelOverrides, scaleRecords, anySchoolScaleIsCbc]);
+
+  const assessModalHasCbc = useMemo(() => {
+    if (!assessAllClasses && assessClassIds.length > 0) {
+      return assessClassIds.some((cid) => {
+        const cls = classes.find((c) => c.id === cid);
+        const lvl = inferEducationLevel(cls?.title, weighting.classLevelOverrides, cid);
+        return isCbcScale(
+          resolveScaleForClassOrLevel({
+            level: lvl,
+            scaleRecords,
+            classId: cid,
+            classLabel: cls?.title,
+          })
+        );
+      });
+    }
+    return anySchoolScaleIsCbc;
+  }, [assessAllClasses, assessClassIds, classes, weighting.classLevelOverrides, scaleRecords, anySchoolScaleIsCbc]);
 
   // Custom assessments for active term & year
   const termCustomAssessments = useMemo(() => {
@@ -286,6 +370,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     : selectedEntryAssessment?.category || LEGACY_EXAM_TYPES[0];
 
   const entryMaxMarks = selectedEntryAssessment?.maxMarks || 100;
+  const isNcdc03Entry = Boolean(
+    selectedEntryAssessment &&
+      (selectedEntryAssessment.scoringMode === 'ncdc_0_3' || selectedEntryAssessment.maxMarks === 3)
+  );
 
   const entryScopeWarning = useMemo(() => {
     if (!selectedEntryAssessment) return null;
@@ -445,8 +533,9 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       if (!Number.isFinite(rawScore)) continue;
 
       const percent = Math.min(100, Math.max(0, Math.round((rawScore / entryMaxMarks) * 1000) / 10));
-      const { level, scale } = getStudentLevelAndScale(stu);
+      const { level, scale, matchedCls } = getStudentLevelAndScale(stu);
       const band = resolveGrade(percent, scale.bands);
+      const usesPoints = scaleUsesPoints(scale);
       const customRemark = remarkDraft !== undefined ? remarkDraft.trim() : existing?.schoolMeta?.teacherRemark || '';
       const displayLabel = selectedEntryAssessment ? selectedEntryAssessment.name : selectedLegacyExamType;
 
@@ -475,11 +564,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           includeInFinal: selectedEntryAssessment ? selectedEntryAssessment.includeInFinal && !selectedEntryAssessment.isDiagnostic : true,
           isDiagnostic: selectedEntryAssessment ? selectedEntryAssessment.isDiagnostic : false,
           grade: scale.numericOnly ? `${percent.toFixed(0)}/100` : band.grade,
-          points: band.points,
+          points: usesPoints ? band.points : undefined,
           remark: band.remark,
+          descriptor: band.descriptor || undefined,
           teacherRemark: customRemark || undefined,
           scaleName: scale.name,
           educationLevel: level,
+          classId: matchedCls?.id,
         },
         createdAt: existing?.createdAt,
       });
@@ -526,6 +617,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setEditingAssessId(null);
     setAssessName('');
     setAssessCategory('Coursework');
+    setAssessScoringMode('marks');
+    setAssessEvidenceType('');
     setAssessYear(selectedYear === 'all' ? defaultTermYear : selectedYear);
     setAssessTermId(effectiveTermId);
     setAssessAllClasses(selectedClassKey === 'all');
@@ -546,6 +639,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setEditingAssessId(a.id);
     setAssessName(a.name);
     setAssessCategory(String(a.category));
+    setAssessScoringMode(a.scoringMode || (a.maxMarks === 3 ? 'ncdc_0_3' : 'marks'));
+    setAssessEvidenceType(a.evidenceType || '');
     setAssessYear(a.academicYear || defaultTermYear);
     setAssessTermId(a.termId || effectiveTermId);
     setAssessAllClasses(a.allClasses);
@@ -575,7 +670,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       showToast('Select at least one subject or choose All Subjects.');
       return;
     }
-    const maxM = Math.max(1, Number(assessMaxMarks) || 100);
+    const maxM = assessScoringMode === 'ncdc_0_3' ? 3 : Math.max(1, Number(assessMaxMarks) || 100);
     const weightNum = assessIsDiagnostic || !assessIncludeInFinal ? 0 : Math.min(100, Math.max(0, Number(assessWeight) || 0));
     const termNameForAssess = terms.find((t) => t.id === assessTermId)?.name || effectiveTermName;
     const selectedClassNames = classes
@@ -600,6 +695,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         notes: assessNotes.trim() || undefined,
         schoolMeta: {
           category: assessCategory,
+          scoringMode: assessScoringMode,
+          evidenceType: assessEvidenceType || undefined,
           academicYear: assessYear,
           termId: assessTermId,
           termName: termNameForAssess,
@@ -628,37 +725,104 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     reload();
   };
 
-  // Grading scale resolution for selected scope tab (independent per level)
+  // Grading scale resolution for selected scope tab (independent per level or class)
+  const scopedClassObj = useMemo(() => {
+    if (!scaleScope.startsWith('class:')) return undefined;
+    const cid = scaleScope.slice(6);
+    return classes.find((c) => c.id === cid);
+  }, [scaleScope, classes]);
+
   const currentScopeScale = useMemo(() => {
     if (scaleScope === 'default') return resolveDefaultScale(scaleRecords);
-    return resolveScaleForLevel(scaleScope, scaleRecords);
-  }, [scaleScope, scaleRecords]);
+    if (scaleScope.startsWith('class:')) {
+      const cid = scaleScope.slice(6);
+      const lvl = inferEducationLevel(scopedClassObj?.title, weighting.classLevelOverrides, cid);
+      return resolveScaleForClassOrLevel({
+        level: lvl,
+        scaleRecords,
+        classId: cid,
+        classLabel: scopedClassObj?.title,
+      });
+    }
+    return resolveScaleForLevel(scaleScope as EducationLevel, scaleRecords);
+  }, [scaleScope, scaleRecords, scopedClassObj, weighting.classLevelOverrides]);
 
   const scopeScaleRecord = useMemo(() => {
     if (scaleScope === 'default') {
-      return scaleRecords.find((r) => !r.schoolMeta?.educationLevel || r.schoolMeta?.educationLevel === 'default') || null;
+      return (
+        scaleRecords.find(
+          (r) =>
+            (!r.schoolMeta?.educationLevel || r.schoolMeta?.educationLevel === 'default') &&
+            !r.schoolMeta?.classId
+        ) || null
+      );
     }
-    return scaleRecords.find((r) => r.schoolMeta?.educationLevel === scaleScope) || null;
+    if (scaleScope.startsWith('class:')) {
+      const cid = scaleScope.slice(6);
+      return (
+        scaleRecords.find(
+          (r) => r.schoolMeta?.classId === cid || r.schoolMeta?.educationLevel === scaleScope
+        ) || null
+      );
+    }
+    return (
+      scaleRecords.find((r) => r.schoolMeta?.educationLevel === scaleScope && !r.schoolMeta?.classId) ||
+      null
+    );
   }, [scaleScope, scaleRecords]);
 
-  const applyPresetToScope = (presetName: string, bands: GradeBand[], numericOnly: boolean) => {
-    const scopeLabel =
-      scaleScope === 'default'
-        ? 'Global Default'
-        : EDUCATION_LEVELS.find((l) => l.id === scaleScope)?.label || scaleScope;
+  const getScopeDisplayLabel = (targetScope: ScaleScopeKey) => {
+    if (targetScope === 'default') return 'Global Default';
+    if (targetScope.startsWith('class:')) {
+      const cid = targetScope.slice(6);
+      const cls = classes.find((c) => c.id === cid);
+      return cls ? `Class: ${normalizeClassName(cls)}` : 'Class';
+    }
+    return EDUCATION_LEVELS.find((l) => l.id === targetScope)?.label || targetScope;
+  };
+
+  const applyPresetToExplicitScope = (
+    targetScope: ScaleScopeKey,
+    presetName: string,
+    bands: GradeBand[],
+    numericOnly: boolean,
+    hidePoints = false,
+    scaleKind: GradingScaleKind = numericOnly ? 'numeric' : hidePoints ? 'cbc' : 'standard'
+  ) => {
+    const isClass = targetScope.startsWith('class:');
+    const cid = isClass ? targetScope.slice(6) : undefined;
+    const cls = cid ? classes.find((c) => c.id === cid) : undefined;
+    const existingRec =
+      targetScope === 'default'
+        ? scaleRecords.find(
+            (r) =>
+              (!r.schoolMeta?.educationLevel || r.schoolMeta?.educationLevel === 'default') &&
+              !r.schoolMeta?.classId
+          )
+        : isClass
+        ? scaleRecords.find(
+            (r) => r.schoolMeta?.classId === cid || r.schoolMeta?.educationLevel === targetScope
+          )
+        : scaleRecords.find((r) => r.schoolMeta?.educationLevel === targetScope && !r.schoolMeta?.classId);
+
+    const scopeLabel = getScopeDisplayLabel(targetScope);
     saveSchoolRecord(
       {
-        id: scopeScaleRecord?.id || makeSchoolRecordId('gscale'),
+        id: existingRec?.id || makeSchoolRecordId('gscale'),
         sectionKey: SCHOOL_SECTION_KEYS.MK_SCALES,
         title: presetName,
         subtitle: scopeLabel,
         status: 'Active',
         schoolMeta: {
-          educationLevel: scaleScope,
+          educationLevel: targetScope,
+          classId: cid,
+          className: cls?.title,
           numericOnly,
+          hidePoints,
+          scaleKind,
           bands,
         },
-        createdAt: scopeScaleRecord?.createdAt,
+        createdAt: existingRec?.createdAt,
       },
       {
         module: 'Marks & Grading',
@@ -670,10 +834,55 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     reload();
   };
 
-  const openCustomScaleModal = () => {
-    setScaleDraftName(currentScopeScale.name);
-    setScaleDraftNumericOnly(Boolean(currentScopeScale.numericOnly));
-    setScaleDraftBands(currentScopeScale.bands.map((b) => ({ ...b })));
+  const applyPresetToScope = (
+    presetName: string,
+    bands: GradeBand[],
+    numericOnly: boolean,
+    hidePoints = false,
+    scaleKind: GradingScaleKind = numericOnly ? 'numeric' : hidePoints ? 'cbc' : 'standard'
+  ) => {
+    applyPresetToExplicitScope(scaleScope, presetName, bands, numericOnly, hidePoints, scaleKind);
+  };
+
+  const clearClassScaleOverride = (classId: string, classTitle: string) => {
+    const existingRec = scaleRecords.find(
+      (r) => r.schoolMeta?.classId === classId || r.schoolMeta?.educationLevel === `class:${classId}`
+    );
+    if (!existingRec) return;
+    deleteSchoolRecord(existingRec.id, {
+      module: 'Marks & Grading',
+      action: 'deleted',
+      summary: `Reset "${classTitle}" grading scale to inherit Education Level default`,
+    });
+    showToast(`${classTitle} now inherits its Education Level grading scale.`);
+    reload();
+  };
+
+  const openCustomScaleModal = (overrideScope?: ScaleScopeKey) => {
+    let targetScale: GradingScaleConfig = currentScopeScale;
+    if (overrideScope) {
+      setScaleScope(overrideScope);
+      if (overrideScope === 'default') targetScale = resolveDefaultScale(scaleRecords);
+      else if (overrideScope.startsWith('class:')) {
+        const cid = overrideScope.slice(6);
+        const cls = classes.find((c) => c.id === cid);
+        const lvl = inferEducationLevel(cls?.title, weighting.classLevelOverrides, cid);
+        targetScale = resolveScaleForClassOrLevel({
+          level: lvl,
+          scaleRecords,
+          classId: cid,
+          classLabel: cls?.title,
+        });
+      } else {
+        targetScale = resolveScaleForLevel(overrideScope as EducationLevel, scaleRecords);
+      }
+    }
+    const cbc = isCbcScale(targetScale);
+    setScaleDraftName(targetScale.name);
+    setScaleDraftNumericOnly(Boolean(targetScale.numericOnly));
+    setScaleDraftHidePoints(Boolean(targetScale.hidePoints || cbc));
+    setScaleDraftKind(targetScale.scaleKind || (targetScale.numericOnly ? 'numeric' : cbc ? 'cbc' : 'standard'));
+    setScaleDraftBands(targetScale.bands.map((b) => ({ ...b })));
     setScaleModalOpen(true);
   };
 
@@ -684,8 +893,9 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         grade: b.grade.trim() || `${b.minScore}–${b.maxScore}`,
         minScore: Math.max(0, Math.min(100, Number(b.minScore) || 0)),
         maxScore: Math.max(0, Math.min(100, Number(b.maxScore) || 0)),
-        points: Number(b.points) || 0,
+        points: scaleDraftHidePoints && !scaleDraftNumericOnly ? 0 : Number(b.points) || 0,
         remark: b.remark.trim(),
+        descriptor: b.descriptor?.trim() || undefined,
       }))
       .filter((b) => b.maxScore >= b.minScore)
       .sort((a, b) => b.minScore - a.minScore);
@@ -694,7 +904,18 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       showToast('Add at least one valid grade band (min ≤ max).');
       return;
     }
-    applyPresetToScope(scaleDraftName.trim() || 'Custom Grading Scale', cleaned, scaleDraftNumericOnly);
+    const resolvedKind: GradingScaleKind = scaleDraftNumericOnly
+      ? 'numeric'
+      : scaleDraftHidePoints || scaleDraftKind === 'cbc'
+      ? 'cbc'
+      : 'standard';
+    applyPresetToScope(
+      scaleDraftName.trim() || 'Custom Grading Scale',
+      cleaned,
+      scaleDraftNumericOnly,
+      !scaleDraftNumericOnly && scaleDraftHidePoints,
+      resolvedKind
+    );
     setScaleModalOpen(false);
   };
 
@@ -712,7 +933,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       setDraftCompetencies(existingComps.map((c) => ({ ...c })));
     } else {
       setDraftCompetencies(
-        getDefaultCompetenciesForLevel(row.educationLevel).map((area) => ({
+        getDefaultCompetenciesForLevel(row.educationLevel, isCbcScale(row.scale)).map((area) => ({
           area,
           rating: '',
           comment: '',
@@ -863,7 +1084,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     : null;
 
   const isAllSubjectsView = consolidatedSubject === 'all';
-  const showConsolidatedPts = consolidatedRows.some((r) => !r.scale.numericOnly);
+  const showConsolidatedPts = consolidatedRows.some((r) => scaleUsesPoints(r.scale));
 
   return (
     <div className="space-y-4">
@@ -920,11 +1141,26 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           onChange={setTab}
         />
 
-        {tab === 'assessments' && adminPerms.add && (
-          <button type="button" onClick={openCreateAssessment} className={schoolPrimaryBtnCls}>
-            <Plus className="w-3.5 h-3.5" />
-            <span>New Assessment</span>
-          </button>
+        {tab === 'assessments' && (
+          <div className="flex flex-wrap items-center gap-2">
+            {activeContextHasCbc && (
+              <button
+                type="button"
+                onClick={() => setCbcGuideOpen(true)}
+                className={schoolSecondaryBtnCls}
+                title="View Uganda New Curriculum (CBC) A–E & Assessment Guidelines"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Guidelines</span>
+              </button>
+            )}
+            {adminPerms.add && (
+              <button type="button" onClick={openCreateAssessment} className={schoolPrimaryBtnCls}>
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Assessment</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
@@ -1073,7 +1309,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       label={selectedEntryAssessment ? selectedEntryAssessment.name : selectedLegacyExamType}
                       tone="emerald"
                     />
-                    <SchoolBadge label={`Max: ${entryMaxMarks}`} tone="slate" />
+                    <SchoolBadge
+                      label={isNcdc03Entry && activeContextHasCbc ? 'Max: 3 (NCDC 0–3)' : `Max: ${entryMaxMarks}`}
+                      tone="slate"
+                    />
+                    {activeContextHasCbc && selectedEntryAssessment?.evidenceType && (
+                      <SchoolBadge label={selectedEntryAssessment.evidenceType} tone="indigo" />
+                    )}
                     {selectedEntryAssessment?.isDiagnostic ? (
                       <SchoolBadge label="Diagnostic (Excluded)" tone="amber" />
                     ) : selectedEntryAssessment && !selectedEntryAssessment.includeInFinal ? (
@@ -1090,6 +1332,17 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   </button>
                 )}
               </div>
+
+              {isNcdc03Entry && activeContextHasCbc && (
+                <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/35 border border-emerald-200/80 dark:border-emerald-800/60 px-3 py-2 text-[10.5px] text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-extrabold">NCDC Topic Competency Identifiers:</span>
+                  {NCDC_TOPIC_IDENTIFIERS.map((idBand) => (
+                    <span key={idBand.score}>
+                      <strong>{idBand.score}</strong> = {idBand.label}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {entryScopeWarning && (
                 <div className="flex items-start gap-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 px-3 py-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
@@ -1113,7 +1366,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     ? Math.min(100, Math.max(0, (numeric / entryMaxMarks) * 100))
                     : NaN;
                   const { level, scale } = getStudentLevelAndScale(stu);
+                  const stuIsCbc = isCbcScale(scale);
+                  const rowShowNcdc03 = isNcdc03Entry && stuIsCbc;
                   const band = Number.isFinite(percent) ? resolveGrade(percent, scale.bands) : null;
+                  const ncdcId = rowShowNcdc03 && Number.isFinite(numeric) ? resolveNcdcIdentifier(numeric) : null;
 
                   return (
                     <div key={stu.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
@@ -1129,15 +1385,38 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                         </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <input
                           type="text"
                           disabled={!adminPerms.add && !adminPerms.edit}
                           value={remarkVal}
                           onChange={(e) => setDraftRemarks((prev) => ({ ...prev, [key]: e.target.value }))}
-                          placeholder="Optional remark"
-                          className="w-32 sm:w-40 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40"
+                          placeholder={stuIsCbc ? 'Actionable feedback (what next)' : 'Optional remark'}
+                          className="w-36 sm:w-44 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40"
                         />
+                        {rowShowNcdc03 && (
+                          <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-900">
+                            {[0, 1, 2, 3].map((scoreOpt) => {
+                              const activeOpt = Number.isFinite(numeric) && Math.round(numeric) === scoreOpt;
+                              return (
+                                <button
+                                  key={scoreOpt}
+                                  type="button"
+                                  disabled={!adminPerms.add && !adminPerms.edit}
+                                  onClick={() => setDraftScores((prev) => ({ ...prev, [key]: String(scoreOpt) }))}
+                                  title={resolveNcdcIdentifier(scoreOpt).descriptor}
+                                  className={`px-2.5 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                                    activeOpt
+                                      ? 'bg-[#0E6A33] text-white'
+                                      : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50'
+                                  }`}
+                                >
+                                  {scoreOpt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                         <div className="relative">
                           <input
                             type="number"
@@ -1148,15 +1427,21 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                             value={val}
                             onChange={(e) => setDraftScores((prev) => ({ ...prev, [key]: e.target.value }))}
                             placeholder={`0–${entryMaxMarks}`}
-                            className="w-20 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40"
+                            className={`${
+                              rowShowNcdc03 ? 'w-14' : 'w-20'
+                            } px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-extrabold text-center focus:outline-hidden focus:ring-2 focus:ring-emerald-500/40`}
                           />
                         </div>
-                        <div className="w-24 text-right shrink-0">
+                        <div className="w-32 text-right shrink-0">
                           {band ? (
                             <SchoolBadge
                               label={
-                                scale.numericOnly
+                                ncdcId
+                                  ? `${ncdcId.score}/3 · ${ncdcId.shortLabel}`
+                                  : scale.numericOnly
                                   ? `${percent.toFixed(0)} · ${band.remark.split(' ')[0]}`
+                                  : stuIsCbc
+                                  ? `${band.grade} · ${band.remark}`
                                   : `${band.grade} (${percent.toFixed(0)}%)`
                               }
                               tone={scoreTone(percent)}
@@ -1192,6 +1477,28 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               </div>
               {adminPerms.edit && (
                 <div className="flex flex-wrap items-center gap-2">
+                  {activeContextHasCbc && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        persistWeighting(
+                          {
+                            ...weighting,
+                            weightedEnabled: true,
+                            categoryWeights: {
+                              ...weighting.categoryWeights,
+                              ...CBC_20_80_CATEGORY_WEIGHTS,
+                            },
+                          },
+                          'Applied NCDC CBC 20% SBA / 80% Summative preset'
+                        )
+                      }
+                      className={schoolSecondaryBtnCls}
+                      title="Enable weighted calculation with 20% School-Based Formative Topics/AoI & 80% Summative/CAT defaults"
+                    >
+                      <span>CBC 20% / 80% Preset</span>
+                    </button>
+                  )}
                   <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -1281,7 +1588,15 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{a.name}</h4>
                       <SchoolBadge label={String(a.category)} tone="indigo" />
-                      <SchoolBadge label={`${a.maxMarks} marks`} tone="slate" />
+                      <SchoolBadge
+                        label={
+                          activeContextHasCbc && a.scoringMode === 'ncdc_0_3'
+                            ? '0–3 NCDC Rubric'
+                            : `${a.maxMarks} marks`
+                        }
+                        tone={activeContextHasCbc && a.scoringMode === 'ncdc_0_3' ? 'cyan' : 'slate'}
+                      />
+                      {activeContextHasCbc && a.evidenceType && <SchoolBadge label={a.evidenceType} tone="blue" />}
                       {a.isDiagnostic ? (
                         <SchoolBadge label="Diagnostic · Excluded" tone="amber" />
                       ) : !a.includeInFinal ? (
@@ -1420,9 +1735,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                               ))
                             : consolidatedAssessments.map((a) => {
                                 const cell = singleRes?.byAssessment[a.id];
+                                const isTopic03 =
+                                  isCbcScale(row.scale) &&
+                                  (a.scoringMode === 'ncdc_0_3' || a.maxMarks === 3);
                                 return (
                                   <td
                                     key={a.id}
+                                    title={cell && isTopic03 ? resolveNcdcIdentifier(cell.rawScore).descriptor : undefined}
                                     className={`px-2 py-2 text-center font-semibold ${
                                       a.isDiagnostic ? 'text-amber-700 dark:text-amber-300' : ''
                                     }`}
@@ -1431,6 +1750,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                                       <span>
                                         {cell.rawScore}
                                         <span className="text-[10px] text-slate-400">/{cell.maxMarks}</span>
+                                        {isTopic03 && (
+                                          <span className="block text-[9px] text-emerald-700 dark:text-emerald-400 font-bold">
+                                            {resolveNcdcIdentifier(cell.rawScore).shortLabel}
+                                          </span>
+                                        )}
                                       </span>
                                     ) : (
                                       '—'
@@ -1445,16 +1769,31 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                             </>
                           ) : (
                             <td className="px-2 py-2 text-center font-black">
-                              {singleRes?.finalPercent !== null && singleRes?.finalPercent !== undefined
-                                ? `${singleRes.finalPercent.toFixed(1)}%`
-                                : '—'}
+                              {singleRes?.finalPercent !== null && singleRes?.finalPercent !== undefined ? (
+                                <>
+                                  <span>{singleRes.finalPercent.toFixed(1)}%</span>
+                                  {isCbcScale(row.scale) && singleRes.topicScore03Avg !== null && (
+                                    <span className="block text-[9.5px] font-bold text-emerald-700 dark:text-emerald-400">
+                                      Topics: {singleRes.topicScore03Avg.toFixed(1)}/3
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                '—'
+                              )}
                             </td>
                           )}
                           <td className="px-2 py-2 text-center">
                             {isAllSubjectsView ? (
                               row.overallGrade ? (
                                 <SchoolBadge
-                                  label={row.scale.numericOnly ? row.overallGrade.remark : row.overallGrade.grade}
+                                  label={
+                                    row.scale.numericOnly
+                                      ? row.overallGrade.remark
+                                      : isCbcScale(row.scale)
+                                      ? `${row.overallGrade.grade} · ${row.overallGrade.remark}`
+                                      : row.overallGrade.grade
+                                  }
                                   tone={scoreTone(row.average)}
                                 />
                               ) : (
@@ -1462,7 +1801,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                               )
                             ) : singleRes?.grade ? (
                               <SchoolBadge
-                                label={row.scale.numericOnly ? singleRes.grade.remark : singleRes.grade.grade}
+                                label={
+                                  row.scale.numericOnly
+                                    ? singleRes.grade.remark
+                                    : isCbcScale(row.scale)
+                                    ? `${singleRes.grade.grade} · ${singleRes.grade.remark}`
+                                    : singleRes.grade.grade
+                                }
                                 tone={scoreTone(singleRes.finalPercent || 0)}
                               />
                             ) : (
@@ -1471,7 +1816,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                           </td>
                           {showConsolidatedPts && (
                             <td className="px-2 py-2 text-center font-bold text-slate-600 dark:text-slate-300">
-                              {row.scale.numericOnly
+                              {!scaleUsesPoints(row.scale)
                                 ? '—'
                                 : isAllSubjectsView
                                 ? row.totalPoints
@@ -1526,6 +1871,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             fullConsolidatedRows.map((row) => {
               const scoredCount = row.subjectResults.filter((sr) => sr.finalPercent !== null).length;
               const isNursery = Boolean(row.scale.numericOnly);
+              const isCbc = isCbcScale(row.scale);
+              const usesPoints = scaleUsesPoints(row.scale);
               return (
                 <div key={row.student.id} className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3`}>
                   <div className="flex-1 min-w-0 space-y-1">
@@ -1540,7 +1887,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       <SchoolBadge label={levelShortLabel(row.educationLevel)} tone={levelBadgeTone(row.educationLevel)} />
                       {row.overallGrade && (
                         <SchoolBadge
-                          label={isNursery ? row.overallGrade.remark : row.overallGrade.grade}
+                          label={
+                            isNursery
+                              ? row.overallGrade.remark
+                              : isCbc
+                              ? `${row.overallGrade.grade} · ${row.overallGrade.remark}`
+                              : row.overallGrade.grade
+                          }
                           tone={scoreTone(row.average)}
                         />
                       )}
@@ -1550,12 +1903,17 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                         {scoredCount} subject{scoredCount === 1 ? '' : 's'} · Total:{' '}
                         <strong className="text-slate-800 dark:text-slate-200">{row.total.toFixed(1)}</strong> · Avg:{' '}
                         <strong className="text-slate-800 dark:text-slate-200">{row.average.toFixed(1)}%</strong>
-                        {!isNursery && (
+                        {usesPoints ? (
                           <>
                             {' '}
                             · Points: <strong>{row.totalPoints}</strong>
                           </>
-                        )}
+                        ) : isCbc && row.overallGrade ? (
+                          <>
+                            {' '}
+                            · Achievement: <strong>{row.overallGrade.remark}</strong>
+                          </>
+                        ) : null}
                         {row.comment && <span className="ml-1.5 text-emerald-600 dark:text-emerald-400 font-bold">· Comments added</span>}
                       </p>
                     ) : (
@@ -1637,8 +1995,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       {/* ==================== TAB 6: INDEPENDENT GRADING SCALE ==================== */}
       {tab === 'grading' && (
         <div className="space-y-3">
-          {/* Education level tabs */}
-          <div className="flex flex-wrap gap-1.5">
+          {/* Education level & per-class scope selector */}
+          <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
                 { key: 'default', label: 'Global Default' },
@@ -1660,126 +2018,251 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 {opt.label}
               </button>
             ))}
+
+            {classes.length > 0 && (
+              <select
+                value={scaleScope.startsWith('class:') ? scaleScope : ''}
+                onChange={(e) => {
+                  if (e.target.value) setScaleScope(e.target.value as ScaleScopeKey);
+                }}
+                aria-label="Configure grading scale for a specific class"
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                  scaleScope.startsWith('class:')
+                    ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                    : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <option value="">Configure Specific Class...</option>
+                {classes.map((cls) => (
+                  <option key={cls.id} value={`class:${cls.id}`} className="text-slate-900 bg-white">
+                    Class: {normalizeClassName(cls)}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           {/* Active scale panel */}
-          <div className={`${schoolCardCls} space-y-3`}>
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    {currentScopeScale.name}
-                  </h4>
-                  {currentScopeScale.numericOnly && (
-                    <SchoolBadge label="Numeric-Only (No Letter Grades)" tone="cyan" />
-                  )}
-                  {!scopeScaleRecord && scaleScope !== 'default' && (
-                    <SchoolBadge
-                      label={scaleScope === 'nursery' ? 'Built-in Default' : 'Inherits Global Default'}
-                      tone="slate"
-                    />
+          {(() => {
+            const scopeCbc = isCbcScale(currentScopeScale);
+            const scopeUsesPts = scaleUsesPoints(currentScopeScale);
+            const classOverrideId = scaleScope.startsWith('class:') ? scaleScope.slice(6) : null;
+            return (
+              <div className={`${schoolCardCls} space-y-3`}>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                        {currentScopeScale.name}
+                      </h4>
+                      {currentScopeScale.numericOnly && (
+                        <SchoolBadge label="Numeric-Only (No Letter Grades)" tone="cyan" />
+                      )}
+                      {scopeCbc && (
+                        <SchoolBadge label="Competency-Based · No Points / Aggregates" tone="emerald" />
+                      )}
+                      {!scopeScaleRecord && scaleScope !== 'default' && (
+                        <SchoolBadge
+                          label={
+                            classOverrideId
+                              ? 'Inherits Education Level'
+                              : scaleScope === 'nursery'
+                              ? 'Built-in Default'
+                              : 'Inherits Global Default'
+                          }
+                          tone="slate"
+                        />
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Changes here apply only to <strong>{getScopeDisplayLabel(scaleScope)}</strong>.
+                      Historical marks keep their saved grades &amp; remarks.
+                    </p>
+                  </div>
+                  {adminPerms.edit && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {SCALE_PRESETS.map((preset) => (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          onClick={() =>
+                            applyPresetToScope(
+                              preset.name,
+                              preset.bands,
+                              preset.numericOnly,
+                              preset.hidePoints,
+                              preset.scaleKind
+                            )
+                          }
+                          className={schoolSecondaryBtnCls}
+                        >
+                          {preset.shortLabel}
+                        </button>
+                      ))}
+                      {classOverrideId && scopeScaleRecord && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            clearClassScaleOverride(classOverrideId, scopedClassObj?.title || 'Class')
+                          }
+                          className={schoolSecondaryBtnCls}
+                        >
+                          Use Level Default
+                        </button>
+                      )}
+                      <button type="button" onClick={() => openCustomScaleModal()} className={schoolPrimaryBtnCls}>
+                        <Settings2 className="w-3.5 h-3.5" />
+                        <span>Customize</span>
+                      </button>
+                    </div>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-500">
-                  Changes here apply only to{' '}
-                  <strong>
-                    {scaleScope === 'default'
-                      ? 'the global fallback scale'
-                      : EDUCATION_LEVELS.find((l) => l.id === scaleScope)?.label}
-                  </strong>
-                  . Historical marks keep their saved grades &amp; remarks.
-                </p>
-              </div>
-              {adminPerms.edit && (
-                <div className="flex flex-wrap gap-1.5">
-                  {SCALE_PRESETS.map((preset) => (
-                    <button
-                      key={preset.key}
-                      type="button"
-                      onClick={() => applyPresetToScope(preset.name, preset.bands, preset.numericOnly)}
-                      className={schoolSecondaryBtnCls}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {currentScopeScale.bands.map((b, idx) => (
+                    <div
+                      key={`${b.grade}-${b.minScore}-${idx}`}
+                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs space-y-1"
                     >
-                      {preset.shortLabel}
-                    </button>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {!currentScopeScale.numericOnly && (
+                            <span className="font-black text-[#0E6A33] dark:text-emerald-400 w-8">{b.grade}</span>
+                          )}
+                          <span className="font-bold text-slate-700 dark:text-slate-200">
+                            {b.minScore}–{b.maxScore}
+                            {currentScopeScale.numericOnly ? '' : '%'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 text-right">
+                          {!scopeUsesPts ? b.remark : `${b.points} pt · ${b.remark}`}
+                        </div>
+                      </div>
+                      {b.descriptor && (
+                        <p className="text-[10.5px] leading-snug text-slate-500 dark:text-slate-400">
+                          {b.descriptor}
+                        </p>
+                      )}
+                    </div>
                   ))}
-                  <button type="button" onClick={openCustomScaleModal} className={schoolPrimaryBtnCls}>
-                    <Settings2 className="w-3.5 h-3.5" />
-                    <span>Customize</span>
-                  </button>
                 </div>
-              )}
-            </div>
+              </div>
+            );
+          })()}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {currentScopeScale.bands.map((b, idx) => (
-                <div
-                  key={`${b.grade}-${b.minScore}-${idx}`}
-                  className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    {!currentScopeScale.numericOnly && (
-                      <span className="font-black text-[#0E6A33] dark:text-emerald-400 w-8">{b.grade}</span>
-                    )}
-                    <span className="font-bold text-slate-700 dark:text-slate-200">
-                      {b.minScore}–{b.maxScore}
-                      {currentScopeScale.numericOnly ? '' : '%'}
-                    </span>
-                  </div>
-                  <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    {currentScopeScale.numericOnly ? b.remark : `${b.points} pt · ${b.remark}`}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Class Level Mapping */}
+          {/* Class Level & Per-Class Scale Mapping */}
           {classes.length > 0 && (
             <div className={`${schoolCardCls} space-y-2.5`}>
               <div>
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <SlidersHorizontal className="w-4 h-4 text-[#0E6A33] dark:text-emerald-400" />
-                  <span>Class Education Level Mapping</span>
+                  <span>Class Education Level &amp; Grading Scale Mapping</span>
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Assign Nursery, Primary, or Secondary to each class so it automatically uses the right grading scale and competencies.
+                  Assign Nursery, Primary, or Secondary to each class, and optionally choose a dedicated grading scale per class (e.g. Uganda CBC A–E or Uganda D1–F9).
                 </p>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 gap-2">
                 {classes.map((cls) => {
                   const detected = inferEducationLevel(cls.title, weighting.classLevelOverrides, cls.id);
+                  const levelScale = resolveScaleForLevel(detected, scaleRecords);
+                  const classOverrideRec = scaleRecords.find(
+                    (r) => r.schoolMeta?.classId === cls.id || r.schoolMeta?.educationLevel === `class:${cls.id}`
+                  );
+                  const matchedPreset = classOverrideRec
+                    ? SCALE_PRESETS.find((p) => p.name === classOverrideRec.title)?.key || 'custom'
+                    : 'inherit';
+
                   return (
                     <div
                       key={cls.id}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60"
                     >
-                      <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate">
-                        {normalizeClassName(cls)}
-                      </span>
-                      <select
-                        disabled={!adminPerms.edit}
-                        value={detected}
-                        onChange={(e) => {
-                          const lvl = e.target.value as EducationLevel;
-                          persistWeighting(
-                            {
-                              ...weighting,
-                              classLevelOverrides: {
-                                ...weighting.classLevelOverrides,
-                                [cls.id]: lvl,
+                      <div className="min-w-0">
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-white truncate block">
+                          {normalizeClassName(cls)}
+                        </span>
+                        <span className="text-[10.5px] text-slate-500 block">
+                          Active Scale: {classOverrideRec ? classOverrideRec.title : `${levelScale.name} (from ${levelShortLabel(detected)})`}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <select
+                          disabled={!adminPerms.edit}
+                          value={detected}
+                          aria-label={`Education level for ${normalizeClassName(cls)}`}
+                          onChange={(e) => {
+                            const lvl = e.target.value as EducationLevel;
+                            persistWeighting(
+                              {
+                                ...weighting,
+                                classLevelOverrides: {
+                                  ...weighting.classLevelOverrides,
+                                  [cls.id]: lvl,
+                                },
                               },
-                            },
-                            `Assigned "${cls.title}" to ${lvl} grading level`
-                          );
-                        }}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
-                      >
-                        {EDUCATION_LEVELS.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.shortLabel}
-                          </option>
-                        ))}
-                      </select>
+                              `Assigned "${cls.title}" to ${lvl} grading level`
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                        >
+                          {EDUCATION_LEVELS.map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {l.shortLabel}
+                            </option>
+                          ))}
+                        </select>
+
+                        <select
+                          disabled={!adminPerms.edit}
+                          value={matchedPreset}
+                          aria-label={`Grading scale for ${normalizeClassName(cls)}`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === 'inherit') {
+                              clearClassScaleOverride(cls.id, cls.title);
+                              return;
+                            }
+                            if (val === 'custom') {
+                              openCustomScaleModal(`class:${cls.id}`);
+                              return;
+                            }
+                            const preset = SCALE_PRESETS.find((p) => p.key === val);
+                            if (preset) {
+                              applyPresetToExplicitScope(
+                                `class:${cls.id}`,
+                                preset.name,
+                                preset.bands,
+                                preset.numericOnly,
+                                preset.hidePoints,
+                                preset.scaleKind
+                              );
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-800 dark:text-slate-100"
+                        >
+                          <option value="inherit">Inherit ({levelScale.name})</option>
+                          {SCALE_PRESETS.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.name}
+                            </option>
+                          ))}
+                          {matchedPreset === 'custom' && classOverrideRec && (
+                            <option value="custom">{classOverrideRec.title} (Custom)</option>
+                          )}
+                        </select>
+
+                        {adminPerms.edit && (
+                          <button
+                            type="button"
+                            onClick={() => openCustomScaleModal(`class:${cls.id}`)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-emerald-400 cursor-pointer"
+                            title={`Customize grading scale for ${normalizeClassName(cls)}`}
+                          >
+                            <Settings2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -1819,6 +2302,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 onChange={(e) => {
                   const cat = e.target.value;
                   setAssessCategory(cat);
+                  if (cat === 'Topic / Unit (AoI 0–3)') {
+                    setAssessScoringMode('ncdc_0_3');
+                    setAssessMaxMarks('3');
+                  } else if (cat === 'Observation') {
+                    setAssessEvidenceType('Observation');
+                  } else if (cat === 'Conversation / Oral') {
+                    setAssessEvidenceType('Conversation');
+                  } else if (cat === 'Product / Portfolio') {
+                    setAssessEvidenceType('Product');
+                  }
                   if (cat === 'Diagnostic') {
                     setAssessIsDiagnostic(true);
                     setAssessIncludeInFinal(false);
@@ -1829,7 +2322,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 }}
                 className={schoolInputCls}
               >
-                {ASSESSMENT_CATEGORIES.map((cat) => (
+                {(assessModalHasCbc ||
+                (CBC_EXTRA_ASSESSMENT_CATEGORIES as readonly string[]).includes(assessCategory)
+                  ? ASSESSMENT_CATEGORIES
+                  : STANDARD_ASSESSMENT_CATEGORIES
+                ).map((cat) => (
                   <option key={cat} value={cat}>
                     {cat}
                   </option>
@@ -1837,6 +2334,42 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               </select>
             </div>
           </div>
+
+          {(assessModalHasCbc || assessScoringMode === 'ncdc_0_3' || Boolean(assessEvidenceType)) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className={schoolLabelCls}>Scoring Mode</label>
+                <select
+                  value={assessScoringMode}
+                  onChange={(e) => {
+                    const mode = e.target.value as AssessmentScoringMode;
+                    setAssessScoringMode(mode);
+                    if (mode === 'ncdc_0_3') setAssessMaxMarks('3');
+                    else if (assessMaxMarks === '3') setAssessMaxMarks('100');
+                  }}
+                  className={schoolInputCls}
+                >
+                  <option value="marks">Standard Marks (0–Max)</option>
+                  <option value="ncdc_0_3">NCDC Topic Competency Identifier (0–3)</option>
+                </select>
+              </div>
+              <div>
+                <label className={schoolLabelCls}>Evidence Approach (Triangulation)</label>
+                <select
+                  value={assessEvidenceType}
+                  onChange={(e) => setAssessEvidenceType(e.target.value)}
+                  className={schoolInputCls}
+                >
+                  <option value="">General / Mixed</option>
+                  {TRIANGULATION_EVIDENCE_TYPES.filter(Boolean).map((ev) => (
+                    <option key={ev} value={ev}>
+                      {ev}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
@@ -1865,9 +2398,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               <input
                 type="number"
                 min={1}
-                value={assessMaxMarks}
+                disabled={assessScoringMode === 'ncdc_0_3'}
+                value={assessScoringMode === 'ncdc_0_3' ? '3' : assessMaxMarks}
                 onChange={(e) => setAssessMaxMarks(e.target.value)}
-                className={schoolInputCls}
+                className={`${schoolInputCls} disabled:opacity-60`}
                 required
               />
             </div>
@@ -2041,11 +2575,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       <SchoolModal
         open={scaleModalOpen}
         title="Customize Grading Scale"
-        subtitle={`Editing: ${
-          scaleScope === 'default'
-            ? 'Global Default'
-            : EDUCATION_LEVELS.find((l) => l.id === scaleScope)?.label
-        }`}
+        subtitle={`Editing: ${getScopeDisplayLabel(scaleScope)}`}
         maxWidthClass="max-w-xl"
         onClose={() => setScaleModalOpen(false)}
       >
@@ -2061,14 +2591,31 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             />
           </div>
 
-          <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={scaleDraftNumericOnly}
-              onChange={(e) => setScaleDraftNumericOnly(e.target.checked)}
-            />
-            <span>Numeric-only mode (no letter grades required — e.g. Nursery 0–100)</span>
-          </label>
+          <div className="space-y-1.5">
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={scaleDraftNumericOnly}
+                onChange={(e) => setScaleDraftNumericOnly(e.target.checked)}
+              />
+              <span>Numeric-only mode (no letter grades required — e.g. Nursery 0–100)</span>
+            </label>
+            {!scaleDraftNumericOnly && (
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={scaleDraftHidePoints}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setScaleDraftHidePoints(checked);
+                    if (checked) setScaleDraftKind('cbc');
+                    else setScaleDraftKind('standard');
+                  }}
+                />
+                <span>Competency-based / omit points &amp; aggregates (e.g. Uganda CBC A–E)</span>
+              </label>
+            )}
+          </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
@@ -2078,7 +2625,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 onClick={() =>
                   setScaleDraftBands((prev) => [
                     ...prev,
-                    { grade: 'New', minScore: 0, maxScore: 49, points: 0, remark: '' },
+                    { grade: 'New', minScore: 0, maxScore: 49, points: 0, remark: '', descriptor: '' },
                   ])
                 }
                 className="text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-400 inline-flex items-center gap-1 cursor-pointer"
@@ -2088,76 +2635,95 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               </button>
             </div>
 
-            <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
+            <div className="space-y-2 max-h-72 overflow-y-auto pr-0.5">
               {scaleDraftBands.map((b, idx) => (
-                <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
-                  <input
-                    type="text"
-                    value={b.grade}
-                    onChange={(e) =>
-                      setScaleDraftBands((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, grade: e.target.value } : row))
-                      )
-                    }
-                    placeholder="Grade"
-                    className={`${schoolInputCls} col-span-2 px-2 py-1.5 text-[11px]`}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={b.minScore}
-                    onChange={(e) =>
-                      setScaleDraftBands((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, minScore: Number(e.target.value) } : row))
-                      )
-                    }
-                    placeholder="Min"
-                    className={`${schoolInputCls} col-span-2 px-2 py-1.5 text-[11px] text-center`}
-                  />
-                  <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={b.maxScore}
-                    onChange={(e) =>
-                      setScaleDraftBands((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, maxScore: Number(e.target.value) } : row))
-                      )
-                    }
-                    placeholder="Max"
-                    className={`${schoolInputCls} col-span-2 px-2 py-1.5 text-[11px] text-center`}
-                  />
-                  <input
-                    type="number"
-                    value={b.points}
-                    onChange={(e) =>
-                      setScaleDraftBands((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, points: Number(e.target.value) } : row))
-                      )
-                    }
-                    placeholder="Pts"
-                    className={`${schoolInputCls} col-span-1 px-1 py-1.5 text-[11px] text-center`}
-                  />
-                  <input
-                    type="text"
-                    value={b.remark}
-                    onChange={(e) =>
-                      setScaleDraftBands((prev) =>
-                        prev.map((row, i) => (i === idx ? { ...row, remark: e.target.value } : row))
-                      )
-                    }
-                    placeholder="Remark"
-                    className={`${schoolInputCls} col-span-4 px-2 py-1.5 text-[11px]`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setScaleDraftBands((prev) => prev.filter((_, i) => i !== idx))}
-                    className="col-span-1 p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer flex justify-center"
-                    aria-label="Remove band"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                <div key={idx} className="space-y-1 p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/40">
+                  <div className="grid grid-cols-12 gap-1.5 items-center">
+                    <input
+                      type="text"
+                      value={b.grade}
+                      onChange={(e) =>
+                        setScaleDraftBands((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, grade: e.target.value } : row))
+                        )
+                      }
+                      placeholder="Grade"
+                      className={`${schoolInputCls} col-span-2 px-2 py-1.5 text-[11px]`}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={b.minScore}
+                      onChange={(e) =>
+                        setScaleDraftBands((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, minScore: Number(e.target.value) } : row))
+                        )
+                      }
+                      placeholder="Min"
+                      className={`${schoolInputCls} col-span-2 px-2 py-1.5 text-[11px] text-center`}
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={b.maxScore}
+                      onChange={(e) =>
+                        setScaleDraftBands((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, maxScore: Number(e.target.value) } : row))
+                        )
+                      }
+                      placeholder="Max"
+                      className={`${schoolInputCls} col-span-2 px-2 py-1.5 text-[11px] text-center`}
+                    />
+                    {!scaleDraftHidePoints && !scaleDraftNumericOnly ? (
+                      <input
+                        type="number"
+                        value={b.points}
+                        onChange={(e) =>
+                          setScaleDraftBands((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, points: Number(e.target.value) } : row))
+                          )
+                        }
+                        placeholder="Pts"
+                        className={`${schoolInputCls} col-span-1 px-1 py-1.5 text-[11px] text-center`}
+                      />
+                    ) : null}
+                    <input
+                      type="text"
+                      value={b.remark}
+                      onChange={(e) =>
+                        setScaleDraftBands((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, remark: e.target.value } : row))
+                        )
+                      }
+                      placeholder={scaleDraftHidePoints ? 'Achievement level' : 'Remark'}
+                      className={`${schoolInputCls} ${
+                        !scaleDraftHidePoints && !scaleDraftNumericOnly ? 'col-span-4' : 'col-span-5'
+                      } px-2 py-1.5 text-[11px]`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setScaleDraftBands((prev) => prev.filter((_, i) => i !== idx))}
+                      className="col-span-1 p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer flex justify-center"
+                      aria-label="Remove band"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {(scaleDraftHidePoints || Boolean(b.descriptor)) && !scaleDraftNumericOnly && (
+                    <input
+                      type="text"
+                      value={b.descriptor || ''}
+                      onChange={(e) =>
+                        setScaleDraftBands((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, descriptor: e.target.value } : row))
+                        )
+                      }
+                      placeholder="Achievement description (optional)"
+                      className={`${schoolInputCls} px-2 py-1 text-[10.5px]`}
+                    />
+                  )}
                 </div>
               ))}
             </div>
@@ -2230,7 +2796,38 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             </div>
 
             <div className="space-y-2">
-              <span className={schoolLabelCls}>Developmental Competencies &amp; Skills</span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className={schoolLabelCls}>
+                  {isCbcScale(commentRow.scale)
+                    ? 'NCDC Generic Skills & Developmental Competencies'
+                    : 'Developmental Competencies & Skills'}
+                </span>
+                {isCbcScale(commentRow.scale) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraftCompetencies((prev) => {
+                        const existingMap = new Map(prev.map((c) => [c.area.trim().toLowerCase(), c]));
+                        const ncdcRows = DEFAULT_CBC_GENERIC_SKILLS.map(
+                          (area) =>
+                            existingMap.get(area.toLowerCase()) || {
+                              area,
+                              rating: '' as CompetencyRating | '',
+                              comment: '',
+                            }
+                        );
+                        const extras = prev.filter(
+                          (c) => !DEFAULT_CBC_GENERIC_SKILLS.some((g) => g.toLowerCase() === c.area.trim().toLowerCase())
+                        );
+                        return [...ncdcRows, ...extras];
+                      })
+                    }
+                    className="text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Load 5 NCDC Generic Skills
+                  </button>
+                )}
+              </div>
               <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
                 {draftCompetencies.map((c, idx) => (
                   <div
@@ -2308,145 +2905,203 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       </SchoolModal>
 
       {/* Final Term Report Card Preview Modal */}
-      <SchoolModal
-        open={Boolean(reportRow)}
-        title={reportRow?.scale.numericOnly ? 'Nursery Progress Report Card' : 'Final Term Report Card'}
-        subtitle={reportRow ? `${reportRow.student.title} · ${effectiveTermName} · ${activeYearLabel}` : ''}
-        maxWidthClass="max-w-2xl"
-        allowPrint
-        onClose={() => setReportStudentId(null)}
-      >
-        {reportRow && (
-          <div className="space-y-4">
-            <div className="border border-slate-200 dark:border-slate-700 rounded-2xl p-4 space-y-3 bg-white dark:bg-slate-950">
-              <div className="text-center border-b border-emerald-600/40 pb-2.5">
-                <h4 className="text-base font-black text-[#0E6A33] dark:text-emerald-400">
-                  {business.name || 'Briivu School'}
-                </h4>
-                <p className="text-[11px] text-slate-500">
-                  {[business.address, business.phone, business.email].filter(Boolean).join(' · ') || 'Academic Report Card'}
-                </p>
-                <p className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mt-1 uppercase tracking-wide">
-                  {reportRow.scale.numericOnly ? 'Nursery Progress Report Card' : 'Final Term Academic Report Card'}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                <div><span className="text-slate-400">Learner:</span> <strong>{reportRow.student.title}</strong></div>
-                <div className="text-right"><span className="text-slate-400">Term:</span> <strong>{effectiveTermName}</strong></div>
-                <div><span className="text-slate-400">Class:</span> <strong>{reportRow.student.subtitle || '—'}</strong></div>
-                <div className="text-right"><span className="text-slate-400">Year:</span> <strong>{activeYearLabel}</strong></div>
-                <div><span className="text-slate-400">ID:</span> <strong>{reportRow.student.codeOrRef || '—'}</strong></div>
-                <div className="text-right">
-                  <span className="text-slate-400">Position:</span>{' '}
-                  <strong>{reportRow.position ? `${reportRow.position} of ${totalRankedStudents}` : '—'}</strong>
-                </div>
-                {reportRow.comment?.attendanceDays && (
-                  <div className="col-span-2">
-                    <span className="text-slate-400">Attendance:</span> <strong>{reportRow.comment.attendanceDays}</strong>
+      {(() => {
+        const reportIsNursery = Boolean(reportRow?.scale.numericOnly);
+        const reportIsCbc = Boolean(reportRow && isCbcScale(reportRow.scale));
+        const reportUsesPoints = Boolean(reportRow && scaleUsesPoints(reportRow.scale));
+        return (
+          <SchoolModal
+            open={Boolean(reportRow)}
+            title={
+              reportIsNursery
+                ? 'Nursery Progress Report Card'
+                : reportIsCbc
+                ? 'Competency-Based Report Card'
+                : 'Final Term Report Card'
+            }
+            subtitle={reportRow ? `${reportRow.student.title} · ${effectiveTermName} · ${activeYearLabel}` : ''}
+            maxWidthClass="max-w-2xl"
+            allowPrint
+            onClose={() => setReportStudentId(null)}
+          >
+            {reportRow && (
+              <div className="space-y-4">
+                <div className="border border-slate-200 dark:border-slate-700 rounded-2xl p-4 space-y-3 bg-white dark:bg-slate-950">
+                  <div className="text-center border-b border-emerald-600/40 pb-2.5">
+                    <h4 className="text-base font-black text-[#0E6A33] dark:text-emerald-400">
+                      {business.name || 'Briivu School'}
+                    </h4>
+                    <p className="text-[11px] text-slate-500">
+                      {[business.address, business.phone, business.email].filter(Boolean).join(' · ') || 'Academic Report Card'}
+                    </p>
+                    <p className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mt-1 uppercase tracking-wide">
+                      {reportIsNursery
+                        ? 'Nursery Progress Report Card'
+                        : reportIsCbc
+                        ? `Competency-Based Academic Report Card · ${reportRow.scale.name}`
+                        : 'Final Term Academic Report Card'}
+                    </p>
                   </div>
-                )}
-              </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs border-collapse">
-                  <thead>
-                    <tr className="bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px]">
-                      <th className="text-left px-2 py-1.5 rounded-l-lg">Subject</th>
-                      <th className="text-center px-2 py-1.5">{reportRow.scale.numericOnly ? 'Mark / 100' : 'Final %'}</th>
-                      {!reportRow.scale.numericOnly && (
-                        <>
-                          <th className="text-center px-2 py-1.5">Grade</th>
-                          <th className="text-center px-2 py-1.5">Pts</th>
-                        </>
-                      )}
-                      <th className="text-left px-2 py-1.5 rounded-r-lg">Remark</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {reportRow.subjectResults
-                      .filter((sr) => sr.finalPercent !== null)
-                      .map((sr) => (
-                        <tr key={sr.subject}>
-                          <td className="px-2 py-1.5 font-bold">{sr.subject}</td>
-                          <td className="px-2 py-1.5 text-center font-bold">{sr.finalPercent?.toFixed(1)}</td>
-                          {!reportRow.scale.numericOnly && (
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                    <div><span className="text-slate-400">Learner:</span> <strong>{reportRow.student.title}</strong></div>
+                    <div className="text-right"><span className="text-slate-400">Term:</span> <strong>{effectiveTermName}</strong></div>
+                    <div><span className="text-slate-400">Class:</span> <strong>{reportRow.student.subtitle || '—'}</strong></div>
+                    <div className="text-right"><span className="text-slate-400">Year:</span> <strong>{activeYearLabel}</strong></div>
+                    <div><span className="text-slate-400">ID:</span> <strong>{reportRow.student.codeOrRef || '—'}</strong></div>
+                    <div className="text-right">
+                      <span className="text-slate-400">Position:</span>{' '}
+                      <strong>{reportRow.position ? `${reportRow.position} of ${totalRankedStudents}` : '—'}</strong>
+                    </div>
+                    {reportRow.comment?.attendanceDays && (
+                      <div className="col-span-2">
+                        <span className="text-slate-400">Attendance:</span> <strong>{reportRow.comment.attendanceDays}</strong>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px]">
+                          <th className="text-left px-2 py-1.5 rounded-l-lg">Subject</th>
+                          <th className="text-center px-2 py-1.5">{reportIsNursery ? 'Mark / 100' : 'Final %'}</th>
+                          {!reportIsNursery && (
                             <>
-                              <td className="px-2 py-1.5 text-center font-black">{sr.grade?.grade || '—'}</td>
-                              <td className="px-2 py-1.5 text-center">{sr.grade?.points ?? 0}</td>
+                              <th className="text-center px-2 py-1.5">Grade</th>
+                              {reportUsesPoints && <th className="text-center px-2 py-1.5">Pts</th>}
                             </>
                           )}
-                          <td className="px-2 py-1.5 text-slate-500">{sr.grade?.remark || '—'}</td>
+                          <th className="text-left px-2 py-1.5 rounded-r-lg">
+                            {reportIsCbc ? 'Achievement Level & Description' : 'Remark'}
+                          </th>
                         </tr>
-                      ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-center text-[11px]">
-                <div>
-                  <span className="block text-[9.5px] uppercase text-slate-400">Total</span>
-                  <strong className="text-sm">
-                    {reportRow.total.toFixed(1)} / {reportRow.maxTotal}
-                  </strong>
-                </div>
-                <div>
-                  <span className="block text-[9.5px] uppercase text-slate-400">Average</span>
-                  <strong className="text-sm">{reportRow.average.toFixed(1)}%</strong>
-                </div>
-                <div>
-                  <span className="block text-[9.5px] uppercase text-slate-400">Overall</span>
-                  <strong className="text-sm text-[#0E6A33] dark:text-emerald-400">
-                    {reportRow.scale.numericOnly
-                      ? reportRow.overallGrade?.remark || '—'
-                      : `${reportRow.overallGrade?.grade || '—'} (${reportRow.totalPoints} pts)`}
-                  </strong>
-                </div>
-              </div>
-
-              {(reportRow.comment?.competencies || []).filter((c) => c.rating || c.comment).length > 0 && (
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
-                  <h5 className="text-[10.5px] font-black uppercase text-[#0E6A33] dark:text-emerald-400">
-                    Developmental Competencies
-                  </h5>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
-                    {(reportRow.comment?.competencies || [])
-                      .filter((c) => c.rating || c.comment)
-                      .map((c, idx) => (
-                        <div key={idx} className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900 rounded-lg px-2 py-1">
-                          <span className="font-semibold truncate">{c.area}</span>
-                          <SchoolBadge label={c.rating || 'Noted'} tone="cyan" />
-                        </div>
-                      ))}
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {reportRow.subjectResults
+                          .filter((sr) => sr.finalPercent !== null)
+                          .map((sr) => (
+                            <tr key={sr.subject}>
+                              <td className="px-2 py-1.5 font-bold align-top">
+                                <span>{sr.subject}</span>
+                                {reportIsCbc && sr.topicScore03Avg !== null && (
+                                  <span className="block text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                    Topics (0–3): {sr.topicScore03Avg.toFixed(1)}/3.0 ·{' '}
+                                    {resolveNcdcIdentifier(sr.topicScore03Avg).shortLabel}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-2 py-1.5 text-center font-bold align-top">{sr.finalPercent?.toFixed(1)}</td>
+                              {!reportIsNursery && (
+                                <>
+                                  <td className="px-2 py-1.5 text-center font-black align-top">{sr.grade?.grade || '—'}</td>
+                                  {reportUsesPoints && (
+                                    <td className="px-2 py-1.5 text-center align-top">{sr.grade?.points ?? 0}</td>
+                                  )}
+                                </>
+                              )}
+                              <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300 align-top">
+                                <span className={reportIsCbc ? 'font-bold text-slate-800 dark:text-slate-100' : ''}>
+                                  {sr.grade?.remark || '—'}
+                                </span>
+                                {reportIsCbc && sr.grade?.descriptor && (
+                                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                                    {sr.grade.descriptor}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
                   </div>
-                </div>
-              )}
 
-              {(reportRow.comment?.classTeacherComment || reportRow.comment?.headTeacherComment || reportRow.comment?.conductRemark) && (
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px]">
-                  {reportRow.comment.classTeacherComment && (
-                    <p><strong className="text-slate-600 dark:text-slate-300">Class Teacher:</strong> {reportRow.comment.classTeacherComment}</p>
+                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-center text-[11px]">
+                    <div>
+                      <span className="block text-[9.5px] uppercase text-slate-400">Total</span>
+                      <strong className="text-sm">
+                        {reportRow.total.toFixed(1)} / {reportRow.maxTotal}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="block text-[9.5px] uppercase text-slate-400">Average</span>
+                      <strong className="text-sm">{reportRow.average.toFixed(1)}%</strong>
+                    </div>
+                    <div>
+                      <span className="block text-[9.5px] uppercase text-slate-400">
+                        {reportIsCbc ? 'Overall Achievement' : 'Overall'}
+                      </span>
+                      <strong className="text-sm text-[#0E6A33] dark:text-emerald-400">
+                        {reportIsNursery
+                          ? reportRow.overallGrade?.remark || '—'
+                          : !reportUsesPoints
+                          ? `${reportRow.overallGrade?.grade || '—'} · ${reportRow.overallGrade?.remark || '—'}`
+                          : `${reportRow.overallGrade?.grade || '—'} (${reportRow.totalPoints} pts)`}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {(reportRow.comment?.competencies || []).filter((c) => c.rating || c.comment).length > 0 && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                      <h5 className="text-[10.5px] font-black uppercase text-[#0E6A33] dark:text-emerald-400">
+                        {reportIsCbc ? 'NCDC Generic Skills & Competencies' : 'Developmental Competencies'}
+                      </h5>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[11px]">
+                        {(reportRow.comment?.competencies || [])
+                          .filter((c) => c.rating || c.comment)
+                          .map((c, idx) => (
+                            <div key={idx} className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-900 rounded-lg px-2 py-1">
+                              <span className="font-semibold truncate">{c.area}</span>
+                              <SchoolBadge label={c.rating || 'Noted'} tone="cyan" />
+                            </div>
+                          ))}
+                      </div>
+                    </div>
                   )}
-                  {reportRow.comment.headTeacherComment && (
-                    <p><strong className="text-slate-600 dark:text-slate-300">Head Teacher:</strong> {reportRow.comment.headTeacherComment}</p>
+
+                  {(reportRow.comment?.classTeacherComment || reportRow.comment?.headTeacherComment || reportRow.comment?.conductRemark) && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px]">
+                      {reportRow.comment.classTeacherComment && (
+                        <p><strong className="text-slate-600 dark:text-slate-300">Class Teacher:</strong> {reportRow.comment.classTeacherComment}</p>
+                      )}
+                      {reportRow.comment.headTeacherComment && (
+                        <p><strong className="text-slate-600 dark:text-slate-300">Head Teacher:</strong> {reportRow.comment.headTeacherComment}</p>
+                      )}
+                      {reportRow.comment.conductRemark && (
+                        <p><strong className="text-slate-600 dark:text-slate-300">Conduct:</strong> {reportRow.comment.conductRemark}</p>
+                      )}
+                    </div>
                   )}
-                  {reportRow.comment.conductRemark && (
-                    <p><strong className="text-slate-600 dark:text-slate-300">Conduct:</strong> {reportRow.comment.conductRemark}</p>
+
+                  {reportIsCbc ? (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                      <p className="text-[9.5px] font-bold uppercase tracking-wide text-slate-500 text-center">
+                        Grading Key · {reportRow.scale.name}
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[9.5px] text-slate-500 dark:text-slate-400">
+                        {reportRow.scale.bands.map((b, i) => (
+                          <p key={`${b.grade}-${i}`} className="leading-snug">
+                            <strong className="text-slate-700 dark:text-slate-200">
+                              {b.grade} ({b.minScore}–{b.maxScore}%) · {b.remark}
+                            </strong>
+                            {b.descriptor ? `: ${b.descriptor}` : ''}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[9.5px] text-center text-slate-400 pt-1">
+                      Scale: {reportRow.scale.name} ·{' '}
+                      {reportRow.scale.bands
+                        .map((b) =>
+                          reportIsNursery
+                            ? `${b.minScore}–${b.maxScore}: ${b.remark}`
+                            : `${b.grade} (${b.minScore}–${b.maxScore})`
+                        )
+                        .join(' · ')}
+                    </p>
                   )}
                 </div>
-              )}
-
-              <p className="text-[9.5px] text-center text-slate-400 pt-1">
-                Scale: {reportRow.scale.name} ·{' '}
-                {reportRow.scale.bands
-                  .map((b) =>
-                    reportRow.scale.numericOnly
-                      ? `${b.minScore}–${b.maxScore}: ${b.remark}`
-                      : `${b.grade} (${b.minScore}–${b.maxScore})`
-                  )
-                  .join(' · ')}
-              </p>
-            </div>
 
             <div className="flex flex-wrap gap-2 print:hidden">
               <button type="button" onClick={() => window.print()} className={`${schoolSecondaryBtnCls} flex-1`}>
@@ -2488,9 +3143,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 <span>Excel</span>
               </button>
             </div>
-          </div>
-        )}
-      </SchoolModal>
+              </div>
+            )}
+          </SchoolModal>
+          );
+        })()}
 
       {/* Individual Assessment Breakdown Modal */}
       <SchoolModal
@@ -2527,23 +3184,41 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                         {entries.map(({ assess, cell }) => {
                           if (!cell) return null;
                           const band = resolveGrade(cell.percent, individualRow.scale.bands);
+                          const rowIsCbc = isCbcScale(individualRow.scale);
+                          const is03 = rowIsCbc && (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3);
                           return (
                             <tr key={`${sr.subject}-${assess.id}`}>
-                              <td className="px-2.5 py-1.5 font-semibold">{sr.subject}</td>
-                              <td className="px-2.5 py-1.5">
-                                {assess.name}
+                              <td className="px-2.5 py-1.5 font-semibold align-top">{sr.subject}</td>
+                              <td className="px-2.5 py-1.5 align-top">
+                                <span>{assess.name}</span>
                                 {assess.isDiagnostic && (
                                   <span className="ml-1 text-[10px] font-bold text-amber-600">(Diag)</span>
                                 )}
+                                {rowIsCbc && assess.evidenceType && (
+                                  <span className="block text-[9.5px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                                    {assess.evidenceType}
+                                  </span>
+                                )}
+                                {cell.teacherRemark && (
+                                  <span className="block text-[10px] text-slate-500 italic">
+                                    {rowIsCbc ? 'Feedback: ' : 'Remark: '}
+                                    {cell.teacherRemark}
+                                  </span>
+                                )}
                               </td>
-                              <td className="px-2 py-1.5 text-center font-bold">
+                              <td className="px-2 py-1.5 text-center font-bold align-top">
                                 {cell.rawScore} / {cell.maxMarks}
+                                {is03 && (
+                                  <span className="block text-[9.5px] text-emerald-700 dark:text-emerald-400 font-semibold">
+                                    {resolveNcdcIdentifier(cell.rawScore).shortLabel}
+                                  </span>
+                                )}
                               </td>
-                              <td className="px-2 py-1.5 text-center">{cell.percent.toFixed(1)}%</td>
-                              <td className="px-2 py-1.5 text-center">
+                              <td className="px-2 py-1.5 text-center align-top">{cell.percent.toFixed(1)}%</td>
+                              <td className="px-2 py-1.5 text-center align-top">
                                 {cell.includedInFinal ? `${assess.contributionPercent || '—'}` : 'Excl'}
                               </td>
-                              <td className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300">
+                              <td className="px-2.5 py-1.5 text-slate-600 dark:text-slate-300 align-top">
                                 {individualRow.scale.numericOnly
                                   ? band.remark
                                   : `${band.grade} · ${band.remark}`}
@@ -2564,6 +3239,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                           <td className="px-2.5 py-1.5 text-[#0E6A33] dark:text-emerald-400">
                             {individualRow.scale.numericOnly
                               ? sr.grade?.remark || '—'
+                              : !scaleUsesPoints(individualRow.scale)
+                              ? sr.grade
+                                ? `${sr.grade.grade} · ${sr.grade.remark}`
+                                : '—'
                               : sr.grade
                               ? `${sr.grade.grade} (${sr.grade.points} pt)`
                               : '—'}
@@ -2615,6 +3294,145 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             </div>
           </div>
         )}
+      </SchoolModal>
+
+      {/* New Curriculum (CBC) A–E & NCDC Assessment Guidelines Modal */}
+      <SchoolModal
+        open={cbcGuideOpen}
+        title="New Curriculum (CBC) Assessment & Grading Guidelines"
+        subtitle="Teacher reference based on NCDC Assessment Guidelines & UNEB A–E Competency Scale"
+        maxWidthClass="max-w-2xl"
+        onClose={() => setCbcGuideOpen(false)}
+      >
+        <div className="space-y-4 text-xs text-slate-700 dark:text-slate-200 max-h-[75vh] overflow-y-auto pr-1">
+          {/* Section 1: A-E Grading Scale */}
+          <div className="space-y-2">
+            <h4 className="text-xs font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+              1. Uganda CBC A–E Grading Scale &amp; Meaning
+            </h4>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Unlike the old D1–F9 points/aggregates system, CBC A–E measures how well learners apply acquired knowledge and skills in real-life situations.
+            </p>
+            <div className="space-y-1.5">
+              {UGANDA_CBC_AE_SCALE.map((band) => (
+                <div
+                  key={band.grade}
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-2.5 flex items-start gap-2.5"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-[#0E6A33] text-white font-black text-sm flex items-center justify-center shrink-0">
+                    {band.grade}
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="font-extrabold text-slate-900 dark:text-white">{band.remark}</span>
+                      <span className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400">
+                        {band.minScore}–{band.maxScore}%
+                      </span>
+                    </div>
+                    {band.descriptor && (
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                        {band.descriptor}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Section 2: How Formative Assessment & 0-3 Topic Identifiers Work */}
+          <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <h4 className="text-xs font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+              2. Topic / Unit Competency Identifiers (0–3 Scale)
+            </h4>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Assessment is <strong>criterion-referenced</strong> against each syllabus Topic Competency and its Learning Outcomes (<strong>k</strong> Knowledge, <strong>u</strong> Understanding, <strong>s</strong> Skills, <strong>a</strong> Attitudes). Instead of relying only on recall tests, teachers score each Topic/Unit (Activity of Integration) from <strong>0 to 3</strong>:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              {NCDC_TOPIC_IDENTIFIERS.map((idBand) => (
+                <div
+                  key={idBand.score}
+                  className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/30 p-2 flex items-start gap-2"
+                >
+                  <span className="w-6 h-6 rounded-lg bg-emerald-700 text-white font-black text-xs flex items-center justify-center shrink-0">
+                    {idBand.score}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="font-extrabold text-slate-900 dark:text-white text-[11px]">{idBand.label}</p>
+                    <p className="text-[10.5px] text-slate-600 dark:text-slate-300 leading-snug">{idBand.descriptor}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Section 3: 20% / 80% Weighting & CATs */}
+          <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <h4 className="text-xs font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+              3. Continuous Formative (20%) &amp; Summative / CATs (80%)
+            </h4>
+            <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <li>
+                <strong>School-Based Formative Assessments (20%):</strong> Ongoing topic/unit evaluations recorded throughout the term are averaged across topics (range 0.0–3.0) and contribute 20% toward final achievement.
+              </li>
+              <li>
+                <strong>Summative &amp; Controlled Assessment Tasks (80%):</strong> Longer applied tasks (CATs) and end-of-term evaluations assess deeper understanding and higher-order thinking (<em>Applying, Analysing, Evaluating, Creating</em>). Use the <strong>CBC 20% / 80% Preset</strong> button to apply these weights automatically.
+              </li>
+            </ul>
+          </div>
+
+          {/* Section 4: Triangulation Evidence */}
+          <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <h4 className="text-xs font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+              4. Triangulation of Evidence (Observation · Conversation · Product)
+            </h4>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-slate-50/70 dark:bg-slate-800/40">
+                <p className="font-extrabold text-slate-900 dark:text-white text-[11px]">Observation</p>
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400">Watching learners carry out practical work and group tasks (best for assessing skills).</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-slate-50/70 dark:bg-slate-800/40">
+                <p className="font-extrabold text-slate-900 dark:text-white text-[11px]">Conversation</p>
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400">Asking questions and listening to pair/group discussions (best for knowledge &amp; understanding).</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-2 bg-slate-50/70 dark:bg-slate-800/40">
+                <p className="font-extrabold text-slate-900 dark:text-white text-[11px]">Product</p>
+                <p className="text-[10.5px] text-slate-500 dark:text-slate-400">Appraising permanent work such as written reports, diagrams, maps, calculations, or models.</p>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 5: 5 Generic Skills & Actionable Feedback */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="space-y-1">
+              <h4 className="text-xs font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+                5. Five Generic Skills
+              </h4>
+              <p className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                Developed across all subjects and rated on CBC report cards:
+              </p>
+              <ul className="list-disc pl-4 space-y-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                {DEFAULT_CBC_GENERIC_SKILLS.map((skill) => (
+                  <li key={skill}>{skill}</li>
+                ))}
+              </ul>
+            </div>
+            <div className="space-y-1">
+              <h4 className="text-xs font-black uppercase tracking-wide text-[#0E6A33] dark:text-emerald-400">
+                6. Actionable Teacher Feedback
+              </h4>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                Effective feedback must be <strong>Encouraging, Specific, Immediate, Honest,</strong> and <strong>Actionable</strong> — clarifying what the learner did well, closing learning gaps, and telling them clearly what to do next.
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-1 flex justify-end">
+            <button type="button" onClick={() => setCbcGuideOpen(false)} className={schoolPrimaryBtnCls}>
+              Got It
+            </button>
+          </div>
+        </div>
       </SchoolModal>
 
       <ConfirmActionModal

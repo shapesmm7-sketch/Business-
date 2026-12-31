@@ -6,7 +6,10 @@ import {
   ConsolidatedStudentRow,
   CustomAssessment,
   GradingScaleConfig,
+  isCbcScale,
   resolveGrade,
+  resolveNcdcIdentifier,
+  scaleUsesPoints,
 } from './schoolGradingUtils';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -62,11 +65,17 @@ function renderReportCardPage(
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
   const isNursery = Boolean(row.scale.numericOnly);
+  const isCbc = isCbcScale(row.scale);
+  const usesPoints = scaleUsesPoints(row.scale);
 
   let y = addSchoolHeader(
     doc,
     business,
-    isNursery ? 'NURSERY PROGRESS REPORT CARD' : 'FINAL TERM ACADEMIC REPORT CARD',
+    isNursery
+      ? 'NURSERY PROGRESS REPORT CARD'
+      : isCbc
+      ? 'COMPETENCY-BASED ACADEMIC REPORT CARD'
+      : 'FINAL TERM ACADEMIC REPORT CARD',
     `${academicYear ? `Academic Year ${academicYear} · ` : ''}${termName} · ${row.scale.name}`
   );
 
@@ -101,14 +110,17 @@ function renderReportCardPage(
   doc.setFontSize(8.8);
   doc.setTextColor(14, 106, 51);
   doc.text('Subject', 16, y);
-  doc.text('Assessments', 78, y, { align: 'center' });
-  doc.text(isNursery ? 'Mark / 100' : 'Final (%)', 108, y, { align: 'center' });
-  if (!isNursery) {
-    doc.text('Grade', 130, y, { align: 'center' });
-    doc.text('Pts', 146, y, { align: 'center' });
-    doc.text('Remark', 156, y);
+  doc.text('Assessments', 74, y, { align: 'center' });
+  doc.text(isNursery ? 'Mark / 100' : 'Final (%)', 102, y, { align: 'center' });
+  if (isNursery) {
+    doc.text('Performance Remark', 128, y);
+  } else if (!usesPoints) {
+    doc.text('Grade', 122, y, { align: 'center' });
+    doc.text(isCbc ? 'Achievement & Description' : 'Remark', 134, y);
   } else {
-    doc.text('Performance Remark', 132, y);
+    doc.text('Grade', 126, y, { align: 'center' });
+    doc.text('Pts', 142, y, { align: 'center' });
+    doc.text('Remark', 154, y);
   }
   y += 7;
 
@@ -118,27 +130,52 @@ function renderReportCardPage(
 
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
   for (const sr of scoredSubjects) {
-    if (y > pageH - 55) {
+    if (y > pageH - 58) {
       doc.addPage();
       y = 18;
     }
-    const modeTag = sr.calculationMode === 'weighted' ? `${sr.assessmentCount} (W:${sr.weightCovered}%)` : `${sr.assessmentCount} avg`;
-    doc.text(sr.subject.slice(0, 30), 16, y);
-    doc.text(modeTag, 78, y, { align: 'center' });
+    const baseModeTag =
+      sr.calculationMode === 'weighted' ? `${sr.assessmentCount} (W:${sr.weightCovered}%)` : `${sr.assessmentCount} avg`;
+    const modeTag =
+      isCbc && sr.topicScore03Avg !== null ? `${baseModeTag} · T:${sr.topicScore03Avg.toFixed(1)}/3` : baseModeTag;
+    doc.text(sr.subject.slice(0, 28), 16, y);
+    doc.text(modeTag, 74, y, { align: 'center' });
     doc.setFont('helvetica', 'bold');
-    doc.text(`${(sr.finalPercent ?? 0).toFixed(1)}`, 108, y, { align: 'center' });
-    if (!isNursery) {
-      doc.text(sr.grade?.grade || '—', 130, y, { align: 'center' });
+    doc.text(`${(sr.finalPercent ?? 0).toFixed(1)}`, 102, y, { align: 'center' });
+    if (isNursery) {
       doc.setFont('helvetica', 'normal');
-      doc.text(String(sr.grade?.points ?? 0), 146, y, { align: 'center' });
-      doc.text((sr.grade?.remark || '—').slice(0, 22), 156, y);
+      doc.text((sr.grade?.remark || '—').slice(0, 34), 128, y);
+      doc.setDrawColor(232, 232, 232);
+      doc.line(14, y + 2, pageW - 14, y + 2);
+      y += 7;
+    } else if (!usesPoints) {
+      doc.text(sr.grade?.grade || '—', 122, y, { align: 'center' });
+      const remarkText = sr.grade?.remark || '—';
+      doc.setFont('helvetica', 'bold');
+      doc.text(remarkText, 134, y);
+      doc.setFont('helvetica', 'normal');
+      let rowH = 7;
+      if (isCbc && sr.grade?.descriptor) {
+        doc.setFontSize(7.2);
+        doc.setTextColor(85, 85, 85);
+        const descLines = doc.splitTextToSize(sr.grade.descriptor, pageW - 148);
+        doc.text(descLines, 134, y + 3.6);
+        rowH = Math.max(7.5, 4.5 + descLines.length * 3.1);
+        doc.setFontSize(8.8);
+        doc.setTextColor(30, 30, 30);
+      }
+      doc.setDrawColor(232, 232, 232);
+      doc.line(14, y + rowH - 4.5, pageW - 14, y + rowH - 4.5);
+      y += rowH;
     } else {
+      doc.text(sr.grade?.grade || '—', 126, y, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.text((sr.grade?.remark || '—').slice(0, 32), 132, y);
+      doc.text(String(sr.grade?.points ?? 0), 142, y, { align: 'center' });
+      doc.text((sr.grade?.remark || '—').slice(0, 22), 154, y);
+      doc.setDrawColor(232, 232, 232);
+      doc.line(14, y + 2, pageW - 14, y + 2);
+      y += 7;
     }
-    doc.setDrawColor(232, 232, 232);
-    doc.line(14, y + 2, pageW - 14, y + 2);
-    y += 7;
   }
 
   y += 3;
@@ -152,6 +189,8 @@ function renderReportCardPage(
   doc.text(
     isNursery
       ? `Overall: ${row.overallGrade?.remark || '—'}`
+      : !usesPoints
+      ? `Overall: ${row.overallGrade?.grade || '—'} (${row.overallGrade?.remark || '—'})`
       : `Overall: ${row.overallGrade?.grade || '—'} (${row.totalPoints} pts)`,
     pageW - 17,
     y,
@@ -178,7 +217,7 @@ function renderReportCardPage(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9.5);
     doc.setTextColor(14, 106, 51);
-    doc.text('DEVELOPMENTAL COMPETENCIES & SKILLS', 15, y);
+    doc.text(isCbc ? 'NCDC GENERIC SKILLS & COMPETENCIES' : 'DEVELOPMENTAL COMPETENCIES & SKILLS', 15, y);
     y += 5.5;
     doc.setFontSize(8.5);
     doc.setTextColor(30, 30, 30);
@@ -238,12 +277,19 @@ function renderReportCardPage(
 
   // Grading key footer
   y += 6;
-  doc.setFontSize(7);
-  doc.setTextColor(120, 120, 120);
+  doc.setFontSize(isCbc ? 6.6 : 7);
+  doc.setTextColor(115, 115, 115);
   const keyText = row.scale.bands
-    .map((b) => (isNursery ? `${b.minScore}–${b.maxScore}: ${b.remark}` : `${b.grade} (${b.minScore}–${b.maxScore}%): ${b.remark}`))
-    .join('  |  ');
-  doc.text(keyText, pageW / 2, y, { align: 'center', maxWidth: pageW - 24 });
+    .map((b) =>
+      isNursery
+        ? `${b.minScore}–${b.maxScore}: ${b.remark}`
+        : isCbc && b.descriptor
+        ? `${b.grade} (${b.minScore}–${b.maxScore}%) ${b.remark}: ${b.descriptor}`
+        : `${b.grade} (${b.minScore}–${b.maxScore}%): ${b.remark}`
+    )
+    .join(isCbc ? ' | ' : '  |  ');
+  const keyLines = doc.splitTextToSize(keyText, pageW - 24);
+  doc.text(keyLines, pageW / 2, y, { align: 'center' });
 }
 
 function renderIndividualAssessmentPage(
@@ -333,8 +379,17 @@ function renderIndividualAssessmentPage(
       y,
       { align: 'center' }
     );
+    const indivUsesPoints = scaleUsesPoints(row.scale);
     doc.text(
-      isNursery ? sr.grade?.remark || '—' : sr.grade ? `${sr.grade.grade} (${sr.grade.points} pt)` : '—',
+      isNursery
+        ? sr.grade?.remark || '—'
+        : !indivUsesPoints
+        ? sr.grade
+          ? `${sr.grade.grade} · ${sr.grade.remark}`
+          : '—'
+        : sr.grade
+        ? `${sr.grade.grade} (${sr.grade.points} pt)`
+        : '—',
       165,
       y
     );
@@ -519,8 +574,13 @@ export async function downloadConsolidatedExcel(params: {
   const { rows, assessments, classLabel, subjectLabel, termName, academicYear, subjects } = params;
   const wb = XLSX.utils.book_new();
 
+  const anyUsesPoints = rows.some((r) => scaleUsesPoints(r.scale));
+  const anyIsCbc = rows.some((r) => isCbcScale(r.scale));
+
   // Sheet 1: Summary across all selected subjects
   const summaryData = rows.map((row) => {
+    const usesPts = scaleUsesPoints(row.scale);
+    const isCbc = isCbcScale(row.scale);
     const out: Record<string, string | number> = {
       Position: row.position || '',
       Learner: row.student.title,
@@ -535,8 +595,13 @@ export async function downloadConsolidatedExcel(params: {
     out['Total'] = row.total;
     out['Average (%)'] = row.average;
     out['Grade / Band'] = row.scale.numericOnly ? `${row.average.toFixed(0)}/100` : row.overallGrade?.grade || '';
-    out['Points'] = row.totalPoints;
+    if (anyUsesPoints) {
+      out['Points'] = usesPts ? row.totalPoints : '';
+    }
     out['Remark'] = row.overallGrade?.remark || '';
+    if (anyIsCbc) {
+      out['Achievement Description'] = isCbc ? row.overallGrade?.descriptor || '' : '';
+    }
     return out;
   });
   const wsSummary = XLSX.utils.json_to_sheet(summaryData);
@@ -546,6 +611,8 @@ export async function downloadConsolidatedExcel(params: {
   const targetSubjects = subjectLabel === 'All Subjects' ? subjects.slice(0, 15) : [subjectLabel];
   for (const subj of targetSubjects) {
     const sheetData = rows.map((row) => {
+      const usesPts = scaleUsesPoints(row.scale);
+      const isCbc = isCbcScale(row.scale);
       const sr = row.subjectResults.find((s) => s.subject.toLowerCase() === subj.toLowerCase());
       const out: Record<string, string | number> = {
         Position: row.position || '',
@@ -560,13 +627,24 @@ export async function downloadConsolidatedExcel(params: {
         out[colName] = cell ? cell.rawScore : '';
       }
       out['Final (%)'] = sr?.finalPercent !== null && sr?.finalPercent !== undefined ? sr.finalPercent : '';
+      if (anyIsCbc) {
+        out['Topics Avg (0–3)'] =
+          isCbc && sr?.topicScore03Avg !== null && sr?.topicScore03Avg !== undefined
+            ? `${sr.topicScore03Avg.toFixed(1)}/3 (${resolveNcdcIdentifier(sr.topicScore03Avg).shortLabel})`
+            : '';
+      }
       out['Grade / Band'] = row.scale.numericOnly
         ? sr?.finalPercent !== null && sr?.finalPercent !== undefined
           ? `${sr.finalPercent.toFixed(0)}/100`
           : ''
         : sr?.grade?.grade || '';
-      out['Points'] = sr?.grade?.points ?? '';
+      if (anyUsesPoints) {
+        out['Points'] = usesPts ? sr?.grade?.points ?? '' : '';
+      }
       out['Remark'] = sr?.grade?.remark || '';
+      if (anyIsCbc) {
+        out['Achievement Description'] = isCbc ? sr?.grade?.descriptor || '' : '';
+      }
       return out;
     });
     const safeSheetName = subj.replace(/[\\/?*[\]:]/g, '').slice(0, 30) || 'Subject';
@@ -607,6 +685,7 @@ export async function downloadIndividualAssessmentsExcel(params: {
           Subject: sr.subject,
           Assessment: a.name,
           Category: a.category,
+          'Evidence Type': a.evidenceType || '',
           Date: cell.date || a.assessmentDate || '',
           'Raw Score': cell.rawScore,
           'Max Marks': cell.maxMarks,
@@ -616,6 +695,7 @@ export async function downloadIndividualAssessmentsExcel(params: {
           'Included in Final': cell.includedInFinal ? 'Yes' : 'No (Diagnostic/Excluded)',
           'Grade / Band': row.scale.numericOnly ? `${cell.percent.toFixed(0)}/100` : band.grade,
           Remark: band.remark,
+          'Actionable Feedback': cell.teacherRemark || '',
         });
       }
     }
@@ -642,7 +722,12 @@ export async function downloadReportCardsExcel(params: {
   const cards: Record<string, string | number>[] = [];
   const competencies: Record<string, string | number>[] = [];
 
+  const anyUsesPoints = rows.some((r) => scaleUsesPoints(r.scale));
+  const anyIsCbc = rows.some((r) => isCbcScale(r.scale));
+
   for (const row of rows) {
+    const usesPts = scaleUsesPoints(row.scale);
+    const isCbc = isCbcScale(row.scale);
     const base: Record<string, string | number> = {
       Position: row.position || '',
       Learner: row.student.title,
@@ -655,15 +740,28 @@ export async function downloadReportCardsExcel(params: {
     };
     for (const sr of row.subjectResults) {
       if (sr.finalPercent === null) continue;
+      const topicTag =
+        isCbc && sr.topicScore03Avg !== null ? `, T:${sr.topicScore03Avg.toFixed(1)}/3` : '';
       base[sr.subject] = row.scale.numericOnly
         ? `${sr.finalPercent.toFixed(1)} (${sr.grade?.remark || ''})`
+        : isCbc
+        ? `${sr.finalPercent.toFixed(1)} (${sr.grade?.grade || ''} · ${sr.grade?.remark || ''}${topicTag})`
         : `${sr.finalPercent.toFixed(1)} (${sr.grade?.grade || ''})`;
     }
     base['Total'] = row.total;
     base['Max Total'] = row.maxTotal;
     base['Average (%)'] = row.average;
-    base['Overall'] = row.scale.numericOnly ? row.overallGrade?.remark || '' : row.overallGrade?.grade || '';
-    base['Total Points'] = row.totalPoints;
+    base['Overall'] = row.scale.numericOnly
+      ? row.overallGrade?.remark || ''
+      : isCbc
+      ? `${row.overallGrade?.grade || ''} · ${row.overallGrade?.remark || ''}`
+      : row.overallGrade?.grade || '';
+    if (anyUsesPoints) {
+      base['Total Points'] = usesPts ? row.totalPoints : '';
+    }
+    if (anyIsCbc) {
+      base['Achievement Description'] = isCbc ? row.overallGrade?.descriptor || '' : '';
+    }
     base['Attendance'] = row.comment?.attendanceDays || '';
     base['Conduct'] = row.comment?.conductRemark || '';
     base['Class Teacher Comment'] = row.comment?.classTeacherComment || '';

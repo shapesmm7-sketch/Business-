@@ -32,30 +32,12 @@ import {
   saveSchoolRecord,
   todayIsoDate,
 } from './schoolShared';
-
-interface GradeBand {
-  grade: string;
-  minScore: number;
-  maxScore: number;
-  points: number;
-  remark: string;
-}
-
-const DEFAULT_LETTER_BANDS: GradeBand[] = [
-  { grade: 'A', minScore: 80, maxScore: 100, points: 4, remark: 'Excellent' },
-  { grade: 'B', minScore: 70, maxScore: 79, points: 3, remark: 'Very Good' },
-  { grade: 'C', minScore: 60, maxScore: 69, points: 2, remark: 'Good' },
-  { grade: 'D', minScore: 50, maxScore: 59, points: 1, remark: 'Fair' },
-  { grade: 'F', minScore: 0, maxScore: 49, points: 0, remark: 'Needs Work' },
-];
-
-function resolveGradeBand(score: number, bands: GradeBand[]): GradeBand {
-  const rounded = Math.round(score);
-  return (
-    bands.find((b) => rounded >= b.minScore && rounded <= b.maxScore) ||
-    bands[bands.length - 1] || { grade: '-', minScore: 0, maxScore: 100, points: 0, remark: '' }
-  );
-}
+import {
+  inferEducationLevel,
+  parseWeightingConfig,
+  resolveGrade,
+  resolveScaleForClassOrLevel,
+} from './schoolGradingUtils';
 
 export function normalizeCanonicalYear(raw?: string, fallbackDate?: string): string {
   const currentYear = String(new Date().getFullYear());
@@ -354,8 +336,23 @@ export function buildTermArchiveSnapshot(
   );
 
   const scaleRecords = getSchoolRecords(SCHOOL_SECTION_KEYS.MK_SCALES);
-  const rawBands = scaleRecords[0]?.schoolMeta?.bands;
-  const bands: GradeBand[] = Array.isArray(rawBands) && rawBands.length > 0 ? rawBands : DEFAULT_LETTER_BANDS;
+  const weighting = parseWeightingConfig(getSchoolRecords(SCHOOL_SECTION_KEYS.MK_WEIGHTING));
+
+  const resolveArchiveScale = (className: string) => {
+    const matchedCls = classes.find((c) => {
+      const cleanTitle = c.title.trim().toLowerCase();
+      const normTitle = normalizeClassName(c).trim().toLowerCase();
+      const target = className.trim().toLowerCase();
+      return target === cleanTitle || target === normTitle || target.includes(cleanTitle);
+    });
+    const lvl = inferEducationLevel(className, weighting.classLevelOverrides, matchedCls?.id);
+    return resolveScaleForClassOrLevel({
+      level: lvl,
+      scaleRecords,
+      classId: matchedCls?.id,
+      classLabel: className,
+    });
+  };
 
   const studentById = new Map<string, SectorRecord>(allStudents.map((s) => [s.id, s]));
   const marksByStudent = new Map<
@@ -372,16 +369,21 @@ export function buildTermArchiveSnapshot(
   for (const m of markEntries) {
     const sid = String(m.schoolMeta?.studentId || m.id);
     const stu = studentById.get(sid);
+    const className = stu?.subtitle || m.category || 'Unassigned';
+    const scale = resolveArchiveScale(className);
     const subject = String(m.schoolMeta?.subject || m.title.split('·')[1] || 'Subject').trim();
     const score = Number(m.amount) || 0;
     const examType = String(m.schoolMeta?.examType || 'Exam');
-    const grade = String(m.schoolMeta?.grade || resolveGradeBand(score, bands).grade);
+    const band = resolveGrade(score, scale.bands);
+    const grade = String(
+      m.schoolMeta?.grade || (scale.numericOnly ? `${Math.round(score)}/100` : band.grade)
+    );
 
     const cur = marksByStudent.get(sid) || {
       studentId: sid,
       studentName: String(m.schoolMeta?.studentName || stu?.title || m.title.split('·')[0] || 'Student').trim(),
       admissionNo: stu?.codeOrRef,
-      className: stu?.subtitle || m.category || 'Unassigned',
+      className,
       entries: [],
     };
     cur.entries.push({ subject, score, grade, examType });
@@ -390,9 +392,10 @@ export function buildTermArchiveSnapshot(
 
   const reportCards: SchoolTermArchiveReportCard[] = Array.from(marksByStudent.values())
     .map((entry) => {
+      const scale = resolveArchiveScale(entry.className);
       const totalScore = entry.entries.reduce((s, e) => s + e.score, 0);
       const averageScore = entry.entries.length > 0 ? totalScore / entry.entries.length : 0;
-      const band = resolveGradeBand(averageScore, bands);
+      const band = resolveGrade(averageScore, scale.bands);
       return {
         studentId: entry.studentId,
         studentName: entry.studentName,
@@ -401,7 +404,7 @@ export function buildTermArchiveSnapshot(
         subjectsCount: entry.entries.length,
         totalScore,
         averageScore: Math.round(averageScore * 10) / 10,
-        grade: band.grade,
+        grade: scale.numericOnly ? band.remark : band.grade,
         remark: band.remark,
         position: 0,
         subjectBreakdown: entry.entries,

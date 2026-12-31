@@ -187,10 +187,31 @@ export interface SchoolSubjectInfo {
   name: string;
   code?: string;
   classLabel: string;
+  levels?: string[];
   classes: string[];
   teachers: string[];
   customId?: string;
   fromClasses: boolean;
+}
+
+export function parseSubjectLevels(category?: string, metaLevels?: unknown): string[] {
+  const rawList: string[] = Array.isArray(metaLevels)
+    ? metaLevels.map((v) => String(v || '').trim())
+    : String(category || '')
+        .split(',')
+        .map((v) => v.trim());
+
+  const seen = new Set<string>();
+  const cleaned: string[] = [];
+  for (const item of rawList) {
+    if (!item || item === 'All Classes' || item === 'All Levels') continue;
+    const key = item.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      cleaned.push(item);
+    }
+  }
+  return cleaned;
 }
 
 export const SCHOOL_STAFF_ROLES = [
@@ -229,6 +250,7 @@ export function getSchoolSubjects(): SchoolSubjectInfo[] {
     {
       name: string;
       code?: string;
+      levels?: string[];
       classes: Set<string>;
       teachers: Set<string>;
       customId?: string;
@@ -242,15 +264,15 @@ export function getSchoolSubjects(): SchoolSubjectInfo[] {
     const nm = (s.title || '').trim();
     if (!nm) continue;
     const key = nm.toLowerCase();
+    const parsedLevels = parseSubjectLevels(s.category, s.schoolMeta?.levels);
     map.set(key, {
       name: nm,
       code: s.codeOrRef,
-      classes: new Set(
-        s.category && s.category !== 'All Classes' && s.category !== 'All Levels' ? [s.category] : []
-      ),
+      levels: parsedLevels.length > 0 ? parsedLevels : ['All Levels'],
+      classes: new Set(),
       teachers: new Set(),
       customId: s.id,
-      customClassLabel: s.category || 'All Levels',
+      customClassLabel: parsedLevels.length > 0 ? parsedLevels.join(', ') : 'All Levels',
       fromClasses: false,
     });
   }
@@ -301,6 +323,7 @@ export function getSchoolSubjects(): SchoolSubjectInfo[] {
       return {
         name: entry.name,
         code: entry.code,
+        levels: entry.levels,
         classes: classList,
         teachers: Array.from(entry.teachers),
         classLabel: classList.length > 0 ? classList.join(', ') : entry.customClassLabel || 'All Levels',

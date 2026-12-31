@@ -85,34 +85,19 @@ import {
 import { ExamPaperPreviewModal } from './ExamPaperPreviewModal';
 import { ExamQuestionEditorModal } from './ExamQuestionEditorModal';
 import { downloadExamPaperPdf } from './schoolExamPdf';
+import {
+  inferEducationLevel,
+  parseWeightingConfig,
+  resolveGrade,
+  resolveScaleForClassOrLevel,
+  scaleUsesPoints,
+} from './schoolGradingUtils';
 
 interface SchoolExamsPanelProps extends SchoolModuleProps {
   business: BusinessProfile;
 }
 
 type ExamsTab = 'papers' | 'editor' | 'bank' | 'generator' | 'marks';
-
-interface GradeBand {
-  grade: string;
-  minScore: number;
-  maxScore: number;
-  points: number;
-  remark: string;
-}
-
-const DEFAULT_GRADE_BANDS: GradeBand[] = [
-  { grade: 'A', minScore: 80, maxScore: 100, points: 4, remark: 'Excellent' },
-  { grade: 'B', minScore: 70, maxScore: 79, points: 3, remark: 'Very Good' },
-  { grade: 'C', minScore: 60, maxScore: 69, points: 2, remark: 'Good' },
-  { grade: 'D', minScore: 50, maxScore: 59, points: 1, remark: 'Fair' },
-  { grade: 'F', minScore: 0, maxScore: 49, points: 0, remark: 'Needs Work' },
-];
-
-function resolveGradeBand(scorePct: number, bands: GradeBand[]): GradeBand {
-  const rounded = Math.round(scorePct);
-  const found = bands.find((b) => rounded >= b.minScore && rounded <= b.maxScore);
-  return found || bands[bands.length - 1] || DEFAULT_GRADE_BANDS[DEFAULT_GRADE_BANDS.length - 1];
-}
 
 function formatShortDate(iso?: string): string {
   if (!iso) return '—';
@@ -207,6 +192,8 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
     [tick]
   );
   const scaleRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_SCALES), [tick]);
+  const weightingRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_WEIGHTING), [tick]);
+  const weighting = useMemo(() => parseWeightingConfig(weightingRecords), [weightingRecords]);
   const markEntries = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ENTRIES), [tick]);
 
   const rawPaperRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.EX_PAPERS), [tick]);
@@ -233,10 +220,23 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
     [rawBankRecords]
   );
 
-  const activeScaleBands: GradeBand[] = useMemo(() => {
-    const raw = scaleRecords[0]?.schoolMeta?.bands;
-    return Array.isArray(raw) && raw.length > 0 ? raw : DEFAULT_GRADE_BANDS;
-  }, [scaleRecords]);
+  const resolveExamStudentScale = (stu: SectorRecord, fallbackClassName?: string) => {
+    const classLabel = (stu.subtitle || fallbackClassName || '').trim();
+    const matchedCls = classes.find((c) => {
+      const cleanTitle = c.title.trim().toLowerCase();
+      const normTitle = normalizeClassName(c).trim().toLowerCase();
+      const target = classLabel.toLowerCase();
+      return target === cleanTitle || target === normTitle || target.includes(cleanTitle);
+    });
+    const level = inferEducationLevel(classLabel, weighting.classLevelOverrides, matchedCls?.id);
+    const scale = resolveScaleForClassOrLevel({
+      level,
+      scaleRecords,
+      classId: matchedCls?.id,
+      classLabel,
+    });
+    return { level, scale, matchedCls };
+  };
 
   // Unique class options & subject options pulled from existing directories
   const classOptions = useMemo(() => {
@@ -1083,7 +1083,9 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
       if (!Number.isFinite(rawVal)) continue;
 
       const pct = Math.min(100, Math.max(0, Math.round((rawVal / maxMarks) * 100)));
-      const band = resolveGradeBand(pct, activeScaleBands);
+      const { level, scale, matchedCls } = resolveExamStudentScale(stu, activeMarksPaper.className);
+      const band = resolveGrade(pct, scale.bands);
+      const usesPts = scaleUsesPoints(scale);
 
       const existing = markEntries.find(
         (m) =>
@@ -1103,16 +1105,20 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
         category: stu.subtitle || activeMarksPaper.className || 'Class',
         amount: pct,
         date: todayIsoDate(),
-        status: band.grade,
+        status: scale.numericOnly ? `${pct}/100` : band.grade,
         schoolMeta: {
           studentId: stu.id,
           termId,
           termName,
           examType,
           subject: activeMarksPaper.subject,
-          grade: band.grade,
-          points: band.points,
+          grade: scale.numericOnly ? `${pct}/100` : band.grade,
+          points: usesPts ? band.points : undefined,
           remark: band.remark,
+          descriptor: band.descriptor || undefined,
+          scaleName: scale.name,
+          educationLevel: level,
+          classId: matchedCls?.id,
           examPaperId: activeMarksPaper.id,
           examPaperTitle: activeMarksPaper.title,
           rawScore: rawVal,
@@ -2717,7 +2723,8 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                         const pct = Number.isFinite(numericRaw)
                           ? Math.min(100, Math.max(0, Math.round((numericRaw / maxMarks) * 100)))
                           : null;
-                        const band = pct !== null ? resolveGradeBand(pct, activeScaleBands) : null;
+                        const { scale } = resolveExamStudentScale(stu, activeMarksPaper.className);
+                        const band = pct !== null ? resolveGrade(pct, scale.bands) : null;
 
                         return (
                           <div key={stu.id} className="py-2 flex items-center gap-2.5">
@@ -2727,7 +2734,7 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                               </p>
                               <p className="text-[10.5px] text-slate-500 truncate">
                                 {stu.subtitle || 'Class N/A'}
-                                {stu.codeOrRef ? ` · ${stu.codeOrRef}` : ''}
+                                {stu.codeOrRef ? ` · ${stu.codeOrRef}` : ''} · {scale.name}
                               </p>
                             </div>
                             <div className="flex items-center gap-1.5">
@@ -2754,10 +2761,10 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                             <div className="w-16 text-right text-[11px] font-bold text-slate-600 dark:text-slate-300 tabular-nums">
                               {pct !== null ? `${pct}%` : '—'}
                             </div>
-                            <div className="w-12 text-right shrink-0">
+                            <div className="w-14 text-right shrink-0">
                               {band && pct !== null ? (
                                 <SchoolBadge
-                                  label={band.grade}
+                                  label={scale.numericOnly ? band.remark.split(' ')[0] : band.grade}
                                   tone={pct >= 70 ? 'emerald' : pct >= 50 ? 'blue' : 'rose'}
                                 />
                               ) : (

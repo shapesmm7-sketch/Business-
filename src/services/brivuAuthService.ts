@@ -367,18 +367,6 @@ export const BrivuAuthService = {
       StorageService.applyOwnerSubscriptionForWorker(authRes.ownerSubscription, authRes.ownerTrialInfo);
     }
 
-    const hasAccess =
-      Boolean(authRes.user.isAssignedAdmin) ||
-      isAdminLifetimeEmail(authRes.user.email) ||
-      Boolean(authRes.user.trialInfo?.isSubscribed) ||
-      (await this.hasAuthAccess(authRes.user.email));
-    if (!hasAccess) {
-      return {
-        success: false,
-        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
-      };
-    }
-
     const session: BrivuAuthSession = {
       sessionToken: authRes.sessionToken,
       sessionId: authRes.sessionId,
@@ -391,11 +379,18 @@ export const BrivuAuthService = {
       ownerTrialInfo: authRes.ownerTrialInfo,
       businessProfile: authRes.businessProfile,
     });
+    const hasAccess =
+      Boolean(authRes.user.isAssignedAdmin) ||
+      isAdminLifetimeEmail(authRes.user.email) ||
+      Boolean(authRes.user.trialInfo?.isSubscribed) ||
+      (await this.hasAuthAccess(authRes.user.email));
     return {
       success: true,
       user,
       message: authRes.user.isAssignedAdmin
         ? `Signed in as Admin (${authRes.user.adminRole?.name || 'Admin'})`
+        : !hasAccess
+        ? `Signed in as ${user.email}. Subscribe to a Basic plan to resume cloud backup & QR hosting.`
         : `Signed in as ${user.name || user.email}`,
     };
   },
@@ -421,18 +416,6 @@ export const BrivuAuthService = {
       StorageService.applyOwnerSubscriptionForWorker(res.ownerSubscription, res.ownerTrialInfo);
     }
 
-    const hasAccess =
-      Boolean(res.user.isAssignedAdmin) ||
-      isAdminLifetimeEmail(res.user.email) ||
-      Boolean(res.user.trialInfo?.isSubscribed) ||
-      (await this.hasAuthAccess(res.user.email));
-    if (!hasAccess) {
-      return {
-        success: false,
-        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
-      };
-    }
-
     const session: BrivuAuthSession = {
       sessionToken: res.sessionToken,
       sessionId: res.sessionId,
@@ -445,15 +428,21 @@ export const BrivuAuthService = {
       ownerTrialInfo: res.ownerTrialInfo,
       businessProfile: res.businessProfile,
     });
+    const hasAccess =
+      Boolean(res.user.isAssignedAdmin) ||
+      isAdminLifetimeEmail(res.user.email) ||
+      Boolean(res.user.trialInfo?.isSubscribed) ||
+      (await this.hasAuthAccess(res.user.email));
     return {
       success: true,
       user,
       linkedExistingGoogleAccount: res.linkedExistingGoogleAccount,
-      message:
-        res.message ||
-        (res.linkedExistingGoogleAccount
-          ? `Password linked to ${user.email}. All your Google data is ready!`
-          : `Signed in as ${user.name || user.email}`),
+      message: !hasAccess
+        ? `Signed in as ${user.email}. Subscribe to a Basic plan to resume cloud backup & QR hosting.`
+        : res.message ||
+          (res.linkedExistingGoogleAccount
+            ? `Password linked to ${user.email}. All your Google data is ready!`
+            : `Signed in as ${user.name || user.email}`),
     };
   },
 
@@ -529,28 +518,23 @@ export const BrivuAuthService = {
       StorageService.applyOwnerSubscriptionForWorker(res.ownerSubscription, res.ownerTrialInfo);
     }
 
-    const hasAccess =
-      Boolean(res.user.isAssignedAdmin) ||
-      isAdminLifetimeEmail(res.user.email) ||
-      Boolean(res.user.trialInfo?.isSubscribed) ||
-      (await this.hasAuthAccess(res.user.email));
-    if (!hasAccess) {
-      return {
-        success: false,
-        message: 'Your 7-day free trial has ended. Subscribe to Basic to sign in and sync with Cloudflare.',
-      };
-    }
-
     const user = await this.saveAndSyncUser(res.user, session, {
       ownerSubscription: res.ownerSubscription,
       ownerTrialInfo: res.ownerTrialInfo,
       businessProfile: res.businessProfile,
     });
+    const hasAccess =
+      Boolean(res.user.isAssignedAdmin) ||
+      isAdminLifetimeEmail(res.user.email) ||
+      Boolean(res.user.trialInfo?.isSubscribed) ||
+      (await this.hasAuthAccess(res.user.email));
     return {
       success: true,
       user,
       message: res.user.isAssignedAdmin
         ? `Signed in as Admin (${res.user.adminRole?.name || 'Admin'})`
+        : !hasAccess
+        ? `Signed in as ${user.email}. Subscribe to a Basic plan to resume cloud backup & QR hosting.`
         : `Signed in as ${user.name || user.email}`,
     };
   },
@@ -881,6 +865,10 @@ export const BrivuAuthService = {
       lastSessionCheckAt = Date.now();
     }
 
+    if (!isAssignedAdmin && cleanUser.trialInfo?.trialStartedAt) {
+      StorageService.syncServerInstallDate(cleanUser.trialInfo.trialStartedAt);
+    }
+
     const lockedBranchId =
       (cleanUser.isBranchAccount || session?.adminMemberId?.startsWith('branch:')) &&
       cleanUser.branchId &&
@@ -1099,9 +1087,8 @@ export const BrivuAuthService = {
               return;
             }
 
-            await hydrateOwnerBackupAndLiveTables();
-
             if (!latestTrial.isExpired || confirmedSubscribed) {
+              await hydrateOwnerBackupAndLiveTables();
               try {
                 const syncRes = await CloudflareService.syncUserProfile(cleanUser, StorageService.getProfile());
                 if (syncRes.success) {

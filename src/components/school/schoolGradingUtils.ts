@@ -29,13 +29,20 @@ export interface GradeBand {
   maxScore: number;
   points: number;
   remark: string;
+  descriptor?: string;
 }
+
+export type GradingScaleKind = 'numeric' | 'cbc' | 'standard';
 
 export interface GradingScaleConfig {
   id?: string;
   name: string;
-  educationLevel?: EducationLevel | 'default';
+  educationLevel?: EducationLevel | 'default' | string;
+  classId?: string;
+  className?: string;
   numericOnly?: boolean; // When true (e.g. Nursery 0–100), reports emphasize numbers & remarks instead of letter grades
+  hidePoints?: boolean; // When true (e.g. Uganda CBC A–E), reports omit old points/aggregates and show achievement descriptions
+  scaleKind?: GradingScaleKind;
   bands: GradeBand[];
   updatedAt?: string;
 }
@@ -69,11 +76,51 @@ export const NURSERY_SCALE: GradeBand[] = [
 ];
 
 export const UGANDA_CBC_AE_SCALE: GradeBand[] = [
-  { grade: 'A', minScore: 80, maxScore: 100, points: 5, remark: 'Exceptional' },
-  { grade: 'B', minScore: 70, maxScore: 79, points: 4, remark: 'Outstanding' },
-  { grade: 'C', minScore: 60, maxScore: 69, points: 3, remark: 'Satisfactory' },
-  { grade: 'D', minScore: 50, maxScore: 59, points: 2, remark: 'Basic' },
-  { grade: 'E', minScore: 0, maxScore: 49, points: 1, remark: 'Elementary' },
+  {
+    grade: 'A',
+    minScore: 80,
+    maxScore: 100,
+    points: 0,
+    remark: 'Exceptional',
+    descriptor:
+      'Demonstrates an extraordinary level of competency by applying innovatively and creatively the acquired knowledge and skills in real life situations.',
+  },
+  {
+    grade: 'B',
+    minScore: 70,
+    maxScore: 79,
+    points: 0,
+    remark: 'Outstanding',
+    descriptor:
+      'Demonstrates a high level of competency by applying the acquired knowledge and skills in real life situations.',
+  },
+  {
+    grade: 'C',
+    minScore: 60,
+    maxScore: 69,
+    points: 0,
+    remark: 'Satisfactory',
+    descriptor:
+      'Demonstrates an adequate level of competency by applying the acquired knowledge and skills in real life situations.',
+  },
+  {
+    grade: 'D',
+    minScore: 50,
+    maxScore: 59,
+    points: 0,
+    remark: 'Basic',
+    descriptor:
+      'Demonstrates a minimum level of competency in applying the acquired knowledge and skills in real life situations.',
+  },
+  {
+    grade: 'E',
+    minScore: 0,
+    maxScore: 49,
+    points: 0,
+    remark: 'Elementary',
+    descriptor:
+      'Demonstrates below the basic level of competency in applying the acquired knowledge and skills in real life situations.',
+  },
 ];
 
 export const SCALE_PRESETS: {
@@ -81,6 +128,8 @@ export const SCALE_PRESETS: {
   name: string;
   shortLabel: string;
   numericOnly: boolean;
+  hidePoints: boolean;
+  scaleKind: GradingScaleKind;
   bands: GradeBand[];
 }[] = [
   {
@@ -88,6 +137,8 @@ export const SCALE_PRESETS: {
     name: 'Nursery (0–100)',
     shortLabel: 'Nursery (0–100)',
     numericOnly: true,
+    hidePoints: false,
+    scaleKind: 'numeric',
     bands: NURSERY_SCALE,
   },
   {
@@ -95,6 +146,8 @@ export const SCALE_PRESETS: {
     name: 'Standard Letter (A–F)',
     shortLabel: 'Letter (A–F)',
     numericOnly: false,
+    hidePoints: false,
+    scaleKind: 'standard',
     bands: LETTER_SCALE,
   },
   {
@@ -102,6 +155,8 @@ export const SCALE_PRESETS: {
     name: 'Uganda (D1–F9)',
     shortLabel: 'Uganda (D1–F9)',
     numericOnly: false,
+    hidePoints: false,
+    scaleKind: 'standard',
     bands: UGANDA_SCALE,
   },
   {
@@ -109,6 +164,8 @@ export const SCALE_PRESETS: {
     name: 'Uganda CBC (A–E)',
     shortLabel: 'Uganda CBC (A–E)',
     numericOnly: false,
+    hidePoints: true,
+    scaleKind: 'cbc',
     bands: UGANDA_CBC_AE_SCALE,
   },
 ];
@@ -120,7 +177,7 @@ export const LEGACY_EXAM_TYPES = [
   'Quiz / Continuous',
 ];
 
-export const ASSESSMENT_CATEGORIES = [
+export const STANDARD_ASSESSMENT_CATEGORIES = [
   'Beginning of Term',
   'Coursework',
   'Assignment',
@@ -136,7 +193,90 @@ export const ASSESSMENT_CATEGORIES = [
   'Other',
 ] as const;
 
+export const CBC_EXTRA_ASSESSMENT_CATEGORIES = [
+  'Topic / Unit (AoI 0–3)',
+  'Observation',
+  'Conversation / Oral',
+  'Product / Portfolio',
+  'Controlled Assessment Task (CAT)',
+] as const;
+
+export const ASSESSMENT_CATEGORIES = [
+  'Beginning of Term',
+  'Topic / Unit (AoI 0–3)',
+  'Observation',
+  'Conversation / Oral',
+  'Product / Portfolio',
+  'Coursework',
+  'Assignment',
+  'Homework',
+  'Weekly Test',
+  'Monthly Test',
+  'Mid-Term',
+  'Practical Work',
+  'Project',
+  'Controlled Assessment Task (CAT)',
+  'End of Term',
+  'Quiz / Continuous',
+  'Diagnostic',
+  'Other',
+] as const;
+
 export type AssessmentCategory = (typeof ASSESSMENT_CATEGORIES)[number] | string;
+
+export type AssessmentScoringMode = 'marks' | 'ncdc_0_3';
+
+export interface NcdcIdentifierBand {
+  score: 0 | 1 | 2 | 3;
+  shortLabel: string;
+  label: string;
+  descriptor: string;
+}
+
+export const NCDC_TOPIC_IDENTIFIERS: NcdcIdentifierBand[] = [
+  {
+    score: 3,
+    shortLabel: 'All LOs',
+    label: 'All LOs achieved',
+    descriptor: 'All LOs achieved – achievement of the topic competency with ease',
+  },
+  {
+    score: 2,
+    shortLabel: 'Most LOs',
+    label: 'Most LOs achieved',
+    descriptor: 'Most LOs achieved, enough for overall achievement of the topic competency',
+  },
+  {
+    score: 1,
+    shortLabel: 'Some LOs',
+    label: 'Some LOs achieved',
+    descriptor: 'Some LOs achieved, but not sufficient for overall achievement of the competency',
+  },
+  {
+    score: 0,
+    shortLabel: 'No LO',
+    label: 'No LO achieved',
+    descriptor: 'No Learning Outcome (LO) achieved',
+  },
+];
+
+export function resolveNcdcIdentifier(score: number): NcdcIdentifierBand {
+  const clamped = Math.min(3, Math.max(0, Math.round(score)));
+  return (
+    NCDC_TOPIC_IDENTIFIERS.find((b) => b.score === clamped) ||
+    NCDC_TOPIC_IDENTIFIERS[NCDC_TOPIC_IDENTIFIERS.length - 1]
+  );
+}
+
+export const TRIANGULATION_EVIDENCE_TYPES = [
+  '',
+  'Observation',
+  'Conversation',
+  'Product',
+  'Triangulation (Obs + Conv + Prod)',
+] as const;
+
+export type TriangulationEvidenceType = (typeof TRIANGULATION_EVIDENCE_TYPES)[number] | string;
 
 export const COMPETENCY_RATINGS = ['Exceeding', 'Meeting', 'Developing', 'Beginning'] as const;
 export type CompetencyRating = (typeof COMPETENCY_RATINGS)[number];
@@ -166,7 +306,16 @@ export const DEFAULT_COMPETENCIES_SECONDARY = [
   'Conduct & Time Management',
 ];
 
-export function getDefaultCompetenciesForLevel(level: EducationLevel): string[] {
+export const DEFAULT_CBC_GENERIC_SKILLS = [
+  'Critical thinking and problem-solving',
+  'Creativity and innovation',
+  'Communication',
+  'Co-operation and Self-directed Learning',
+  'Numeracy and ICT Literacy',
+];
+
+export function getDefaultCompetenciesForLevel(level: EducationLevel, isCbc = false): string[] {
+  if (isCbc) return DEFAULT_CBC_GENERIC_SKILLS;
   if (level === 'nursery') return DEFAULT_COMPETENCIES_NURSERY;
   if (level === 'primary') return DEFAULT_COMPETENCIES_PRIMARY;
   return DEFAULT_COMPETENCIES_SECONDARY;
@@ -194,6 +343,8 @@ export interface CustomAssessment {
   id: string;
   name: string;
   category: AssessmentCategory;
+  scoringMode?: AssessmentScoringMode;
+  evidenceType?: TriangulationEvidenceType;
   academicYear: string;
   termId: string;
   termName: string;
@@ -221,17 +372,31 @@ export interface WeightingConfig {
   categoryWeights: Record<string, number>;
 }
 
+export const CBC_20_80_CATEGORY_WEIGHTS: Record<string, number> = {
+  'Topic / Unit (AoI 0–3)': 20,
+  Observation: 5,
+  'Conversation / Oral': 5,
+  'Product / Portfolio': 10,
+  Coursework: 20,
+  Assignment: 10,
+  'Mid-Term': 20,
+  'Controlled Assessment Task (CAT)': 80,
+  'End of Term': 80,
+};
+
 export const DEFAULT_WEIGHTING_CONFIG: WeightingConfig = {
   weightedEnabled: false,
   strictTotalValidation: true,
   classLevelOverrides: {},
   categoryWeights: {
     'Beginning of Term': 10,
+    'Topic / Unit (AoI 0–3)': 20,
     Coursework: 15,
     Assignment: 10,
     'Mid-Term': 20,
     'Practical Work': 10,
     Project: 5,
+    'Controlled Assessment Task (CAT)': 80,
     'End of Term': 30,
   },
 };
@@ -280,20 +445,87 @@ export function resolveGrade(score: number, bands: GradeBand[]): GradeBand {
   return sorted[sorted.length - 1];
 }
 
+function hasCbcBandGrades(bands?: GradeBand[]): boolean {
+  if (!Array.isArray(bands) || bands.length !== 5) return false;
+  const grades = new Set(bands.map((b) => String(b.grade || '').trim().toUpperCase()));
+  return (
+    grades.has('A') &&
+    grades.has('B') &&
+    grades.has('C') &&
+    grades.has('D') &&
+    grades.has('E') &&
+    !grades.has('F')
+  );
+}
+
+export function isCbcScale(scale?: Partial<GradingScaleConfig> | null): boolean {
+  if (!scale || scale.numericOnly) return false;
+  if (scale.scaleKind === 'cbc') return true;
+  if (/\bcbc\b|competency/i.test(scale.name || '')) return true;
+  return hasCbcBandGrades(scale.bands);
+}
+
+export function scaleUsesPoints(scale?: Partial<GradingScaleConfig> | null): boolean {
+  if (!scale) return true;
+  return !scale.numericOnly && !scale.hidePoints && !isCbcScale(scale);
+}
+
+const LEGACY_CBC_D_BY =
+  'Demonstrates a minimum level of competency by applying the acquired knowledge and skills in real life situations.';
+const LEGACY_CBC_E_BY =
+  'Demonstrates below the basic level of competency by applying the acquired knowledge and skills in real life situations.';
+
+function enrichScaleBands(bands: GradeBand[], cbcMode: boolean): GradeBand[] {
+  if (!cbcMode) return bands;
+  const cbcByGrade = new Map(UGANDA_CBC_AE_SCALE.map((b) => [b.grade.toUpperCase(), b]));
+  return bands.map((b) => {
+    const key = String(b.grade || '').trim().toUpperCase();
+    const ref = cbcByGrade.get(key);
+    let descriptor = b.descriptor || ref?.descriptor;
+    if (key === 'D' && descriptor === LEGACY_CBC_D_BY && ref?.descriptor) descriptor = ref.descriptor;
+    if (key === 'E' && descriptor === LEGACY_CBC_E_BY && ref?.descriptor) descriptor = ref.descriptor;
+    return {
+      ...b,
+      points: 0,
+      remark: b.remark || ref?.remark || '',
+      descriptor,
+    };
+  });
+}
+
 export function parseScaleRecord(rec: SectorRecord): GradingScaleConfig {
   const rawBands = rec.schoolMeta?.bands;
-  const level = (rec.schoolMeta?.educationLevel as EducationLevel | 'default' | undefined) || 'default';
+  const level = (rec.schoolMeta?.educationLevel as string | undefined) || 'default';
+  const classId = rec.schoolMeta?.classId ? String(rec.schoolMeta.classId) : undefined;
+  const className = rec.schoolMeta?.className ? String(rec.schoolMeta.className) : undefined;
   const name = rec.title || 'Standard Letter (A–F)';
   const numericOnly =
     rec.schoolMeta?.numericOnly !== undefined
       ? Boolean(rec.schoolMeta.numericOnly)
       : level === 'nursery' || /nursery/i.test(name);
+  const bandsInput: GradeBand[] = Array.isArray(rawBands) && rawBands.length > 0 ? rawBands : LETTER_SCALE;
+  const explicitKind = rec.schoolMeta?.scaleKind as GradingScaleKind | undefined;
+  const detectedCbc =
+    !numericOnly &&
+    (explicitKind === 'cbc' || /\bcbc\b|competency/i.test(name) || hasCbcBandGrades(bandsInput));
+  const hidePoints =
+    rec.schoolMeta?.hidePoints !== undefined ? Boolean(rec.schoolMeta.hidePoints) : detectedCbc;
+  const scaleKind: GradingScaleKind = numericOnly
+    ? 'numeric'
+    : detectedCbc
+    ? 'cbc'
+    : explicitKind || 'standard';
+
   return {
     id: rec.id,
     name,
     educationLevel: level,
+    classId,
+    className,
     numericOnly,
-    bands: Array.isArray(rawBands) && rawBands.length > 0 ? rawBands : LETTER_SCALE,
+    hidePoints,
+    scaleKind,
+    bands: enrichScaleBands(bandsInput, detectedCbc),
     updatedAt: rec.updatedAt,
   };
 }
@@ -303,7 +535,7 @@ export function resolveScaleForLevel(
   scaleRecords: SectorRecord[]
 ): GradingScaleConfig {
   const parsed = scaleRecords.map(parseScaleRecord);
-  const levelMatch = parsed.find((s) => s.educationLevel === level);
+  const levelMatch = parsed.find((s) => s.educationLevel === level && !s.classId);
   if (levelMatch) return levelMatch;
 
   if (level === 'nursery') {
@@ -312,30 +544,56 @@ export function resolveScaleForLevel(
       name: 'Nursery (0–100)',
       educationLevel: 'nursery',
       numericOnly: true,
+      hidePoints: false,
+      scaleKind: 'numeric',
       bands: NURSERY_SCALE,
     };
   }
 
   // Primary & Secondary preserve existing default/legacy scale record seamlessly
-  const defaultMatch = parsed.find((s) => !s.educationLevel || s.educationLevel === 'default');
+  const defaultMatch = parsed.find((s) => (!s.educationLevel || s.educationLevel === 'default') && !s.classId);
   if (defaultMatch) return { ...defaultMatch, educationLevel: level };
 
   return {
     name: 'Standard Letter (A–F)',
     educationLevel: level,
     numericOnly: false,
+    hidePoints: false,
+    scaleKind: 'standard',
     bands: LETTER_SCALE,
   };
 }
 
+export function resolveScaleForClassOrLevel(params: {
+  level: EducationLevel;
+  scaleRecords: SectorRecord[];
+  classId?: string;
+  classLabel?: string;
+}): GradingScaleConfig {
+  const { level, scaleRecords, classId, classLabel } = params;
+  const parsed = scaleRecords.map(parseScaleRecord);
+  const cleanLabel = (classLabel || '').trim().toLowerCase();
+
+  const classMatch = parsed.find((s) => {
+    if (classId && (s.classId === classId || s.educationLevel === `class:${classId}`)) return true;
+    if (cleanLabel && s.className && s.className.trim().toLowerCase() === cleanLabel) return true;
+    return false;
+  });
+  if (classMatch) return classMatch;
+
+  return resolveScaleForLevel(level, scaleRecords);
+}
+
 export function resolveDefaultScale(scaleRecords: SectorRecord[]): GradingScaleConfig {
   const parsed = scaleRecords.map(parseScaleRecord);
-  const defaultMatch = parsed.find((s) => !s.educationLevel || s.educationLevel === 'default');
+  const defaultMatch = parsed.find((s) => (!s.educationLevel || s.educationLevel === 'default') && !s.classId);
   if (defaultMatch) return defaultMatch;
   return {
     name: 'Standard Letter (A–F)',
     educationLevel: 'default',
     numericOnly: false,
+    hidePoints: false,
+    scaleKind: 'standard',
     bands: LETTER_SCALE,
   };
 }
@@ -360,11 +618,20 @@ export function parseWeightingConfig(records: SectorRecord[]): WeightingConfig {
 
 export function parseCustomAssessment(rec: SectorRecord): CustomAssessment {
   const m = rec.schoolMeta || {};
-  const isDiag = Boolean(m.isDiagnostic) || String(m.category || '').toLowerCase() === 'diagnostic';
+  const category = String(m.category || rec.category || 'Other');
+  const maxMarks = Math.max(1, Number(m.maxMarks || 100));
+  const isDiag = Boolean(m.isDiagnostic) || category.toLowerCase() === 'diagnostic';
+  const rawScoringMode = m.scoringMode as AssessmentScoringMode | undefined;
+  const scoringMode: AssessmentScoringMode =
+    rawScoringMode === 'ncdc_0_3' || (maxMarks === 3 && /0[\s–-]3|aoi|topic/i.test(category))
+      ? 'ncdc_0_3'
+      : 'marks';
   return {
     id: rec.id,
     name: rec.title || 'Assessment',
-    category: String(m.category || rec.category || 'Other'),
+    category,
+    scoringMode,
+    evidenceType: m.evidenceType ? String(m.evidenceType) : undefined,
     academicYear: String(m.academicYear || (rec.date ? rec.date.slice(0, 4) : String(new Date().getFullYear()))),
     termId: String(m.termId || 'term1'),
     termName: String(m.termName || 'Term 1'),
@@ -373,7 +640,7 @@ export function parseCustomAssessment(rec: SectorRecord): CustomAssessment {
     classNames: Array.isArray(m.classNames) ? m.classNames.map(String) : [],
     allSubjects: m.allSubjects !== false,
     subjectNames: Array.isArray(m.subjectNames) ? m.subjectNames.map(String) : [],
-    maxMarks: Math.max(1, Number(m.maxMarks || 100)),
+    maxMarks,
     assessmentDate: String(m.assessmentDate || rec.date || ''),
     contributionPercent: Math.max(0, Number(m.contributionPercent ?? 0)),
     includeInFinal: isDiag ? false : m.includeInFinal !== false,
@@ -489,6 +756,7 @@ export interface MarkEntryCell {
   snapshotGrade?: string;
   snapshotRemark?: string;
   snapshotPoints?: number;
+  teacherRemark?: string;
   date?: string;
 }
 
@@ -496,6 +764,8 @@ export interface ConsolidatedSubjectResult {
   subject: string;
   byAssessment: Record<string, MarkEntryCell | null>;
   finalPercent: number | null;
+  topicScore03Avg: number | null;
+  topicCount03: number;
   weightCovered: number;
   assessmentCount: number;
   grade: GradeBand | null;
@@ -574,18 +844,23 @@ export function buildTermAssessments(params: {
   // Sort chronologically / logical order
   const categoryOrder: Record<string, number> = {
     'Beginning of Term': 1,
-    Coursework: 2,
-    Assignment: 3,
-    Homework: 4,
-    'Weekly Test': 5,
-    'Monthly Test': 6,
-    'Mid-Term': 7,
-    'Practical Work': 8,
-    Project: 9,
-    'Quiz / Continuous': 10,
-    'End of Term': 11,
-    Diagnostic: 12,
-    Other: 13,
+    'Topic / Unit (AoI 0–3)': 2,
+    Observation: 3,
+    'Conversation / Oral': 4,
+    'Product / Portfolio': 5,
+    Coursework: 6,
+    Assignment: 7,
+    Homework: 8,
+    'Weekly Test': 9,
+    'Monthly Test': 10,
+    'Mid-Term': 11,
+    'Practical Work': 12,
+    Project: 13,
+    'Quiz / Continuous': 14,
+    'Controlled Assessment Task (CAT)': 15,
+    'End of Term': 16,
+    Diagnostic: 17,
+    Other: 18,
   };
 
   const customIds = new Set(matchedCustom.map((a) => a.id));
@@ -690,7 +965,12 @@ export function buildConsolidatedResults(params: {
       classIdByLabel.get(classLabel.toLowerCase()) ||
       classes.find((c) => classLabel.toLowerCase().includes(c.title.trim().toLowerCase()))?.id;
     const educationLevel = inferEducationLevel(classLabel, weighting.classLevelOverrides, matchedClassId);
-    const scale = resolveScaleForLevel(educationLevel, scaleRecords);
+    const scale = resolveScaleForClassOrLevel({
+      level: educationLevel,
+      scaleRecords,
+      classId: matchedClassId,
+      classLabel,
+    });
     const stuComment =
       comments.find(
         (c) =>
@@ -709,6 +989,8 @@ export function buildConsolidatedResults(params: {
       let includedPercentSum = 0;
       let includedCount = 0;
       let anyHasWeight = false;
+      let topic03Sum = 0;
+      let topic03Count = 0;
 
       for (const assess of applicableAssessments) {
         const entry = findEntryForStudentAssessment(markEntries, stu.id, termId, academicYear, subj, assess);
@@ -733,8 +1015,13 @@ export function buildConsolidatedResults(params: {
           snapshotRemark: entry.schoolMeta?.remark ? String(entry.schoolMeta.remark) : undefined,
           snapshotPoints:
             entry.schoolMeta?.points !== undefined ? Number(entry.schoolMeta.points) : undefined,
+          teacherRemark: entry.schoolMeta?.teacherRemark ? String(entry.schoolMeta.teacherRemark) : undefined,
           date: entry.date,
         };
+        if (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3) {
+          topic03Sum += Math.min(3, Math.max(0, rawScore));
+          topic03Count += 1;
+        }
         if (included) {
           includedPercentSum += percent;
           includedCount += 1;
@@ -759,6 +1046,8 @@ export function buildConsolidatedResults(params: {
         subject: subj,
         byAssessment,
         finalPercent,
+        topicScore03Avg: topic03Count > 0 ? Math.round((topic03Sum / topic03Count) * 10) / 10 : null,
+        topicCount03: topic03Count,
         weightCovered: Math.round(weightCovered * 100) / 100,
         assessmentCount: includedCount,
         grade: finalPercent !== null ? resolveGrade(finalPercent, scale.bands) : null,
@@ -770,7 +1059,9 @@ export function buildConsolidatedResults(params: {
     const total = Math.round(scoredSubjects.reduce((s, r) => s + (r.finalPercent || 0), 0) * 10) / 10;
     const maxTotal = scoredSubjects.length * 100;
     const average = scoredSubjects.length > 0 ? Math.round((total / scoredSubjects.length) * 10) / 10 : 0;
-    const totalPoints = scoredSubjects.reduce((s, r) => s + (r.grade?.points || 0), 0);
+    const totalPoints = scaleUsesPoints(scale)
+      ? scoredSubjects.reduce((s, r) => s + (r.grade?.points || 0), 0)
+      : 0;
     const overallGrade = scoredSubjects.length > 0 ? resolveGrade(average, scale.bands) : null;
 
     return {
@@ -809,6 +1100,9 @@ export function formatGradeOrNumeric(score: number | null, grade: GradeBand | nu
   if (score === null) return '—';
   if (scale.numericOnly) {
     return grade?.remark ? `${score.toFixed(0)} (${grade.remark})` : `${score.toFixed(0)}`;
+  }
+  if (isCbcScale(scale)) {
+    return grade ? (grade.remark ? `${grade.grade} (${grade.remark})` : grade.grade) : '—';
   }
   return grade?.grade || '—';
 }

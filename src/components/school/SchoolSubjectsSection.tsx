@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BookOpen, Edit3, Plus, Search, Trash2 } from 'lucide-react';
+import { BookOpen, Check, Edit3, Plus, Search, Trash2 } from 'lucide-react';
 import { SectorRecord } from '../../types';
 import { StorageService } from '../../services/storage';
 import { ConfirmActionModal } from '../ConfirmActionModal';
@@ -9,6 +9,7 @@ import {
   getSchoolRecords,
   getSchoolSubjects,
   makeSchoolRecordId,
+  parseSubjectLevels,
   saveSchoolRecord,
   todayIsoDate,
 } from './schoolShared';
@@ -28,7 +29,13 @@ interface SchoolSubjectsSectionProps {
   showToast: (msg: string) => void;
 }
 
-const LEVEL_OPTIONS = ['All Levels', 'Nursery', 'Primary', 'Secondary', 'College / Vocational', 'University'];
+const INDIVIDUAL_LEVEL_OPTIONS = [
+  'Nursery',
+  'Primary',
+  'Secondary',
+  'College / Vocational',
+  'University',
+] as const;
 
 export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
   onRecordsChanged,
@@ -40,7 +47,7 @@ export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
   const [editing, setEditing] = useState<SectorRecord | null>(null);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
-  const [level, setLevel] = useState('All Levels');
+  const [selectedLevels, setSelectedLevels] = useState<string[]>(['All Levels']);
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; name: string } | null>(null);
@@ -65,15 +72,35 @@ export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
         s.name.toLowerCase().includes(q) ||
         (s.code || '').toLowerCase().includes(q) ||
         s.classLabel.toLowerCase().includes(q) ||
+        (s.levels || []).some((lv) => lv.toLowerCase().includes(q)) ||
         s.teachers.some((t) => t.toLowerCase().includes(q))
     );
   }, [allSubjects, search]);
+
+  const toggleLevel = (opt: string) => {
+    if (opt === 'All Levels') {
+      setSelectedLevels(['All Levels']);
+      return;
+    }
+    setSelectedLevels((prev) => {
+      const base = prev.filter((item) => item !== 'All Levels');
+      const exists = base.includes(opt);
+      const next = exists ? base.filter((item) => item !== opt) : [...base, opt];
+      if (next.length === 0) {
+        return ['All Levels'];
+      }
+      if (next.length === INDIVIDUAL_LEVEL_OPTIONS.length) {
+        return ['All Levels'];
+      }
+      return INDIVIDUAL_LEVEL_OPTIONS.filter((lvl) => next.includes(lvl));
+    });
+  };
 
   const openCreate = () => {
     setEditing(null);
     setName('');
     setCode('');
-    setLevel('All Levels');
+    setSelectedLevels(['All Levels']);
     setNotes('');
     setError(null);
     setModalOpen(true);
@@ -81,10 +108,11 @@ export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
 
   const openEdit = (subjName: string, customId?: string) => {
     const rec = customId ? masterRecords.find((r) => r.id === customId) || null : null;
+    const parsedLevels = parseSubjectLevels(rec?.category, rec?.schoolMeta?.levels);
     setEditing(rec);
     setName(rec?.title || subjName);
     setCode(rec?.codeOrRef || '');
-    setLevel(rec?.category || 'All Levels');
+    setSelectedLevels(parsedLevels.length > 0 ? parsedLevels : ['All Levels']);
     setNotes(rec?.notes || '');
     setError(null);
     setModalOpen(true);
@@ -105,22 +133,30 @@ export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
       return;
     }
 
+    const isAllLevels = selectedLevels.length === 0 || selectedLevels.includes('All Levels');
+    const normalizedLevels = isAllLevels ? ['All Levels'] : selectedLevels;
+    const levelLabel = normalizedLevels.join(', ');
+
     saveSchoolRecord(
       {
         id: editing?.id || makeSchoolRecordId('subj'),
         sectionKey: SCHOOL_SECTION_KEYS.MK_SUBJECTS,
         title: cleanName,
         codeOrRef: code.trim() || undefined,
-        category: level || 'All Levels',
+        category: levelLabel,
         status: 'Active',
         date: editing?.date || todayIsoDate(),
         notes: notes.trim() || undefined,
+        schoolMeta: {
+          ...(editing?.schoolMeta || {}),
+          levels: normalizedLevels,
+        },
         createdAt: editing?.createdAt,
       },
       {
         module: 'Subjects',
         action: editing ? 'edited' : 'added',
-        summary: `${editing ? 'Updated' : 'Created'} school subject "${cleanName}"`,
+        summary: `${editing ? 'Updated' : 'Created'} school subject "${cleanName}" (${levelLabel})`,
       }
     );
 
@@ -199,8 +235,15 @@ export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
                   {s.code && <SchoolBadge label={s.code} tone="slate" />}
                   {!s.customId && <SchoolBadge label="From Class (Legacy)" tone="amber" />}
                 </div>
+                {s.levels && s.levels.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {s.levels.map((lv) => (
+                      <SchoolBadge key={lv} label={lv} tone="emerald" />
+                    ))}
+                  </div>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                  <span>Classes: <strong className="text-slate-700 dark:text-slate-200">{s.classLabel}</strong></span>
+                  <span>Classes: <strong className="text-slate-700 dark:text-slate-200">{s.classes.length > 0 ? s.classes.join(', ') : s.classLabel}</strong></span>
                   {s.teachers.length > 0 && (
                     <span>· Teachers: <strong className="text-emerald-700 dark:text-emerald-400">{s.teachers.join(', ')}</strong></span>
                   )}
@@ -262,26 +305,58 @@ export const SchoolSubjectsSection: React.FC<SchoolSubjectsSectionProps> = ({
               required
             />
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className={schoolLabelCls}>Code (Optional)</label>
-              <input
-                type="text"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="e.g. MTH"
-                className={schoolInputCls}
-              />
+          <div>
+            <label className={schoolLabelCls}>Code (Optional)</label>
+            <input
+              type="text"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="e.g. MTH"
+              className={schoolInputCls}
+            />
+          </div>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className={`${schoolLabelCls} mb-0`}>Education Level(s)</label>
+              <span className="text-[11px] font-bold text-[#0E6A33] dark:text-emerald-400">
+                {selectedLevels.includes('All Levels')
+                  ? 'All Levels'
+                  : `${selectedLevels.length} selected`}
+              </span>
             </div>
-            <div>
-              <label className={schoolLabelCls}>Education Level</label>
-              <select value={level} onChange={(e) => setLevel(e.target.value)} className={schoolInputCls}>
-                {LEVEL_OPTIONS.map((opt) => (
-                  <option key={opt} value={opt}>
-                    {opt}
-                  </option>
-                ))}
-              </select>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Select one or more levels (e.g. Nursery and Primary).
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {(['All Levels', ...INDIVIDUAL_LEVEL_OPTIONS] as const).map((opt) => {
+                const isSelected = selectedLevels.includes(opt);
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => toggleLevel(opt)}
+                    aria-pressed={isSelected}
+                    className={`min-h-[42px] px-3 py-2 rounded-xl border text-left text-xs font-bold flex items-center gap-2 transition cursor-pointer ${
+                      opt === 'All Levels' ? 'col-span-2' : ''
+                    } ${
+                      isSelected
+                        ? 'bg-[#EAF6EC] dark:bg-emerald-950/60 border-[#0E6A33] dark:border-emerald-500 text-[#0E6A33] dark:text-emerald-300 shadow-2xs'
+                        : 'bg-slate-50 dark:bg-slate-800/80 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition ${
+                        isSelected
+                          ? 'bg-[#0E6A33] border-[#0E6A33] text-white'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600'
+                      }`}
+                    >
+                      {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                    </span>
+                    <span className="truncate">{opt}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div>

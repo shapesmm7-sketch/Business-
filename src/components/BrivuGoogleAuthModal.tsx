@@ -30,6 +30,7 @@ interface BrivuGoogleAuthModalProps {
   onUserChange: (user: BrivuUser | null) => void;
   onNavigate?: (screen: ActiveScreen) => void;
   initialNotice?: string | null;
+  openSignInDirectly?: boolean;
 }
 
 type AuthTabMode = 'login' | 'signup' | 'worker';
@@ -40,6 +41,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
   onUserChange,
   onNavigate,
   initialNotice = null,
+  openSignInDirectly = false,
 }) => {
   const [user, setUser] = useState<BrivuUser | null>(() => BrivuAuthService.getCurrentUser());
   const [authTab, setAuthTab] = useState<AuthTabMode>('login');
@@ -106,7 +108,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
       setShowDevicesPanel(false);
       setActiveSessions([]);
       setImgError(false);
-      setShowExpiredSignIn(false);
+      setShowExpiredSignIn(Boolean(openSignInDirectly));
       setWorkerPin('');
       setWorkerWorkspaces([]);
       setSelectedBusinessEmail('');
@@ -138,7 +140,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
           .catch(() => {});
       }
     }
-  }, [isOpen, initialNotice]);
+  }, [isOpen, initialNotice, openSignInDirectly]);
 
   useEffect(() => {
     setImgError(false);
@@ -658,6 +660,30 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                 </div>
               </div>
 
+              {!user.isWorkerSession && !user.isAssignedAdmin && trialStatus.isExpired && !trialStatus.subscribed && (
+                <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 space-y-2.5">
+                  <div className="text-xs font-black text-amber-950 dark:text-amber-100">
+                    7-Day Free Trial Ended — Cloud Backup Paused
+                  </div>
+                  <p className="text-[11px] text-amber-900/90 dark:text-amber-200/80 leading-relaxed">
+                    Your account is signed in and ready to subscribe. Activate a Basic plan to resume automatic cloud backup and live QR page hosting.
+                  </p>
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onNavigate('upgrade');
+                      }}
+                      className="w-full min-h-[42px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-black text-xs flex items-center justify-center gap-2 shadow-md transition active:scale-[0.98] cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4" />
+                      <span>Subscribe to Basic Plan</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
               {Array.isArray(user.availableAdminWorkspaces) && user.availableAdminWorkspaces.length > 1 && (
                 <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 space-y-2">
                   <div className="flex items-center gap-2 text-xs font-black text-slate-800 dark:text-slate-100">
@@ -882,7 +908,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                       7-Day Free Trial Ended
                     </h4>
                     <p className="text-xs text-rose-800/90 dark:text-rose-200/80 leading-relaxed font-medium">
-                      Your 7-day free trial has ended. Subscribe to a Basic plan to enable Account Sign-In, automatic cloud backup, and live QR page hosting. Your local data remains completely safe on your device!
+                      Your 7-day free trial has ended. Sign in or create a Briivu account to subscribe to a Basic plan and resume automatic cloud backup &amp; live QR page hosting. Your local data remains completely safe on your device!
                     </p>
                   </div>
 
@@ -896,7 +922,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                       className="w-full min-h-[48px] py-3.5 px-4 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-white font-black text-xs flex items-center justify-center gap-2 shadow-xl shadow-orange-500/20 transition active:scale-[0.98] cursor-pointer"
                     >
                       <Sparkles className="w-4 h-4" />
-                      <span>Subscribe to Basic Plan</span>
+                      <span>View Subscription Plans</span>
                     </button>
                   )}
 
@@ -937,7 +963,7 @@ export const BrivuGoogleAuthModal: React.FC<BrivuGoogleAuthModalProps> = ({
                     }}
                     className="w-full min-h-[42px] py-2.5 px-4 rounded-2xl bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-bold text-xs flex items-center justify-center gap-2 transition active:scale-[0.98] cursor-pointer"
                   >
-                    <span>Admin / Existing Subscriber Sign In</span>
+                    <span>Sign In / Create Account to Subscribe</span>
                   </button>
                 </div>
           ) : (

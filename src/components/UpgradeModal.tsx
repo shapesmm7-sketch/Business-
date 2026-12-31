@@ -135,13 +135,30 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
     const syncCurrency = () => {
       setBusinessCurrency(StorageService.getProfile().currency || 'UGX');
     };
+    const handleAuthOrSubUpdate = () => {
+      if (StorageService.getAuthSession()?.sessionToken) {
+        setRestoreFeedback((prev) =>
+          prev && !prev.success && prev.msg.toLowerCase().includes('sign in')
+            ? { msg: 'Signed in! Tap Subscribe below to continue to Pesapal checkout.', success: true }
+            : prev
+        );
+      }
+      const latestSub = StorageService.getSubscription();
+      if (latestSub && latestSub.status === 'active') {
+        onSubscriptionChange(latestSub);
+      }
+    };
     window.addEventListener('brivu_data_refreshed', syncCurrency);
     window.addEventListener('storage', syncCurrency);
+    window.addEventListener('brivu_auth_changed', handleAuthOrSubUpdate);
+    window.addEventListener('brivu_subscription_changed', handleAuthOrSubUpdate);
     return () => {
       window.removeEventListener('brivu_data_refreshed', syncCurrency);
       window.removeEventListener('storage', syncCurrency);
+      window.removeEventListener('brivu_auth_changed', handleAuthOrSubUpdate);
+      window.removeEventListener('brivu_subscription_changed', handleAuthOrSubUpdate);
     };
-  }, [isOpen, refreshLiveRates]);
+  }, [isOpen, refreshLiveRates, onSubscriptionChange]);
 
   if (!isOpen) return null;
 
@@ -174,7 +191,14 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
           msg: 'Please sign in to your Briivu account first to continue to Pesapal checkout.',
           success: false,
         });
-        window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+        window.dispatchEvent(
+          new CustomEvent('brivu_open_auth_modal', {
+            detail: {
+              openSignInDirectly: true,
+              notice: 'Sign in or create a Briivu account to activate your Pesapal subscription.',
+            },
+          })
+        );
         return;
       }
 
@@ -187,7 +211,14 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
       if (!checkout.ok || !checkout.redirectUrl) {
         setIsProcessing(false);
         if (checkout.authRequired) {
-          window.dispatchEvent(new CustomEvent('brivu_open_auth_modal'));
+          window.dispatchEvent(
+            new CustomEvent('brivu_open_auth_modal', {
+              detail: {
+                openSignInDirectly: true,
+                notice: 'Sign in or create a Briivu account to activate your Pesapal subscription.',
+              },
+            })
+          );
         }
         setRestoreFeedback({
           msg: checkout.error || 'Could not launch Pesapal checkout. Please try again.',
@@ -253,6 +284,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
         } catch {}
         StorageService.saveSubscription(verifyRes.subscription);
         onSubscriptionChange(verifyRes.subscription);
+        void CloudflareService.syncAllToCloudflare().catch(() => {});
         setIsRestoring(false);
         setRestoreFeedback({
           msg: verifyRes.message || `Verified active ${verifyRes.subscription.planName} via Pesapal.`,
