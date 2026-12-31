@@ -5,6 +5,7 @@ export interface GoogleIntegrationsEnv {
   GOOGLE_WEB_CLIENT_ID?: string;
   GOOGLE_OAUTH_CLIENT_SECRET?: string;
   GOOGLE_MAPS_API_KEY?: string;
+  GOOGLE_PICKER_API_KEY?: string;
   GOOGLE_ADS_DEVELOPER_TOKEN?: string;
   GOOGLE_ADS_MANAGER_CUSTOMER_ID?: string;
   YOUTUBE_REDIRECT_URI?: string;
@@ -95,7 +96,7 @@ const GOOGLE_SERVICE_SCOPES: Record<GoogleIntegrationId, string[]> = {
     'openid',
     'email',
     'profile',
-    'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/drive.file',
   ],
   'gmail-api': [
     'openid',
@@ -5928,13 +5929,88 @@ export async function handleGoogleIntegrationsRoutes(params: {
         return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
       }
 
-      // --- GOOGLE SHEETS ---
+      // --- GOOGLE SHEETS (Non-sensitive drive.file scope + Google Picker for existing files) ---
       if (serviceId === 'google-sheets') {
         const cleanTabName = (raw: unknown, fallback = 'Briivu Export') =>
           String(raw || fallback)
             .replace(/[\[\]*?/\\:']/g, ' ')
             .trim()
             .slice(0, 60) || fallback;
+
+        const extractSpreadsheetId = (raw: unknown): string => {
+          const s = String(raw || '').trim();
+          if (!s) return '';
+          const urlMatch = s.match(/\/spreadsheets\/d\/([a-zA-Z0-9_-]{10,})/i);
+          if (urlMatch?.[1]) return urlMatch[1];
+          const driveIdMatch = s.match(/[?&]id=([a-zA-Z0-9_-]{10,})/i);
+          if (driveIdMatch?.[1]) return driveIdMatch[1];
+          return s.replace(/\s+/g, '');
+        };
+
+        const needsPickerAccessResponse = (status: number, data: any, fallback: string) => {
+          const isAccessErr = status === 403 || status === 404;
+          if (isAccessErr) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                needsPickerGrant: true,
+                error:
+                  'Briivu only accesses spreadsheets created here or selected via Google Picker. Click "Choose from Google Drive" to grant access to this spreadsheet.',
+              },
+              status === 404 ? 404 : 403,
+              corsHeaders
+            );
+          }
+          return sanitizeJsonResponse(
+            { ok: false, error: parseApiError(data, fallback) },
+            400,
+            corsHeaders
+          );
+        };
+
+        if (action === 'picker_token') {
+          if (!accessToken) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                needsSheetsReauth: true,
+                error: 'Connect Google Sheets first to choose a spreadsheet from Google Drive.',
+              },
+              401,
+              corsHeaders
+            );
+          }
+          const grantedScopes = Array.isArray(sec.grantedScopes) ? sec.grantedScopes : [];
+          if (
+            grantedScopes.length > 0 &&
+            !grantedScopes.includes('https://www.googleapis.com/auth/drive.file')
+          ) {
+            return sanitizeJsonResponse(
+              {
+                ok: false,
+                needsSheetsReauth: true,
+                error: 'Please reconnect Google Sheets to grant Google Drive file selection access (drive.file).',
+              },
+              403,
+              corsHeaders
+            );
+          }
+          const clientId = getGoogleClientId(env);
+          const appId = /^\d+-/.test(clientId) ? clientId.split('-')[0] : undefined;
+          const developerKey = String(env.GOOGLE_PICKER_API_KEY || '').trim() || undefined;
+          return sanitizeJsonResponse(
+            {
+              ok: true,
+              result: {
+                accessToken,
+                appId,
+                developerKey,
+              },
+            },
+            200,
+            corsHeaders
+          );
+        }
 
         if (action === 'create') {
           const title = String(payload.title || 'Briivu Business Export').trim().slice(0, 120);
@@ -5981,12 +6057,12 @@ export async function handleGoogleIntegrationsRoutes(params: {
         }
 
         if (action === 'export_rows') {
-          const sheetId = String(payload.spreadsheetId || cfg.spreadsheetId || '').trim();
+          const sheetId = extractSpreadsheetId(payload.spreadsheetId || cfg.spreadsheetId || '');
           const tabName = cleanTabName(payload.sheetName, 'Briivu Export');
           const mode = payload.mode === 'append' ? 'append' : 'replace';
           const rows = Array.isArray(payload.rows) ? payload.rows.slice(0, 1500) : [];
           if (!sheetId) {
-            return sanitizeJsonResponse({ ok: false, error: 'Create a new Google Sheet or enter an existing Spreadsheet ID first.' }, 400, corsHeaders);
+            return sanitizeJsonResponse({ ok: false, error: 'Create a new Google Sheet or choose an existing spreadsheet from Google Drive first.' }, 400, corsHeaders);
           }
           if (rows.length === 0) {
             return sanitizeJsonResponse({ ok: false, error: 'There are no rows to export.' }, 400, corsHeaders);
@@ -5999,7 +6075,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
           );
           const metaData: any = await metaRes.json().catch(() => ({}));
           if (!metaRes.ok) {
-            return sanitizeJsonResponse({ ok: false, error: parseApiError(metaData, `Could not access Google Sheet (HTTP ${metaRes.status}).`) }, 400, corsHeaders);
+            return needsPickerAccessResponse(metaRes.status, metaData, `Could not access Google Sheet (HTTP ${metaRes.status}).`);
           }
           const existingTabs: string[] = (metaData?.sheets || []).map((s: any) => String(s.properties?.title || ''));
           if (!existingTabs.includes(tabName)) {
@@ -6027,7 +6103,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             );
             const appData: any = await appRes.json().catch(() => ({}));
             if (!appRes.ok) {
-              return sanitizeJsonResponse({ ok: false, error: parseApiError(appData, `Could not append rows (HTTP ${appRes.status}).`) }, 400, corsHeaders);
+              return needsPickerAccessResponse(appRes.status, appData, `Could not append rows (HTTP ${appRes.status}).`);
             }
           } else {
             await fetch(
@@ -6044,7 +6120,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
             );
             const putData: any = await putRes.json().catch(() => ({}));
             if (!putRes.ok) {
-              return sanitizeJsonResponse({ ok: false, error: parseApiError(putData, `Could not write rows (HTTP ${putRes.status}).`) }, 400, corsHeaders);
+              return needsPickerAccessResponse(putRes.status, putData, `Could not write rows (HTTP ${putRes.status}).`);
             }
           }
 
@@ -6062,9 +6138,9 @@ export async function handleGoogleIntegrationsRoutes(params: {
           return sanitizeJsonResponse({ ok: true, result: summary }, 200, corsHeaders);
         }
 
-        const sheetId = String(payload.spreadsheetId || cfg.spreadsheetId || '').trim();
+        const sheetId = extractSpreadsheetId(payload.spreadsheetId || cfg.spreadsheetId || '');
         if (!sheetId) {
-          return sanitizeJsonResponse({ ok: false, error: 'Create a new Google Sheet or enter an existing Spreadsheet ID.' }, 400, corsHeaders);
+          return sanitizeJsonResponse({ ok: false, error: 'Create a new Google Sheet or choose an existing spreadsheet from Google Drive.' }, 400, corsHeaders);
         }
         const res = await fetch(
           `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties.title`,
@@ -6072,7 +6148,7 @@ export async function handleGoogleIntegrationsRoutes(params: {
         );
         const data: any = await res.json().catch(() => ({}));
         if (!res.ok) {
-          return sanitizeJsonResponse({ ok: false, error: parseApiError(data, `Could not read Google Sheet (HTTP ${res.status}).`) }, 400, corsHeaders);
+          return needsPickerAccessResponse(res.status, data, `Could not read Google Sheet (HTTP ${res.status}).`);
         }
         const tabs: string[] = (data?.sheets || []).map((s: any) => String(s.properties?.title || '')).filter(Boolean);
         const activeTab = cleanTabName(payload.sheetName || tabs[0] || 'Sheet1', 'Sheet1');

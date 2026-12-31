@@ -2443,6 +2443,8 @@ export const IntegrationsService = {
     needsMerchantApiEnable?: boolean;
     needsMerchantId?: boolean;
     noMerchantAccount?: boolean;
+    needsPickerGrant?: boolean;
+    needsSheetsReauth?: boolean;
     merchantAccounts?: Array<{ merchantId: string; accountName: string }>;
   }> {
     const { headers, email } = getAuthHeaders();
@@ -2473,6 +2475,8 @@ export const IntegrationsService = {
             ...(data.needsMerchantApiEnable ? { needsMerchantApiEnable: true } : {}),
             ...(data.needsMerchantId ? { needsMerchantId: true } : {}),
             ...(data.noMerchantAccount ? { noMerchantAccount: true } : {}),
+            ...(data.needsPickerGrant ? { needsPickerGrant: true } : {}),
+            ...(data.needsSheetsReauth ? { needsSheetsReauth: true } : {}),
             ...(Array.isArray(data.merchantAccounts) ? { merchantAccounts: data.merchantAccounts } : {}),
           };
         }

@@ -4,6 +4,7 @@ import {
   ExternalLink,
   FilePlus2,
   FileSpreadsheet,
+  FolderOpen,
   Loader2,
   RefreshCw,
   Table2,
@@ -11,6 +12,8 @@ import {
 } from 'lucide-react';
 import { StorageService } from '../../services/storage';
 import { IntegrationsService } from '../../services/integrationsService';
+import { ConfirmActionModal } from '../ConfirmActionModal';
+import { extractGoogleSpreadsheetId, openGoogleSheetsPicker } from '../../utils/googlePicker';
 import { GoogleWorkspaceHeader, GoogleWorkspaceProps } from './GoogleWorkspaceHeader';
 
 type DatasetKey = 'sales' | 'inventory' | 'receipts' | 'customers' | 'expenses' | 'cashbook';
@@ -51,6 +54,9 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
   const [sheetData, setSheetData] = useState<any>(summary);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsgState] = useState('');
+  const [needsPickerGrant, setNeedsPickerGrant] = useState(false);
+  const [needsSheetsReauth, setNeedsSheetsReauth] = useState(false);
+  const [confirmReplaceOpen, setConfirmReplaceOpen] = useState(false);
   const setErrorMsg = (msg: string) => {
     setErrorMsgState(msg);
     if (msg) onBanner('error', msg);
@@ -184,21 +190,25 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
     }
   };
 
-  const handleExportToExisting = async () => {
-    if (!spreadsheetId.trim()) {
-      setErrorMsg('Enter an existing Spreadsheet ID or create a new spreadsheet first.');
+  const executeExportToExisting = async () => {
+    const cleanId = extractGoogleSpreadsheetId(spreadsheetId);
+    if (!cleanId) {
+      setErrorMsg('Create a new spreadsheet or choose one from Google Drive first.');
       return;
     }
+    if (cleanId !== spreadsheetId.trim()) setSpreadsheetId(cleanId);
     if (recordCount === 0) {
       setErrorMsg(`No ${selectedDataset} records found in Briivu yet.`);
       return;
     }
     setBusyAction('export');
     setErrorMsg('');
+    setNeedsPickerGrant(false);
+    setNeedsSheetsReauth(false);
     const rowsPayload =
       writeMode === 'append' ? rowsToExport.slice(1) : rowsToExport;
     const res = await IntegrationsService.runGoogleAction('google-sheets', 'export_rows', {
-      spreadsheetId: spreadsheetId.trim(),
+      spreadsheetId: cleanId,
       sheetName: customTabName.trim() || 'Briivu Export',
       mode: writeMode,
       rows: rowsPayload,
@@ -212,19 +222,42 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
         `Exported ${recordCount} records to "${res.result.lastExportedTab || customTabName}".`
       );
     } else {
+      setNeedsPickerGrant(Boolean(res.needsPickerGrant));
+      setNeedsSheetsReauth(Boolean(res.needsSheetsReauth));
       setErrorMsg(res.error || 'Failed to export rows to Google Sheets.');
     }
   };
 
-  const handleVerifyAndRead = async (tabOverride?: string) => {
-    if (!spreadsheetId.trim()) {
-      setErrorMsg('Enter a Spreadsheet ID to load.');
+  const handleExportToExisting = () => {
+    const cleanId = extractGoogleSpreadsheetId(spreadsheetId);
+    if (!cleanId) {
+      setErrorMsg('Create a new spreadsheet or choose one from Google Drive first.');
       return;
     }
+    if (recordCount === 0) {
+      setErrorMsg(`No ${selectedDataset} records found in Briivu yet.`);
+      return;
+    }
+    if (writeMode === 'replace') {
+      setConfirmReplaceOpen(true);
+      return;
+    }
+    void executeExportToExisting();
+  };
+
+  const handleVerifyAndRead = async (tabOverride?: string, idOverride?: string) => {
+    const cleanId = extractGoogleSpreadsheetId(idOverride ?? spreadsheetId);
+    if (!cleanId) {
+      setErrorMsg('Choose a spreadsheet from Google Drive or paste its ID/link to load.');
+      return;
+    }
+    if (cleanId !== spreadsheetId.trim()) setSpreadsheetId(cleanId);
     setBusyAction('fetch');
     setErrorMsg('');
+    setNeedsPickerGrant(false);
+    setNeedsSheetsReauth(false);
     const res = await IntegrationsService.runGoogleAction('google-sheets', 'fetch', {
-      spreadsheetId: spreadsheetId.trim(),
+      spreadsheetId: cleanId,
       sheetName: tabOverride || activePreviewTab || undefined,
     });
     setBusyAction(null);
@@ -233,7 +266,46 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
       if (res.result.activeTab) setActivePreviewTab(res.result.activeTab);
       await onRefreshStatus();
     } else {
+      setNeedsPickerGrant(Boolean(res.needsPickerGrant));
+      setNeedsSheetsReauth(Boolean(res.needsSheetsReauth));
       setErrorMsg(res.error || 'Could not read spreadsheet.');
+    }
+  };
+
+  const handleOpenGooglePicker = async (preselectCurrentId = false) => {
+    setBusyAction('picker');
+    setErrorMsg('');
+    setNeedsPickerGrant(false);
+    setNeedsSheetsReauth(false);
+    try {
+      const tokenRes = await IntegrationsService.runGoogleAction('google-sheets', 'picker_token', {});
+      if (!tokenRes.ok || !tokenRes.result?.accessToken) {
+        setNeedsSheetsReauth(Boolean(tokenRes.needsSheetsReauth));
+        setErrorMsg(tokenRes.error || 'Connect Google Sheets first to pick a spreadsheet.');
+        return;
+      }
+      const targetId = preselectCurrentId ? extractGoogleSpreadsheetId(spreadsheetId) : '';
+      const picked = await openGoogleSheetsPicker({
+        accessToken: tokenRes.result.accessToken,
+        appId: tokenRes.result.appId,
+        developerKey: tokenRes.result.developerKey,
+        fileIds: targetId ? [targetId] : undefined,
+        title: targetId ? 'Grant Briivu access to this spreadsheet' : 'Select a Google Spreadsheet',
+      });
+      if (!picked) return;
+      setSpreadsheetId(picked.id);
+      setSheetData((prev: any) => ({
+        ...(prev || {}),
+        spreadsheetId: picked.id,
+        spreadsheetUrl: picked.url,
+        title: picked.name,
+      }));
+      onBanner('success', `Selected "${picked.name}". Loading spreadsheet...`);
+      await handleVerifyAndRead(undefined, picked.id);
+    } catch (err: any) {
+      setErrorMsg(String(err?.message || 'Could not open Google Picker.'));
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -257,8 +329,29 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
       />
 
       {errorMsg && (
-        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-          {errorMsg}
+        <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <span>{errorMsg}</span>
+          {needsPickerGrant && (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={() => void handleOpenGooglePicker(true)}
+              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Grant Access in Google Picker</span>
+            </button>
+          )}
+          {needsSheetsReauth && !needsPickerGrant && (
+            <button
+              type="button"
+              disabled={isConnecting}
+              onClick={onOAuthConnect}
+              className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Reconnect Google Sheets
+            </button>
+          )}
         </div>
       )}
 
@@ -270,7 +363,7 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
               Target Spreadsheet
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Create a new spreadsheet with your data or link an existing Spreadsheet ID.
+              Create a new spreadsheet here or pick an existing one from Google Drive. Briivu only accesses files you create or select.
             </p>
           </div>
 
@@ -302,22 +395,32 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
           </div>
 
           <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                Linked Spreadsheet ID
+            <div className="space-y-2">
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleOpenGooglePicker(false)}
+                className="w-full py-2 px-3 rounded-lg border border-green-600/30 dark:border-green-500/40 bg-green-50/70 dark:bg-green-950/30 hover:bg-green-100/70 dark:hover:bg-green-950/50 disabled:opacity-50 text-green-800 dark:text-green-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {busyAction === 'picker' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOpen className="w-3.5 h-3.5" />}
+                <span>Choose from Google Drive</span>
+              </button>
+
+              <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 pt-1">
+                Linked Spreadsheet ID or URL
               </label>
               <div className="flex gap-2">
                 <input
                   type="text"
                   value={spreadsheetId}
                   onChange={(e) => setSpreadsheetId(e.target.value)}
-                  placeholder="Paste Google Sheet ID from URL"
+                  placeholder="Paste Google Sheet URL or ID"
                   className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-mono text-slate-900 dark:text-white"
                 />
                 <button
                   type="button"
                   disabled={busyAction !== null}
-                  onClick={() => handleVerifyAndRead()}
+                  onClick={() => void handleVerifyAndRead()}
                   className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {busyAction === 'fetch' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -516,6 +619,18 @@ export const GoogleSheetsWorkspace: React.FC<GoogleWorkspaceProps> = ({
           </table>
         </div>
       </div>
+
+      <ConfirmActionModal
+        open={confirmReplaceOpen}
+        title={`Replace "${customTabName.trim() || 'Briivu Export'}" tab?`}
+        message={`This will clear and overwrite the existing contents of the "${customTabName.trim() || 'Briivu Export'}" tab in your Google Sheet with ${recordCount} ${selectedDataset} rows. Are you sure you want to continue?`}
+        confirmLabel="Replace Tab"
+        onCancel={() => setConfirmReplaceOpen(false)}
+        onConfirm={() => {
+          setConfirmReplaceOpen(false);
+          void executeExportToExisting();
+        }}
+      />
     </div>
   );
 };
