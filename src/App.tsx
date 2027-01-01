@@ -150,6 +150,7 @@ export function getQrPageIdFromUrl(): string | null {
       return roomId ? decodeURIComponent(roomId) : 'rooms-hub-all';
     }
     if (lowerPath === '/menu-images' || lowerPath === '/menu') return 'latest';
+    if (lowerPath === '/staff' || lowerPath.startsWith('/page/')) return 'latest';
     return 'latest';
   }
 

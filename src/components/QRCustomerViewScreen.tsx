@@ -38,8 +38,9 @@ import {
   Users,
   CheckCircle2,
   AlertCircle,
+  FileText,
 } from 'lucide-react';
-import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, RoomQrItem } from '../types';
+import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, RoomQrItem, QRCustomPage, QRStaffMember, QRStaffPlacement } from '../types';
 import { shareContent } from '../services/fileSaver';
 import { QRHostingService } from '../services/qrHostingService';
 import { StorageService } from '../services/storage';
@@ -226,6 +227,16 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
   const [bookingNights, setBookingNights] = useState<number>(1);
   const [bookingGuestsCount, setBookingGuestsCount] = useState<string>('');
   const [bookingNotes, setBookingNotes] = useState<string>('');
+  const [activeCustomPageSlug, setActiveCustomPageSlug] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const p = (window.location.pathname || '').replace(/\/+$/, '');
+    if (p.toLowerCase().startsWith('/page/')) {
+      const slug = p.slice('/page/'.length).split('/')[0]?.trim();
+      return slug ? decodeURIComponent(slug).toLowerCase() : null;
+    }
+    const q = new URLSearchParams(window.location.search).get('page');
+    return q ? q.trim().toLowerCase() : null;
+  });
   const [roomLightbox, setRoomLightbox] = useState<{
     photos: string[];
     index: number;
@@ -342,16 +353,124 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
   };
 
   // Effective menu items with fallback to pre-injected window.__INITIAL_QR_PAGE__
-  const effectiveMenuItems = useMemo(() => {
-    if (page.menuItems && page.menuItems.length > 0) return page.menuItems;
+  const initialQrSnapshot = useMemo(() => {
     try {
-      const initial = typeof window !== 'undefined' ? (window as any).__INITIAL_QR_PAGE__ : null;
-      if (initial?.menuItems && initial.menuItems.length > 0) return initial.menuItems;
-    } catch {}
-    return [];
-  }, [page.menuItems]);
+      return typeof window !== 'undefined' ? (window as any).__INITIAL_QR_PAGE__ : null;
+    } catch {
+      return null;
+    }
+  }, []);
 
-  // Filter menu items
+  const effectiveStockItems = useMemo(() => {
+    const rawFromPage = Array.isArray(page.stockItems) ? page.stockItems : [];
+    const rawFromInitial = Array.isArray(initialQrSnapshot?.stockItems) ? initialQrSnapshot.stockItems : [];
+    let list = rawFromPage.length > 0 ? rawFromPage : rawFromInitial;
+    if (list.length === 0 && isMerchantPreview) {
+      try {
+        list = QRHostingService.convertInventoryProductsToPublicStock(
+          StorageService.getInventoryProducts()
+        );
+      } catch {
+        list = [];
+      }
+    }
+    return list.filter((it: any) => it && it.name && it.showOnLivePage !== false);
+  }, [page.stockItems, initialQrSnapshot, isMerchantPreview]);
+
+  const effectiveMenuItems = useMemo(() => {
+    const baseItems: QRMenuItem[] =
+      page.menuItems && page.menuItems.length > 0
+        ? page.menuItems
+        : initialQrSnapshot?.menuItems && initialQrSnapshot.menuItems.length > 0
+        ? initialQrSnapshot.menuItems
+        : [];
+    const seenNames = new Set<string>();
+    const combined: QRMenuItem[] = [];
+    for (const it of baseItems) {
+      if (!it || !it.name) continue;
+      const key = it.name.trim().toLowerCase();
+      if (!seenNames.has(key)) seenNames.add(key);
+      combined.push(it);
+    }
+    for (const st of effectiveStockItems as any[]) {
+      const name = String(st?.name || '').trim();
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenNames.has(key)) continue;
+      seenNames.add(key);
+      const price = Number(st?.sellingPrice ?? st?.price ?? 0);
+      const offerPct = Number(st?.offerPercent || 0);
+      const hasOffer = Number.isFinite(offerPct) && offerPct > 0 && offerPct < 100 && price > 0;
+      const promoPrice = hasOffer ? Math.round(price * (1 - offerPct / 100)) : undefined;
+      const qtyNum = Number(st?.stockQuantity);
+      const stockTag =
+        st?.isAvailable === false
+          ? 'Out of stock'
+          : Number.isFinite(qtyNum) && qtyNum > 0
+          ? `${qtyNum} in stock`
+          : 'In stock';
+      combined.push({
+        id: `live-stock-${String(st.id || key.replace(/[^a-z0-9]/g, '-'))}`,
+        name,
+        category: String(st?.category || 'Products').trim() || 'Products',
+        price,
+        description: String(st?.description || '').trim() || undefined,
+        photoUrl: st?.image || st?.photoUrl || undefined,
+        isAvailable: st?.isAvailable !== false,
+        hasPromo: hasOffer,
+        promoPrice,
+        promoDescription: hasOffer ? `${offerPct}% off` : undefined,
+        tags: [stockTag],
+      } as QRMenuItem);
+    }
+    return combined;
+  }, [page.menuItems, initialQrSnapshot, effectiveStockItems]);
+
+  const effectiveBusinessRooms = useMemo(() => {
+    if (Array.isArray(page.roomsQrItems) && page.roomsQrItems.length > 0) return page.roomsQrItems;
+    if (Array.isArray(initialQrSnapshot?.roomsQrItems) && initialQrSnapshot.roomsQrItems.length > 0) return initialQrSnapshot.roomsQrItems;
+    if (isMerchantPreview) {
+      try {
+        return StorageService.getRoomsQrItems();
+      } catch {}
+    }
+    return [];
+  }, [page.roomsQrItems, initialQrSnapshot, isMerchantPreview]);
+
+  const effectiveBusinessEvents = useMemo(() => {
+    if (Array.isArray(page.eventsQrItems) && page.eventsQrItems.length > 0) return page.eventsQrItems;
+    if (Array.isArray(initialQrSnapshot?.eventsQrItems) && initialQrSnapshot.eventsQrItems.length > 0) return initialQrSnapshot.eventsQrItems;
+    if (isMerchantPreview) {
+      try {
+        return StorageService.getEventsQrItems();
+      } catch {}
+    }
+    return [];
+  }, [page.eventsQrItems, initialQrSnapshot, isMerchantPreview]);
+
+  const effectiveBusinessWebsites = useMemo(() => {
+    if (Array.isArray(page.websitesQrItems) && page.websitesQrItems.length > 0) return page.websitesQrItems;
+    if (Array.isArray(initialQrSnapshot?.websitesQrItems) && initialQrSnapshot.websitesQrItems.length > 0) return initialQrSnapshot.websitesQrItems;
+    if (isMerchantPreview) {
+      try {
+        return StorageService.getWebsitesQrItems();
+      } catch {}
+    }
+    return [];
+  }, [page.websitesQrItems, initialQrSnapshot, isMerchantPreview]);
+
+  const effectiveBusinessSocials = useMemo(() => {
+    if (Array.isArray(page.socialsQrItems) && page.socialsQrItems.length > 0) return page.socialsQrItems;
+    if (Array.isArray(initialQrSnapshot?.socialsQrItems) && initialQrSnapshot.socialsQrItems.length > 0) return initialQrSnapshot.socialsQrItems;
+    if (isMerchantPreview) {
+      try {
+        return StorageService.getSocialsQrItems();
+      } catch {}
+    }
+    return [];
+  }, [page.socialsQrItems, initialQrSnapshot, isMerchantPreview]);
+
+  // Filter menu & live stock items
   const filteredItems = useMemo(() => {
     return effectiveMenuItems.filter((item) => {
       const matchesCategory =
@@ -364,15 +483,56 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     });
   }, [effectiveMenuItems, selectedCategory, searchQuery]);
 
-  // Effective photos with fallback to pre-injected window.__INITIAL_QR_PAGE__
+  // Effective photos strictly limited to images added inside the Business Page Photos section
   const effectivePhotos = useMemo(() => {
     if (page.photos && page.photos.length > 0) return page.photos;
-    try {
-      const initial = typeof window !== 'undefined' ? (window as any).__INITIAL_QR_PAGE__ : null;
-      if (initial?.photos && initial.photos.length > 0) return initial.photos;
-    } catch {}
+    if (initialQrSnapshot?.photos && initialQrSnapshot.photos.length > 0) return initialQrSnapshot.photos;
     return [];
-  }, [page.photos]);
+  }, [page.photos, initialQrSnapshot]);
+
+  // Effective published custom pages (live page + SSR snapshot)
+  const effectiveCustomPages = useMemo<QRCustomPage[]>(() => {
+    const raw =
+      Array.isArray(page.customPages) && page.customPages.length > 0
+        ? page.customPages
+        : Array.isArray(initialQrSnapshot?.customPages) && initialQrSnapshot.customPages.length > 0
+        ? initialQrSnapshot.customPages
+        : [];
+    return raw
+      .filter((cp) => cp && cp.isPublished !== false && String(cp.title || '').trim() !== '')
+      .slice()
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+  }, [page.customPages, initialQrSnapshot]);
+
+  // Effective staff members (live page + SSR snapshot)
+  const effectiveStaffMembers = useMemo<QRStaffMember[]>(() => {
+    const raw =
+      Array.isArray(page.staffMembers) && page.staffMembers.length > 0
+        ? page.staffMembers
+        : Array.isArray(initialQrSnapshot?.staffMembers) && initialQrSnapshot.staffMembers.length > 0
+        ? initialQrSnapshot.staffMembers
+        : [];
+    return raw
+      .filter((st) => st && String(st.name || '').trim() !== '')
+      .slice()
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+  }, [page.staffMembers, initialQrSnapshot]);
+
+  const effectiveStaffTitle = (page.staffSectionTitle || initialQrSnapshot?.staffSectionTitle || 'Our Staff').trim() || 'Our Staff';
+  const effectiveStaffDescription = (page.staffSectionDescription || initialQrSnapshot?.staffSectionDescription || '').trim();
+  const effectiveStaffPlacement: QRStaffPlacement =
+    (page.staffSectionPlacement || initialQrSnapshot?.staffSectionPlacement || 'above_about') as QRStaffPlacement;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const p = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+    if (p === '/staff' && effectiveStaffMembers.length > 0) {
+      const tmr = setTimeout(() => {
+        document.getElementById('staff')?.scrollIntoView({ behavior: 'smooth' });
+      }, 150);
+      return () => clearTimeout(tmr);
+    }
+  }, [effectiveStaffMembers.length]);
 
   // Total in tray
   const trayList = useMemo(() => Object.values(trayItems) as TrayItem[], [trayItems]);
@@ -500,6 +660,10 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
   const pathname = typeof window !== 'undefined' ? (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') : '';
   const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
+
+  const liveBusinessName = isMerchantPreview
+    ? (StorageService.getProfile().name?.trim() || page.businessName || page.title || '')
+    : (page.businessName?.trim() || page.title || '');
 
   const isEventsHub =
     page.pageType === 'events_hub' ||
@@ -812,9 +976,9 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                   <ChevronLeft className="w-5 h-5" />
                 </button>
               ) : (
-                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/30 text-emerald-200 text-xs font-bold backdrop-blur-md border border-emerald-400/40">
-                  <BedDouble className="w-3.5 h-3.5 text-emerald-300" />
-                  <span>Rooms</span>
+                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/30 text-emerald-200 text-xs font-bold backdrop-blur-md border border-emerald-400/40 max-w-[70%]">
+                  <BedDouble className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                  <span className="truncate">{isRoomsHubView ? 'Rooms & Prices' : (liveBusinessName || 'Rooms')}</span>
                 </div>
               )}
 
@@ -843,8 +1007,13 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
               <div className="flex-1 min-w-0">
                 <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-tight">
-                  {page.title || 'Rooms'}
+                  {isRoomsHubView ? (liveBusinessName || page.title || 'Rooms') : (page.title || liveBusinessName || 'Rooms')}
                 </h1>
+                {isRoomsHubView && (
+                  <p className="text-xs text-emerald-200/90 font-semibold mt-0.5">
+                    Rooms &amp; Prices
+                  </p>
+                )}
                 {page.address && (
                   <p className="text-xs text-emerald-200/90 font-medium mt-1 flex items-center gap-1">
                     <MapPin className="w-3.5 h-3.5 shrink-0" />
@@ -1330,9 +1499,9 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                   <ChevronLeft className="w-5 h-5" />
                 </button>
               ) : (
-                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/30 text-purple-200 text-xs font-bold backdrop-blur-md border border-purple-400/40">
-                  <Ticket className="w-3.5 h-3.5 text-purple-300" />
-                  <span>{isEventsHub ? 'All Events Directory' : 'Official Event Invitation'}</span>
+                <div className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/30 text-purple-200 text-xs font-bold backdrop-blur-md border border-purple-400/40 max-w-[70%]">
+                  <Ticket className="w-3.5 h-3.5 text-purple-300 shrink-0" />
+                  <span className="truncate">{liveBusinessName || (isEventsHub ? 'All Events' : 'Event Invitation')}</span>
                 </div>
               )}
 
@@ -1368,8 +1537,13 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                   </div>
                 )}
                 <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-tight">
-                  {cleanForbiddenWords(isEventsHub ? 'Our Events' : (page.title || 'Our Events'))}
+                  {cleanForbiddenWords(isEventsHub ? (liveBusinessName || page.title || 'Our Events') : (page.title || liveBusinessName || 'Our Events'))}
                 </h1>
+                {isEventsHub && (
+                  <p className="text-xs sm:text-sm text-purple-200/90 font-semibold mt-0.5">
+                    Live Events &amp; Passes
+                  </p>
+                )}
                 {page.tagline && !isEventsHub && cleanForbiddenWords(page.tagline) && (
                   <p className="text-xs sm:text-sm text-purple-200/90 font-medium mt-1 leading-snug">
                     {cleanForbiddenWords(page.tagline)}
@@ -2314,7 +2488,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
               <div className="flex-1 min-w-0">
                 <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-tight">
-                  {cleanForbiddenWords(page.title || 'Our Sites')}
+                  {cleanForbiddenWords(liveBusinessName || page.title || 'Links/URLs')}
                 </h1>
                 {page.tagline && cleanForbiddenWords(page.tagline) && (
                   <p className="text-xs sm:text-sm text-blue-200/90 font-medium mt-1 leading-snug">
@@ -2709,7 +2883,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
               <div className="flex-1 min-w-0">
                 <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-tight">
-                  {cleanForbiddenWords(page.title || 'our social media platforms')}
+                  {cleanForbiddenWords(liveBusinessName || page.title || 'Socials')}
                 </h1>
                 {(page.tagline || 'Connect Across All Official Social Channels & Messaging Apps') && (
                   <p className="text-xs sm:text-sm text-emerald-200/90 font-medium mt-1 leading-snug">
@@ -2903,19 +3077,160 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans selection:bg-emerald-500 selection:text-white pb-24">
-      {/* Merchant preview top bar */}
-      {isMerchantPreview && (
-        <div className="bg-emerald-700 text-white px-4 py-2 text-xs font-semibold flex items-center justify-between sticky top-0 z-50 shadow-md">
-          <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse" />
-            <span>Preview Mode</span>
+  const isPrivateMenuImagesRoute =
+    pathname === '/menu-images' ||
+    pathname === '/menu' ||
+    searchParams.get('tab') === 'menu-images' ||
+    initialTab === 'menu-images';
+
+  const displayBusinessTitle = liveBusinessName || page.title;
+
+  const isOnSubdomainHost =
+    typeof window !== 'undefined' &&
+    Boolean(window.location.hostname.endsWith('.briivu.com') && !window.location.hostname.startsWith('www.'));
+
+  const buildSectionPageUrl = (path: string) =>
+    isOnSubdomainHost
+      ? path
+      : path === '/stock'
+      ? QRHostingService.getStockQrUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path === '/orders'
+      ? QRHostingService.getCustomerOrdersUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path === '/events'
+      ? QRHostingService.getCustomerEventsHubUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path === '/rooms'
+      ? QRHostingService.getCustomerRoomsHubUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path === '/websites'
+      ? QRHostingService.getCustomerWebsitesHubUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path === '/socials'
+      ? QRHostingService.getCustomerSocialsHubUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path;
+
+  // Standalone private Menu / Images QR view (never linked or shown on the public business website)
+  if (isPrivateMenuImagesRoute) {
+    const menuImgs = Array.isArray(page.menuImages) ? page.menuImages : [];
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-16">
+        <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+          <div className="max-w-3xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2 min-w-0">
+              {onBackToApp && (
+                <button
+                  type="button"
+                  onClick={onBackToApp}
+                  className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
+                  title="Back"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+              <span className="text-sm sm:text-base font-bold truncate whitespace-nowrap">
+                {displayBusinessTitle}
+              </span>
+            </div>
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+              Menu / Images
+            </span>
           </div>
+        </header>
+
+        <main className="max-w-3xl mx-auto px-4 pt-6 space-y-5">
+          {menuImgs.length === 0 ? (
+            <div className="text-center py-16 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6">
+              <Camera className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+              <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">No menu images uploaded yet</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Upload menu photos in the QR Code section to display them here.
+              </p>
+            </div>
+          ) : (
+            menuImgs.map((img, idx) => {
+              const multiUrls =
+                Array.isArray(img.pageUrls) && img.pageUrls.length > 0
+                  ? img.pageUrls
+                  : img.url
+                  ? [img.url]
+                  : [];
+              return (
+                <section
+                  key={img.id || `menu-img-${idx}`}
+                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+                >
+                  {img.title && (
+                    <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {img.title}
+                      </h2>
+                      {multiUrls.length > 1 && (
+                        <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                          {multiUrls.length} pages
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {multiUrls.map((src, pageIdx) => (
+                      <button
+                        key={`${img.id || idx}-p-${pageIdx}`}
+                        type="button"
+                        onClick={() =>
+                          setLightboxImage({
+                            url: src,
+                            title:
+                              multiUrls.length > 1
+                                ? `${img.title || 'Menu'} - Page ${pageIdx + 1}`
+                                : img.title || displayBusinessTitle,
+                            description: img.description || img.caption,
+                          })
+                        }
+                        className="block w-full bg-slate-100 dark:bg-slate-950 relative cursor-pointer"
+                        title="Tap to zoom"
+                      >
+                        <img
+                          src={src}
+                          alt={img.title || `Menu page ${pageIdx + 1}`}
+                          className="w-full h-auto object-contain max-h-[85vh] mx-auto"
+                          referrerPolicy="no-referrer"
+                        />
+                        <span className="absolute bottom-3 right-3 px-2.5 py-1 rounded-lg bg-slate-950/75 text-white text-xs font-medium inline-flex items-center gap-1">
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>Zoom</span>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              );
+            })
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  const hasWebLinksSection =
+    effectiveBusinessWebsites.length > 0 ||
+    effectiveBusinessSocials.length > 0 ||
+    (Array.isArray(page.customSocialLinks) && page.customSocialLinks.length > 0);
+  const cleanBizDesc = page.description ? cleanForbiddenWords(page.description) : '';
+  const cleanBizTagline =
+    page.tagline && page.tagline.trim() !== 'Welcome to our official business page'
+      ? page.tagline.trim()
+      : '';
+  const heroSubtitle = cleanBizTagline || cleanBizDesc;
+  const cleanWaNumber = (page.whatsapp || '').replace(/[^0-9]/g, '');
+
+  return (
+    <div id="top" className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans selection:bg-emerald-600 selection:text-white pb-24">
+      {/* Merchant preview bar */}
+      {isMerchantPreview && (
+        <div className="bg-emerald-800 text-white px-4 py-2 text-xs font-medium flex items-center justify-between">
+          <span>Preview Mode</span>
           {onBackToApp && (
             <button
+              type="button"
               onClick={onBackToApp}
-              className="px-3 py-1 bg-white/20 hover:bg-white/30 rounded-lg text-white font-bold transition flex items-center gap-1"
+              className="px-3 py-1 bg-white/15 hover:bg-white/25 rounded-lg text-white font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
               <span>Back to Editor</span>
@@ -2924,272 +3239,364 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
         </div>
       )}
 
-      {/* Hero Header */}
-      <div className="relative w-full overflow-hidden bg-slate-900 text-white">
-        {page.coverImage ? (
-          <div className="absolute inset-0 z-0">
-            <img
-              src={page.coverImage}
-              alt={page.title}
-              className="w-full h-full object-cover opacity-35"
-              referrerPolicy="no-referrer"
-            />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/60 to-transparent" />
-          </div>
-        ) : (
-          <div className="absolute inset-0 z-0 bg-gradient-to-br from-emerald-950 via-slate-900 to-indigo-950 opacity-95">
-            <div className="absolute inset-0 bg-[radial-gradient(#10b981_1px,transparent_1px)] [background-size:16px_16px] opacity-15" />
-          </div>
-        )}
-
-        <div className="relative z-10 max-w-2xl mx-auto px-4 pt-6 pb-6 sm:pt-8 sm:pb-8">
-          {/* Top Actions: Share, Wifi, Back */}
-          <div className="flex items-center justify-between mb-4">
-            {onBackToApp ? (
+      {/* Clean 3-Zone Top Navigation Bar */}
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-6">
+          <div className="flex items-center gap-2 min-w-0">
+            {onBackToApp && !isMerchantPreview && (
               <button
+                type="button"
                 onClick={onBackToApp}
-                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md flex items-center justify-center text-white transition active:scale-95"
+                className="w-9 h-9 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-700 dark:text-slate-200 shrink-0 cursor-pointer"
                 title="Back"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
-            ) : (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-semibold backdrop-blur-md border border-emerald-500/30">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Verified QR Items</span>
-              </div>
             )}
+            <a
+              href="#top"
+              className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate max-w-[200px] sm:max-w-[260px]"
+            >
+              {displayBusinessTitle}
+            </a>
+          </div>
 
-            <div className="flex items-center gap-2">
-              {(page.wifiName || page.wifiPassword) && (
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
+            {effectiveMenuItems.length > 0 && (
+              <a href="#products" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                Products
+              </a>
+            )}
+            {effectiveBusinessRooms.length > 0 && (
+              <a href="#rooms" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                Rooms
+              </a>
+            )}
+            {effectiveBusinessEvents.length > 0 && (
+              <a href="#events" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                Events
+              </a>
+            )}
+            {effectivePhotos.length > 0 && (
+              <a href="#gallery" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                Photos
+              </a>
+            )}
+            {effectiveStaffMembers.length > 0 && (
+              <a href="#staff" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                {effectiveStaffTitle}
+              </a>
+            )}
+            {effectiveCustomPages
+              .filter((cp) => (cp.placements || []).includes('top_nav'))
+              .map((cp) => (
                 <button
+                  key={cp.id}
                   type="button"
-                  onClick={() => setShowWifiModal(true)}
-                  className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-md border border-white/10 transition active:scale-95"
+                  onClick={() => setActiveCustomPageSlug(cp.slug)}
+                  className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>WiFi</span>
+                  {cp.title}
                 </button>
-              )}
+              ))}
+            {hasWebLinksSection && (
+              <a href="#links" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                Links
+              </a>
+            )}
+            <a href="#about" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+              About
+            </a>
+          </nav>
 
+          <div className="flex items-center gap-2 shrink-0">
+            {page.allowWhatsAppOrdering && totalTrayCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowOrderTrayModal(true)}
+                className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span className="tabular-nums">Bag ({totalTrayCount})</span>
+              </button>
+            ) : (
               <button
                 type="button"
                 onClick={handleShareMenu}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-md border border-white/10 transition active:scale-95"
+                className="px-3.5 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
               >
-                <Share2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>{copiedLink ? 'Copied!' : 'Share'}</span>
+                <Share2 className="w-3.5 h-3.5" />
+                <span>{copiedLink ? 'Copied' : 'Share'}</span>
               </button>
-            </div>
+            )}
           </div>
+        </div>
+      </header>
 
-          {/* Business Logo & Titles */}
-          <div className="flex items-start gap-3.5 sm:gap-4">
+      {/* Full-Width Business Hero */}
+      <section className="relative w-full overflow-hidden bg-slate-900 text-white border-b border-slate-800">
+        {page.coverImage ? (
+          <div className="absolute inset-0 z-0">
+            <img
+              src={page.coverImage}
+              alt={displayBusinessTitle}
+              className="w-full h-full object-cover opacity-40"
+              referrerPolicy="no-referrer"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/70 to-slate-950/40" />
+          </div>
+        ) : (
+          <div className="absolute inset-0 z-0 bg-gradient-to-br from-slate-950 via-emerald-950/90 to-slate-900" />
+        )}
+
+        <div className="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-16">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-5 sm:gap-7">
             {page.logo ? (
               <img
                 src={page.logo}
-                alt={page.title}
-                className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-contain border-2 border-white/20 shadow-xl bg-slate-800 shrink-0"
+                alt={displayBusinessTitle}
+                className="w-18 h-18 sm:w-24 sm:h-24 rounded-xl object-contain border border-white/20 bg-white/10 p-1.5 shrink-0"
+                referrerPolicy="no-referrer"
               />
             ) : (
-              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-700 flex items-center justify-center text-white text-2xl font-black shadow-xl border-2 border-white/20 shrink-0">
-                {page.title.slice(0, 2).toUpperCase()}
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl bg-emerald-700 text-white text-2xl sm:text-3xl font-bold flex items-center justify-center shrink-0">
+                {displayBusinessTitle.slice(0, 2).toUpperCase()}
               </div>
             )}
 
-            <div className="flex-1 min-w-0">
-              <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight leading-tight">
-                {page.title}
+            <div className="flex-1 min-w-0 space-y-3">
+              <h1
+                className="text-2xl sm:text-4xl lg:text-5xl font-bold text-white tracking-tight leading-tight"
+                style={{ textWrap: 'balance' }}
+              >
+                {displayBusinessTitle}
               </h1>
-              {page.tagline && (
-                <p className="text-xs sm:text-sm text-slate-300 font-medium mt-1 line-clamp-2 leading-relaxed">
-                  {page.tagline}
+
+              {heroSubtitle && (
+                <p className="text-sm sm:text-base text-slate-200 max-w-2xl leading-relaxed line-clamp-3">
+                  {heroSubtitle}
                 </p>
               )}
 
-              {/* Status Badge & Hours */}
-              <div className="flex flex-wrap items-center gap-2 mt-2.5">
-                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[11px] font-bold border border-emerald-500/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Open for Guests
-                </span>
-                {page.openingHours && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-400 font-medium">
-                    <Clock className="w-3 h-3 text-slate-400" />
-                    <span>{page.openingHours}</span>
-                  </span>
+              {(page.address || page.openingHours || page.phone) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm text-slate-300">
+                  {page.address && <span>{page.address}</span>}
+                  {page.address && page.openingHours && <span aria-hidden="true">·</span>}
+                  {page.openingHours && <span>{page.openingHours}</span>}
+                  {(page.address || page.openingHours) && page.phone && <span aria-hidden="true">·</span>}
+                  {page.phone && <span className="tabular-nums">{page.phone}</span>}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-2">
+                {effectiveMenuItems.length > 0 && (
+                  <a
+                    href="#products"
+                    className="px-5 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition whitespace-nowrap"
+                  >
+                    Browse Products
+                  </a>
+                )}
+                {cleanWaNumber && (
+                  <a
+                    href={`https://wa.me/${cleanWaNumber}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-5 py-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/20 text-sm font-semibold flex items-center gap-2 transition whitespace-nowrap"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>WhatsApp</span>
+                  </a>
+                )}
+                {page.phone && (
+                  <a
+                    href={`tel:${page.phone}`}
+                    className="px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium flex items-center gap-2 transition whitespace-nowrap"
+                  >
+                    <Phone className="w-4 h-4" />
+                    <span>Call</span>
+                  </a>
+                )}
+                {page.address && (
+                  <a
+                    href={page.googleMapsUrl || `https://maps.google.com/?q=${encodeURIComponent(page.address)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium flex items-center gap-2 transition whitespace-nowrap"
+                  >
+                    <MapPin className="w-4 h-4" />
+                    <span>Directions</span>
+                  </a>
+                )}
+                {(page.wifiName || page.wifiPassword) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowWifiModal(true)}
+                    className="px-4 py-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm font-medium flex items-center gap-2 transition whitespace-nowrap cursor-pointer"
+                  >
+                    <Wifi className="w-4 h-4" />
+                    <span>Wi-Fi</span>
+                  </button>
                 )}
               </div>
             </div>
           </div>
-
-          {/* Quick Contact Buttons Bar */}
-          <div className="grid grid-cols-3 gap-2 mt-5 pt-4 border-t border-white/10">
-            {page.phone && (
-              <a
-                href={`tel:${page.phone}`}
-                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
-              >
-                <Phone className="w-4 h-4 mb-1 text-emerald-400" />
-                <span className="truncate w-full text-[11px]">Call Venue</span>
-              </a>
-            )}
-
-            {page.whatsapp && (
-              <a
-                href={`https://wa.me/${page.whatsapp.replace(/[^0-9]/g, '')}`}
-                target="_blank"
-                rel="noreferrer"
-                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
-              >
-                <MessageCircle className="w-4 h-4 mb-1 text-emerald-400" />
-                <span className="truncate w-full text-[11px]">WhatsApp</span>
-              </a>
-            )}
-
-            {page.address && (
-              <a
-                href={page.googleMapsUrl || `https://maps.google.com/?q=${encodeURIComponent(page.address)}`}
-                target="_blank"
-                rel="noreferrer"
-                className="min-h-[44px] flex flex-col items-center justify-center py-2 px-1 rounded-xl bg-white/10 hover:bg-white/20 text-white font-medium text-xs transition active:scale-98 text-center"
-              >
-                <MapPin className="w-4 h-4 mb-1 text-emerald-400" />
-                <span className="truncate w-full text-[11px]">Directions</span>
-              </a>
-            )}
-          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Announcement Banner */}
+      {/* Slim Announcement Banner */}
       {page.announcement && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200 font-medium flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
-          <p className="flex-1">{page.announcement}</p>
+        <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 text-xs sm:text-sm text-amber-900 dark:text-amber-200 font-medium">
+            {page.announcement}
+          </div>
         </div>
       )}
 
-      {/* Nav Tabs: Menu | Photos | About & Venue */}
-      <div className="sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs overflow-x-auto scrollbar-none">
-        <div className="max-w-2xl mx-auto px-4 flex items-center justify-between min-w-max gap-3">
-          <div className="flex gap-3 sm:gap-6">
-            <button
-              onClick={() => {
-                setActiveTab('menu');
-                setSelectedCategory('All');
-                setSearchQuery('');
-              }}
-              className={`py-3 text-xs sm:text-sm font-bold flex items-center gap-1.5 border-b-2 transition ${
-                activeTab === 'menu'
-                  ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <Utensils className="w-4 h-4" />
-              <span>Items</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
-                {page.menuItems.length}
-              </span>
-            </button>
-
-            <button
-              onClick={() => setActiveTab('photos')}
-              className={`py-3 text-xs sm:text-sm font-bold flex items-center gap-1.5 border-b-2 transition ${
-                activeTab === 'photos'
-                  ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <Camera className="w-4 h-4" />
-              <span>Photos</span>
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
-                {page.photos.length}
-              </span>
-            </button>
-
-            {((Array.isArray(page.menuImages) && page.menuImages.length > 0) || activeTab === 'menu-images') && (
-              <button
-                onClick={() => setActiveTab('menu-images')}
-                className={`py-3 text-xs sm:text-sm font-bold flex items-center gap-1.5 border-b-2 transition ${
-                  activeTab === 'menu-images'
-                    ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-                }`}
-              >
-                <Camera className="w-4 h-4" />
-                <span>Menu / Images</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
-                  {Array.isArray(page.menuImages) ? page.menuImages.length : 0}
-                </span>
-              </button>
-            )}
-
-            <button
-              onClick={() => setActiveTab('about')}
-              className={`py-3 text-xs sm:text-sm font-bold flex items-center gap-1.5 border-b-2 transition ${
-                activeTab === 'about'
-                  ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <Info className="w-4 h-4" />
-              <span>About & Venue</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            {/* Quick tray trigger */}
-            {page.allowWhatsAppOrdering && totalTrayCount > 0 && (
-              <button
-                onClick={() => setShowOrderTrayModal(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-900 dark:bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold shadow-xs active:scale-95 transition"
-              >
-                <ShoppingBag className="w-3.5 h-3.5" />
-                <span>Tray ({totalTrayCount})</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Tab Content Container */}
-      <div className="max-w-2xl mx-auto px-4 pt-4 flex-1 w-full">
-
-        {/* TAB 1: DIGITAL MENU */}
-        {activeTab === 'menu' && (
-          <div className="space-y-4">
-            {/* Search Bar */}
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search items, products, or specials..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-              />
-              {searchQuery && (
-                <button
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 text-xs font-bold"
+      {/* Main Website Content */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-10 sm:pt-12 flex-1 w-full space-y-14 sm:space-y-16">
+        {/* CUSTOM PAGES: TOP OF HOMEPAGE */}
+        {(() => {
+          const topPages = effectiveCustomPages.filter((cp) => (cp.placements || []).includes('homepage_top'));
+          if (topPages.length === 0) return null;
+          return (
+            <section className="space-y-6">
+              {topPages.map((cp) => (
+                <article
+                  key={cp.id}
+                  id={`page-${cp.slug}`}
+                  className="scroll-mt-20 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs"
                 >
-                  Clear
-                </button>
+                  {cp.imageUrl && (
+                    <div className="aspect-[16/6] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <img
+                        src={cp.imageUrl}
+                        alt={cp.title}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  )}
+                  <div className="p-5 sm:p-6 space-y-2.5">
+                    <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                      {cp.title}
+                    </h2>
+                    {cp.shortDescription && (
+                      <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                        {cp.shortDescription}
+                      </p>
+                    )}
+                    {cp.content && (
+                      <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed space-y-2.5 whitespace-pre-line">
+                        {cp.content}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </section>
+          );
+        })()}
+
+        {/* OUR STAFF (when placed after hero) */}
+        {effectiveStaffMembers.length > 0 && effectiveStaffPlacement === 'after_hero' && (
+          <section id="staff" className="scroll-mt-20 space-y-5">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                {effectiveStaffTitle}
+              </h2>
+              {effectiveStaffDescription && (
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  {effectiveStaffDescription}
+                </p>
               )}
             </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {effectiveStaffMembers.map((st) => (
+                <article
+                  key={st.id}
+                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+                >
+                  <div className="aspect-[4/4] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    {st.photoUrl ? (
+                      <img
+                        src={st.photoUrl}
+                        alt={st.name}
+                        className="w-full h-full object-cover object-top"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-2xl font-bold text-slate-400 dark:text-slate-500">
+                        {(st.name || 'S').slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-3.5">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">{st.name}</h3>
+                    <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 truncate mt-0.5">{st.role}</p>
+                    {st.bio && <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2">{st.bio}</p>}
+                    {st.phone && (
+                      <a href={`tel:${st.phone}`} className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 mt-2">
+                        <Phone className="w-3 h-3" />
+                        <span>{st.phone}</span>
+                      </a>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
 
-            {/* Category Pills */}
+        {/* SECTION 1: LIVE PRODUCTS & ONLINE ORDERS */}
+        <section id="products" className="scroll-mt-20 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                Products &amp; Services
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                {effectiveMenuItems.length > 0
+                  ? `${effectiveMenuItems.length} live ${effectiveMenuItems.length === 1 ? 'item' : 'items'} available to browse and order`
+                  : 'Explore products and online ordering options from this business'}
+              </p>
+            </div>
+
+            {effectiveMenuItems.length > 0 && (
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search products or items..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-14 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 text-xs font-medium cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {effectiveMenuItems.length > 0 && categories.length > 1 && (
             <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
               {categories.map((cat) => {
                 const isSelected = selectedCategory.toLowerCase() === cat.toLowerCase();
                 return (
                   <button
                     key={cat}
+                    type="button"
                     onClick={() => setSelectedCategory(cat)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition shrink-0 ${
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition shrink-0 cursor-pointer ${
                       isSelected
-                        ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20'
+                        ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
                         : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
@@ -3198,637 +3605,980 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 );
               })}
             </div>
+          )}
 
-            {/* Menu Items List */}
-            {filteredItems.length === 0 ? (
-              <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-                <Utensils className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">No items found</p>
-                <p className="text-xs text-slate-400 mt-0.5">Try searching for a different item or category</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-3 sm:gap-4">
-                {filteredItems.map((item) => {
-                  const inTray = trayItems[item.id]?.quantity || 0;
-                  const isFavorited = !!favorites[item.id];
+          {filteredItems.length === 0 ? (
+            <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 px-6">
+              <ShoppingBag className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
+              <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                {searchQuery ? 'No matching items found' : 'No live products listed yet'}
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                {searchQuery
+                  ? 'Try a different search term or category.'
+                  : 'Stock products set to live mode and customer online order items appear here automatically.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
+              {filteredItems.map((item) => {
+                const inTray = trayItems[item.id]?.quantity || 0;
+                const stockInfo = Array.isArray(item.tags) && item.tags.length > 0 ? item.tags[0] : '';
+                const hasPromo = isItemPromoActive(item) && item.promoPrice !== undefined && item.promoPrice > 0;
 
-                  return (
-                    <div
-                      key={item.id}
-                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/90 dark:border-slate-800 shadow-xs hover:border-slate-300 dark:hover:border-slate-700 transition duration-300 flex flex-col overflow-hidden group cursor-pointer"
-                      onClick={() => setSelectedItemModal(item)}
-                    >
-                      {/* Product Image Container */}
-                      <div className="relative aspect-[3/4] sm:aspect-square bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
-                        {item.photoUrl ? (
-                          <>
-                            <img
-                              src={item.photoUrl}
-                              alt={item.name}
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                              referrerPolicy="no-referrer"
-                              title="Click to view details and photo"
-                            />
+                return (
+                  <article
+                    key={item.id}
+                    onClick={() => setSelectedItemModal(item)}
+                    className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col cursor-pointer hover:border-slate-400 dark:hover:border-slate-600 transition-colors group"
+                  >
+                    <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
+                      {item.photoUrl ? (
+                        <>
+                          <img
+                            src={item.photoUrl}
+                            alt={item.name}
+                            className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                            referrerPolicy="no-referrer"
+                          />
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLightboxImage({
+                                url: item.photoUrl!,
+                                title: item.name,
+                                description: item.description,
+                                category: item.category,
+                              });
+                            }}
+                            className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-slate-950/65 hover:bg-slate-950/85 text-white cursor-pointer"
+                            title="Zoom photo"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-600 bg-gradient-to-br from-slate-100 to-slate-200/70 dark:from-slate-800 dark:to-slate-900">
+                          <ShoppingBag className="w-8 h-8 opacity-60" />
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-3.5 flex flex-col justify-between flex-1 gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {item.category}
+                          {stockInfo && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span>{stockInfo}</span>
+                            </>
+                          )}
+                        </div>
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug line-clamp-2">
+                          {item.name}
+                        </h3>
+                        {item.description && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex items-baseline gap-2 flex-wrap">
+                          {hasPromo ? (
+                            <>
+                              <span className="text-sm font-bold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                                {effectivePageCurrency} {item.promoPrice!.toLocaleString()}
+                              </span>
+                              <span className="text-xs line-through text-slate-400 tabular-nums">
+                                {effectivePageCurrency} {item.price.toLocaleString()}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                              {effectivePageCurrency} {item.price.toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+
+                        {page.allowWhatsAppOrdering && item.isAvailable !== false && (
+                          inTray > 0 ? (
+                            <div className="flex items-center justify-between bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveFromCart(item.id);
+                                }}
+                                className="w-7 h-7 rounded-md bg-white dark:bg-slate-700 text-slate-800 dark:text-slate-100 flex items-center justify-center cursor-pointer"
+                                title="Decrease quantity"
+                              >
+                                <Minus className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-xs font-bold tabular-nums text-slate-900 dark:text-white">
+                                {inTray} in bag
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAddToCart(item);
+                                }}
+                                className="w-7 h-7 rounded-md bg-emerald-700 text-white flex items-center justify-center cursor-pointer"
+                                title="Increase quantity"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setLightboxImage({
-                                  url: item.photoUrl!,
-                                  title: item.name,
-                                  description: item.description,
-                                  category: item.category,
-                                });
+                                handleAddToCart(item);
                               }}
-                              className="absolute bottom-2 right-2 z-10 p-1.5 rounded-lg bg-black/60 hover:bg-black/85 text-white flex items-center justify-center backdrop-blur-xs border border-white/20 shadow-md transition active:scale-90"
-                              title="Pinch to zoom picture"
+                              className="w-full py-2 px-3 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
                             >
-                              <Maximize2 className="w-3.5 h-3.5 text-emerald-400" />
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>Add to Order</span>
                             </button>
-                          </>
-                        ) : (
-                          <div className="w-full h-full flex flex-col items-center justify-center text-slate-300 dark:text-slate-700 p-4">
-                            <Utensils className="w-8 h-8 opacity-40 mb-1" />
-                            <span className="text-[10px] font-medium opacity-60">No Photo</span>
-                          </div>
+                          )
                         )}
-
-                        {/* Top Badges Overlay inside Photo */}
-                        <div className="absolute top-2 left-2 right-2 z-10 flex flex-wrap items-center gap-1">
-                          {isItemPromoActive(item) && (
-                            <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[9.5px] font-bold shadow-xs uppercase tracking-wider flex items-center gap-0.5 backdrop-blur-xs">
-                              <BadgePercent className="w-2.5 h-2.5" />
-                              <span>Promo</span>
-                            </span>
-                          )}
-                          {item.tags && item.tags.length > 0 && item.tags.map((tag) => (
-                            <span
-                              key={tag}
-                              className="px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[9.5px] font-bold shadow-xs uppercase tracking-wider flex items-center gap-0.5 backdrop-blur-xs"
-                            >
-                              <Tag className="w-2.5 h-2.5" />
-                              <span>{tag}</span>
-                            </span>
-                          ))}
-                          {item.isSpecial && (
-                            <span className="px-2 py-0.5 rounded-md bg-indigo-600/90 text-white text-[9.5px] font-bold shadow-xs uppercase tracking-wider flex items-center gap-0.5 backdrop-blur-xs">
-                              <Sparkles className="w-2.5 h-2.5" />
-                              <span>Special</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Details Area */}
-                      <div className="p-3 flex flex-col justify-between flex-1 min-w-0">
-                        <div>
-                          {/* Title */}
-                          <h3
-                            className="text-sm font-extrabold text-slate-900 dark:text-slate-100 leading-snug line-clamp-1 hover:text-emerald-600 dark:hover:text-emerald-400 transition"
-                            title="View full details"
-                          >
-                            {item.name}
-                          </h3>
-
-                          {/* Description */}
-                          {item.description && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 font-normal line-clamp-2 mt-1 leading-normal">
-                              {item.description}
-                            </p>
-                          )}
-                        </div>
-
-                        {/* Bottom Row: Price & Cart Button */}
-                        <div className="mt-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/60 flex flex-col gap-2">
-                          <div className="flex items-baseline justify-between min-w-0">
-                            {isItemPromoActive(item) && item.promoPrice !== undefined && item.promoPrice > 0 ? (
-                              <div className="flex flex-col min-w-0">
-                                <span className="text-[10px] line-through text-slate-400 dark:text-slate-500 font-medium leading-none mb-0.5">
-                                  {effectivePageCurrency} {item.price.toLocaleString()}
-                                </span>
-                                <span className="text-xs sm:text-sm font-black text-amber-500 dark:text-amber-400 leading-tight truncate">
-                                  {effectivePageCurrency} {item.promoPrice.toLocaleString()}
-                                </span>
-                              </div>
-                            ) : (
-                              <span className="text-xs sm:text-sm font-black text-emerald-600 dark:text-emerald-400 leading-tight truncate">
-                                {effectivePageCurrency} {item.price.toLocaleString()}
-                              </span>
-                            )}
-                          </div>
-
-                          {/* Cart Add Button / Quantity Counter */}
-                          {page.allowWhatsAppOrdering && (
-                            <div className="w-full">
-                              {inTray > 0 ? (
-                                <div className="w-full flex items-center justify-between bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl p-1">
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleRemoveFromCart(item.id);
-                                    }}
-                                    className="w-7 h-7 rounded-lg bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center font-bold shadow-xs hover:bg-slate-100 text-sm active:scale-90"
-                                    title="Decrease quantity"
-                                  >
-                                    <Minus className="w-3.5 h-3.5" />
-                                  </button>
-                                  <div className="flex items-center gap-1 font-bold text-emerald-800 dark:text-emerald-200 text-xs px-1">
-                                    <span className="font-mono font-black text-sm">{inTray}</span>
-                                    <span className="text-[10px] text-emerald-600 dark:text-emerald-400 uppercase font-semibold">in order</span>
-                                  </div>
-                                  <button
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      handleAddToCart(item);
-                                    }}
-                                    className="w-7 h-7 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold shadow-xs hover:bg-emerald-500 text-sm active:scale-90"
-                                    title="Increase quantity"
-                                  >
-                                    <Plus className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleAddToCart(item);
-                                  }}
-                                  className="w-full py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[11px] sm:text-xs flex items-center justify-center gap-1.5 shadow-xs active:scale-95 transition"
-                                  title="Add to Order"
-                                >
-                                  <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                                  <span>+ Add to Order</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* CUSTOM PAGES: AFTER PRODUCTS */}
+        {(() => {
+          const midPages = effectiveCustomPages.filter((cp) => (cp.placements || []).includes('homepage_after_products'));
+          if (midPages.length === 0) return null;
+          return (
+            <section className="space-y-6 pt-2 border-t border-slate-200 dark:border-slate-800">
+              {midPages.map((cp) => (
+                <article
+                  key={cp.id}
+                  id={`page-${cp.slug}`}
+                  className="scroll-mt-20 mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs"
+                >
+                  {cp.imageUrl && (
+                    <div className="aspect-[16/6] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <img
+                        src={cp.imageUrl}
+                        alt={cp.title}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
+                    </div>
+                  )}
+                  <div className="p-5 sm:p-6 space-y-2.5">
+                    <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                      {cp.title}
+                    </h2>
+                    {cp.shortDescription && (
+                      <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                        {cp.shortDescription}
+                      </p>
+                    )}
+                    {cp.content && (
+                      <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed space-y-2.5 whitespace-pre-line">
+                        {cp.content}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </section>
+          );
+        })()}
+
+        {/* OUR STAFF (when placed after products) */}
+        {effectiveStaffMembers.length > 0 && effectiveStaffPlacement === 'after_products' && (
+          <section id="staff" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="pt-6">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                {effectiveStaffTitle}
+              </h2>
+              {effectiveStaffDescription && (
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  {effectiveStaffDescription}
+                </p>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {effectiveStaffMembers.map((st) => (
+                <article
+                  key={st.id}
+                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+                >
+                  <div className="aspect-[4/4] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    {st.photoUrl ? (
+                      <img
+                        src={st.photoUrl}
+                        alt={st.name}
+                        className="w-full h-full object-cover object-top"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-2xl font-bold text-slate-400 dark:text-slate-500">
+                        {(st.name || 'S').slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-3.5">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">{st.name}</h3>
+                    <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 truncate mt-0.5">{st.role}</p>
+                    {st.bio && <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2">{st.bio}</p>}
+                    {st.phone && (
+                      <a href={`tel:${st.phone}`} className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 mt-2">
+                        <Phone className="w-3 h-3" />
+                        <span>{st.phone}</span>
+                      </a>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
         )}
 
-        {/* TAB 2B: HOTEL MENU / IMAGES */}
-        {activeTab === 'menu-images' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Menu / Images</h2>
-              <span className="text-xs text-slate-400">
-                {Array.isArray(page.menuImages) ? page.menuImages.length : 0} Uploaded
-              </span>
+        {/* SECTION 2: ROOMS & ACCOMMODATION */}
+        {effectiveBusinessRooms.length > 0 && (
+          <section id="rooms" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-end justify-between gap-4 pt-6">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  Rooms &amp; Rates
+                </h2>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  Compare available rooms and send a direct booking request.
+                </p>
+              </div>
+              <a
+                href={buildSectionPageUrl('/rooms')}
+                className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                View all rooms
+              </a>
             </div>
 
-            {!Array.isArray(page.menuImages) || page.menuImages.length === 0 ? (
-              <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-                <Camera className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">No menu or images uploaded yet</p>
-                <p className="text-xs text-slate-400 mt-0.5">The business owner can add menu photos in the QR Hosting editor</p>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {page.menuImages.map((img, idx) => {
-                  const multiUrls =
-                    Array.isArray(img.pageUrls) && img.pageUrls.length > 0
-                      ? img.pageUrls
-                      : img.url
-                      ? [img.url]
-                      : [];
-                  return (
-                    <div
-                      key={img.id || `menu-img-${idx}`}
-                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs"
-                    >
-                      {img.title && (
-                        <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
-                            {img.title}
-                          </h3>
-                          {multiUrls.length > 1 && (
-                            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
-                              {multiUrls.length} pages
-                            </span>
-                          )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {effectiveBusinessRooms.map((rm: RoomQrItem) => {
+                const roomPhoto = Array.isArray(rm.photos) ? rm.photos[0] : undefined;
+                const amenities = Array.isArray(rm.amenities) ? rm.amenities.slice(0, 3).join(' · ') : '';
+                return (
+                  <article
+                    key={rm.id}
+                    className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col"
+                  >
+                    <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
+                      {roomPhoto ? (
+                        <img
+                          src={roomPhoto}
+                          alt={rm.name}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-600">
+                          <BedDouble className="w-8 h-8" />
                         </div>
                       )}
-                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {multiUrls.map((src, pageIdx) => (
-                          <button
-                            key={`${img.id || idx}-p-${pageIdx}`}
-                            type="button"
-                            onClick={() =>
-                              setLightboxImage({
-                                url: src,
-                                title:
-                                  multiUrls.length > 1
-                                    ? `${img.title || 'Menu'} - Page ${pageIdx + 1}`
-                                    : img.title || page.title || 'Menu Image',
-                                description: img.description || img.caption,
-                              })
-                            }
-                            className="block w-full bg-slate-100 dark:bg-slate-950 relative group cursor-pointer"
-                            title="Tap to zoom"
-                          >
-                            <img
-                              src={src}
-                              alt={img.title || `Menu page ${pageIdx + 1}`}
-                              className="w-full h-auto object-contain max-h-[85vh] mx-auto"
-                              referrerPolicy="no-referrer"
-                            />
-                            <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-[11px] font-bold inline-flex items-center gap-1 backdrop-blur-xs">
-                              <Maximize2 className="w-3 h-3" />
-                              <span>Zoom</span>
-                            </span>
-                          </button>
-                        ))}
-                      </div>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* TAB 2: PHOTOS */}
-        {activeTab === 'photos' && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Photos</h2>
-              <span className="text-xs text-slate-400">{effectivePhotos.length} Photos</span>
-            </div>
-
-            {effectivePhotos.length === 0 ? (
-              <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
-                <Camera className="w-8 h-8 text-slate-300 mx-auto mb-2" />
-                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">No photos uploaded yet</p>
-                <p className="text-xs text-slate-400 mt-0.5">The business owner can add photos in the QR Hosting editor</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {effectivePhotos.map((photo, idx) => (
-                  <div
-                    key={photo.id}
-                    onClick={() => {
-                      setLightboxImage({
-                        url: photo.url,
-                        title: photo.title || page.title,
-                        description: photo.description || photo.caption,
-                        category: photo.category,
-                        badge: photo.badge,
-                        photoIndex: idx,
-                      });
-                    }}
-                    className="group relative aspect-4/3 rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 cursor-pointer shadow-xs border border-slate-200 dark:border-slate-800 hover:border-emerald-500/60 transition"
-                    title="Click to view with 2-finger pinch zoom"
-                  >
-                    <img
-                      src={photo.url}
-                      alt={photo.title || 'Photo'}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      referrerPolicy="no-referrer"
-                    />
-                    {photo.badge && (
-                      <div className="absolute top-2 left-2 z-10">
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-600/90 text-white text-[10px] font-bold shadow-xs backdrop-blur-xs flex items-center gap-0.5">
-                          <Tag className="w-2.5 h-2.5" />
-                          <span>{photo.badge}</span>
-                        </span>
-                      </div>
-                    )}
-                    <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSharePhoto(photo);
-                        }}
-                        className="p-1 rounded-md bg-black/50 hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-xs border border-white/10 transition shadow-xs active:scale-90"
-                        title="Share / Copy photo link"
-                      >
-                        <Share2 className="w-3 h-3" />
-                      </button>
-                      <span className="p-1 rounded-md bg-black/50 group-hover:bg-black/80 text-white flex items-center justify-center backdrop-blur-xs border border-white/10 transition shadow-xs">
-                        <Maximize2 className="w-3 h-3" />
-                      </span>
-                    </div>
-                    {(photo.title || photo.category || photo.description || photo.caption) && (
-                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/60 to-transparent p-2.5 text-white">
-                        <p className="text-xs font-bold truncate drop-shadow-xs">{photo.title || 'Photo'}</p>
-                        {photo.category && <p className="text-[10px] text-emerald-300 font-medium truncate">{photo.category}</p>}
-                        {(photo.description || photo.caption) && (
-                          <p className="text-[10px] text-slate-200/90 line-clamp-2 mt-0.5 leading-snug">{photo.description || photo.caption}</p>
+                    <div className="p-4 flex flex-col justify-between flex-1 gap-3">
+                      <div className="space-y-1">
+                        <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                          {rm.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          {rm.occupancy || 'Standard stay'}
+                          {amenities && (
+                            <>
+                              <span aria-hidden="true"> · </span>
+                              <span>{amenities}</span>
+                            </>
+                          )}
+                        </p>
+                        {rm.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 pt-1">
+                            {rm.description}
+                          </p>
                         )}
                       </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+                      <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                          {effectivePageCurrency} {Number(rm.pricePerNight || 0).toLocaleString()}
+                          <span className="text-xs font-normal text-slate-500 dark:text-slate-400"> / night</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setBookingRoom(rm)}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap"
+                        >
+                          {rm.ctaText || 'Book Room'}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
         )}
 
-        {/* TAB 3: ABOUT & VENUE INFO */}
-        {activeTab === 'about' && (
-          <div className="space-y-4">
-            {/* Special Promo / Announcement Card if present */}
-            {page.announcement && (
-              <div className="bg-gradient-to-br from-amber-500/15 via-amber-500/10 to-amber-500/5 dark:from-amber-950/40 dark:via-amber-950/20 dark:to-transparent border border-amber-300 dark:border-amber-800/80 rounded-2xl p-4 shadow-2xs space-y-2">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <Sparkles className="w-4 h-4" />
+        {/* SECTION 3: UPCOMING EVENTS */}
+        {effectiveBusinessEvents.length > 0 && (
+          <section id="events" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-end justify-between gap-4 pt-6">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  Upcoming Events
+                </h2>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  Schedules, locations, and direct registration links.
+                </p>
+              </div>
+              <a
+                href={buildSectionPageUrl('/events')}
+                className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                All events
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {effectiveBusinessEvents.map((evt: any) => {
+                const evtPhoto = Array.isArray(evt?.photos) ? evt.photos[0] : undefined;
+                const evtHref = isOnSubdomainHost && evt?.id
+                  ? `/events/${encodeURIComponent(String(evt.id))}`
+                  : evt?.websiteUrl || evt?.rsvpUrl || buildSectionPageUrl('/events');
+                return (
+                  <article
+                    key={evt.id || evt.title}
+                    className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col"
+                  >
+                    <div className="aspect-[16/10] bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
+                      {evtPhoto ? (
+                        <img
+                          src={evtPhoto}
+                          alt={evt.title}
+                          className="w-full h-full object-cover"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-600">
+                          <Calendar className="w-8 h-8" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="p-4 flex flex-col justify-between flex-1 gap-3">
+                      <div className="space-y-1">
+                        {(evt.date || evt.location) && (
+                          <div className="text-xs text-slate-500 dark:text-slate-400">
+                            {evt.date && <span>{evt.date}</span>}
+                            {evt.date && evt.location && <span aria-hidden="true"> · </span>}
+                            {evt.location && <span>{evt.location}</span>}
+                          </div>
+                        )}
+                        <h3 className="text-base font-semibold text-slate-900 dark:text-white leading-snug">
+                          {evt.title}
+                        </h3>
+                        {evt.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                            {evt.description}
+                          </p>
+                        )}
+                      </div>
+                      <a
+                        href={evtHref}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline pt-2 border-t border-slate-100 dark:border-slate-800"
+                      >
+                        <span>{evt.ctaText || 'View Event'}</span>
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION 4: PHOTO GALLERY (strictly Business Page Photos only) */}
+        {effectivePhotos.length > 0 && (
+          <section id="gallery" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="pt-6">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                Photos
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                {effectivePhotos.length} {effectivePhotos.length === 1 ? 'photo' : 'photos'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+              {effectivePhotos.map((photo, idx) => (
+                <div
+                  key={photo.id}
+                  onClick={() =>
+                    setLightboxImage({
+                      url: photo.url,
+                      title: photo.title || displayBusinessTitle,
+                      description: photo.description || photo.caption,
+                      category: photo.category,
+                      badge: photo.badge,
+                      photoIndex: idx,
+                    })
+                  }
+                  className="group relative aspect-[4/3] rounded-xl overflow-hidden bg-slate-200 dark:bg-slate-800 cursor-pointer border border-slate-200 dark:border-slate-800"
+                  title="Tap to view photo"
+                >
+                  <img
+                    src={photo.url}
+                    alt={photo.title || 'Business photo'}
+                    className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                    referrerPolicy="no-referrer"
+                  />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSharePhoto(photo);
+                    }}
+                    className="absolute top-2 right-2 p-1.5 rounded-lg bg-slate-950/60 hover:bg-slate-950/85 text-white cursor-pointer"
+                    title="Share photo link"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </button>
+                  {(photo.title || photo.category) && (
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/45 to-transparent p-2.5 text-white">
+                      {photo.title && <p className="text-xs font-semibold truncate">{photo.title}</p>}
+                      {photo.category && <p className="text-[11px] text-slate-200 truncate">{photo.category}</p>}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION 5: LINKS/URLS & SOCIAL CHANNELS */}
+        {hasWebLinksSection && (
+          <section id="links" className="scroll-mt-20 space-y-6 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="pt-6 grid grid-cols-1 lg:grid-cols-2 gap-8">
+              {effectiveBusinessWebsites.length > 0 && (
+                <div className="space-y-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                      Links/URLs
+                    </h2>
+                    <a
+                      href={buildSectionPageUrl('/websites')}
+                      className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                    >
+                      View all
+                    </a>
                   </div>
-                  <div>
-                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-600 dark:text-amber-400">Special Promo & Notice</span>
-                    <h4 className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-100 leading-snug">Active Special Offer</h4>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 overflow-hidden">
+                    {effectiveBusinessWebsites.map((w: any) => {
+                      const rawUrl = String(w?.url || '').trim();
+                      const href = rawUrl
+                        ? /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('mailto:') || rawUrl.startsWith('tel:')
+                          ? rawUrl
+                          : `https://${rawUrl}`
+                        : '#';
+                      return (
+                        <a
+                          key={w.id || w.title}
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{w.title}</p>
+                            {w.description && (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{w.description}</p>
+                            )}
+                          </div>
+                          <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
+                        </a>
+                      );
+                    })}
                   </div>
                 </div>
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 pl-10 leading-relaxed whitespace-pre-line">
-                  {page.announcement}
+              )}
+
+              {(effectiveBusinessSocials.length > 0 || (page.customSocialLinks && page.customSocialLinks.length > 0)) && (
+                <div className="space-y-3">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <h2 className="text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                      Social Channels
+                    </h2>
+                    {effectiveBusinessSocials.length > 0 && (
+                      <a
+                        href={buildSectionPageUrl('/socials')}
+                        className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 hover:underline"
+                      >
+                        View all
+                      </a>
+                    )}
+                  </div>
+                  <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl bg-white dark:bg-slate-900 overflow-hidden">
+                    {effectiveBusinessSocials.map((s: any) => {
+                      const rawUrl = String(s?.fullUrl || s?.url || '').trim();
+                      const href = rawUrl
+                        ? /^https?:\/\//i.test(rawUrl)
+                          ? rawUrl
+                          : `https://${rawUrl}`
+                        : '#';
+                      const label = s.title || s.customPlatformName || s.platform || 'Social';
+                      return (
+                        <a
+                          key={s.id || label}
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            {getSocialLinkIcon(label)}
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">{label}</span>
+                          </div>
+                          <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
+                        </a>
+                      );
+                    })}
+                    {(page.customSocialLinks || []).map((soc) => {
+                      const href =
+                        soc.url.startsWith('http://') ||
+                        soc.url.startsWith('https://') ||
+                        soc.url.startsWith('mailto:') ||
+                        soc.url.startsWith('tel:')
+                          ? soc.url
+                          : `https://${soc.url}`;
+                      return (
+                        <a
+                          key={soc.id || soc.name}
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            {getSocialLinkIcon(soc.name)}
+                            <span className="text-sm font-semibold text-slate-900 dark:text-white truncate">{soc.name}</span>
+                          </div>
+                          <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
+                        </a>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* OUR STAFF (default placement: above About & Contact) */}
+        {effectiveStaffMembers.length > 0 && effectiveStaffPlacement === 'above_about' && (
+          <section id="staff" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="pt-6">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                {effectiveStaffTitle}
+              </h2>
+              {effectiveStaffDescription && (
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  {effectiveStaffDescription}
                 </p>
-              </div>
-            )}
-
-            {/* Description Card */}
-            {page.description && cleanForbiddenWords(page.description) && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-2xs">
-                <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">About Our Venue</h3>
-                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                  {cleanForbiddenWords(page.description)}
-                </p>
-              </div>
-            )}
-
-            {/* Direct Contact & Phone Numbers Card */}
-            {(page.phone || page.whatsapp || page.email) && (
-              <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
-                <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Contact & Helplines</h3>
-
-                {/* Direct Phone Number */}
-                {page.phone && (
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                        <Phone className="w-4 h-4" />
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+              {effectiveStaffMembers.map((st) => (
+                <article
+                  key={st.id}
+                  className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden"
+                >
+                  <div className="aspect-[4/4] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    {st.photoUrl ? (
+                      <img
+                        src={st.photoUrl}
+                        alt={st.name}
+                        className="w-full h-full object-cover object-top"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-2xl font-bold text-slate-400 dark:text-slate-500">
+                        {(st.name || 'S').slice(0, 2).toUpperCase()}
                       </div>
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-slate-400">Phone Number / Voice Call</p>
-                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{page.phone}</p>
-                      </div>
+                    )}
+                  </div>
+                  <div className="p-3.5">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">{st.name}</h3>
+                    <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400 truncate mt-0.5">{st.role}</p>
+                    {st.bio && <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5 line-clamp-2">{st.bio}</p>}
+                    {st.phone && (
+                      <a href={`tel:${st.phone}`} className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-emerald-600 mt-2">
+                        <Phone className="w-3 h-3" />
+                        <span>{st.phone}</span>
+                      </a>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* CUSTOM PAGES: ABOVE ABOUT & CONTACT */}
+        {(() => {
+          const bottomPages = effectiveCustomPages.filter((cp) => (cp.placements || []).includes('homepage_bottom'));
+          if (bottomPages.length === 0) return null;
+          return (
+            <section className="space-y-6 pt-2 border-t border-slate-200 dark:border-slate-800">
+              {bottomPages.map((cp) => (
+                <article
+                  key={cp.id}
+                  id={`page-${cp.slug}`}
+                  className="scroll-mt-20 mt-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-2xs"
+                >
+                  {cp.imageUrl && (
+                    <div className="aspect-[16/6] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <img
+                        src={cp.imageUrl}
+                        alt={cp.title}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
                     </div>
+                  )}
+                  <div className="p-5 sm:p-6 space-y-2.5">
+                    <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                      {cp.title}
+                    </h2>
+                    {cp.shortDescription && (
+                      <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+                        {cp.shortDescription}
+                      </p>
+                    )}
+                    {cp.content && (
+                      <div className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed space-y-2.5 whitespace-pre-line">
+                        {cp.content}
+                      </div>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </section>
+          );
+        })()}
 
-                    <div className="flex items-center gap-1.5 shrink-0">
+        {/* SECTION 6: ABOUT, CONTACT, HOURS & LOCATION */}
+        <section id="about" className="scroll-mt-20 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="pt-6 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+            <div className="lg:col-span-6 space-y-4">
+              <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                About {displayBusinessTitle}
+              </h2>
+              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-line max-w-[65ch]">
+                {cleanBizDesc || `Welcome to ${displayBusinessTitle}. Reach us directly using our contact details to inquire, order, or visit our location.`}
+              </p>
+
+              {(page.wifiName || page.wifiPassword) && (
+                <div className="mt-4 p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+                      <Wifi className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                      <span>Guest Wi-Fi</span>
+                    </div>
+                    {page.wifiPassword && (
                       <button
                         type="button"
                         onClick={() => {
-                          navigator.clipboard.writeText(page.phone || '');
-                          setCopiedPhone(true);
-                          setTimeout(() => setCopiedPhone(false), 2000);
+                          navigator.clipboard.writeText(page.wifiPassword || '');
+                          setCopiedWifi(true);
+                          setTimeout(() => setCopiedWifi(false), 2000);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold transition flex items-center gap-1"
-                        title="Copy phone number"
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                       >
-                        {copiedPhone ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedPhone ? (t('copied', page?.language) || 'Copied') : (t('copy', page?.language) || 'Copy')}</span>
+                        {copiedWifi ? 'Copied' : 'Copy Password'}
                       </button>
-
-                      <a
-                        href={`tel:${page.phone}`}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-1 shadow-xs active:scale-95"
-                      >
-                        <Phone className="w-3.5 h-3.5" />
-                        <span>Call</span>
-                      </a>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">Network</span>
+                      <p className="font-semibold text-slate-900 dark:text-white mt-0.5">{page.wifiName || 'Guest WiFi'}</p>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 dark:text-slate-400">Password</span>
+                      <p className="font-mono font-semibold text-slate-900 dark:text-white mt-0.5">{page.wifiPassword || 'Open'}</p>
                     </div>
                   </div>
-                )}
+                </div>
+              )}
+            </div>
 
-                {/* WhatsApp Number */}
-                {page.whatsapp && (
-                  <div className={`flex items-center justify-between gap-3 ${page.phone ? 'pt-3 border-t border-slate-100 dark:border-slate-800' : ''}`}>
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                        <MessageCircle className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-slate-400">WhatsApp Direct Support</p>
-                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{page.whatsapp}</p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(page.whatsapp || '');
-                          setCopiedWhatsApp(true);
-                          setTimeout(() => setCopiedWhatsApp(false), 2000);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold transition flex items-center gap-1"
-                        title="Copy WhatsApp number"
-                      >
-                        {copiedWhatsApp ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedWhatsApp ? (t('copied', page?.language) || 'Copied') : (t('copy', page?.language) || 'Copy')}</span>
-                      </button>
-
-                      <a
-                        href={`https://wa.me/${page.whatsapp.replace(/[^0-9]/g, '')}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition flex items-center gap-1 shadow-xs active:scale-95"
-                      >
-                        <MessageCircle className="w-3.5 h-3.5" />
-                        <span>Chat</span>
-                      </a>
-                    </div>
+            <div className="lg:col-span-6 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+              {page.phone && (
+                <div className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Phone</p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums truncate">{page.phone}</p>
                   </div>
-                )}
-
-                {/* Email Address */}
-                {page.email && (
-                  <div className={`flex items-center justify-between gap-3 ${page.phone || page.whatsapp ? 'pt-3 border-t border-slate-100 dark:border-slate-800' : ''}`}>
-                    <div className="flex items-start gap-3 min-w-0">
-                      <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-                        <Mail className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-[11px] font-semibold text-slate-400">Official Email</p>
-                        <p className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">{page.email}</p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(page.email || '');
-                          setCopiedEmail(true);
-                          setTimeout(() => setCopiedEmail(false), 2000);
-                        }}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-xs font-semibold transition flex items-center gap-1"
-                        title="Copy email address"
-                      >
-                        {copiedEmail ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedEmail ? (t('copied', page?.language) || 'Copied') : (t('copy', page?.language) || 'Copy')}</span>
-                      </button>
-
-                      <a
-                        href={`mailto:${page.email}`}
-                        className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold transition flex items-center gap-1 shadow-xs active:scale-95"
-                      >
-                        <Mail className="w-3.5 h-3.5" />
-                        <span>Email</span>
-                      </a>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Hours & Location Card */}
-            <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3">
-              <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Location & Hours</h3>
-
-              {page.address && (
-                <div className="flex items-start gap-3">
-                  <div className="w-8 h-8 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <MapPin className="w-4 h-4" />
-                  </div>
-                  <div className="flex-1 text-xs sm:text-sm">
-                    <p className="font-semibold text-slate-800 dark:text-slate-200">Physical Address</p>
-                    <p className="text-slate-500 dark:text-slate-400">{page.address}</p>
-                    <a
-                      href={page.googleMapsUrl || `https://maps.google.com/?q=${encodeURIComponent(page.address)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-emerald-600 dark:text-emerald-400 font-bold text-xs inline-flex items-center gap-1 mt-1 hover:underline"
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(page.phone || '');
+                        setCopiedPhone(true);
+                        setTimeout(() => setCopiedPhone(false), 2000);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
-                      <span>Open in Google Maps</span>
-                      <ExternalLink className="w-3 h-3" />
+                      {copiedPhone ? 'Copied' : 'Copy'}
+                    </button>
+                    <a
+                      href={`tel:${page.phone}`}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold"
+                    >
+                      Call
                     </a>
                   </div>
                 </div>
               )}
 
-              {page.openingHours && (
-                <div className="flex items-start gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <div className="w-8 h-8 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                    <Clock className="w-4 h-4" />
+              {cleanWaNumber && (
+                <div className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">WhatsApp</p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white tabular-nums truncate">{page.whatsapp}</p>
                   </div>
-                  <div className="flex-1 text-xs sm:text-sm">
-                    <p className="font-semibold text-slate-800 dark:text-slate-200">Opening Hours</p>
-                    <p className="text-slate-500 dark:text-slate-400">{page.openingHours}</p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(page.whatsapp || '');
+                        setCopiedWhatsApp(true);
+                        setTimeout(() => setCopiedWhatsApp(false), 2000);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {copiedWhatsApp ? 'Copied' : 'Copy'}
+                    </button>
+                    <a
+                      href={`https://wa.me/${cleanWaNumber}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold"
+                    >
+                      Chat
+                    </a>
                   </div>
                 </div>
               )}
-            </div>
 
-            {/* Guest WiFi Info Card */}
-            {(page.wifiName || page.wifiPassword) && (
-              <div className="bg-emerald-50/70 dark:bg-emerald-950/30 rounded-2xl p-4 border border-emerald-200 dark:border-emerald-800/80 shadow-2xs space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Wifi className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <h3 className="text-xs font-bold text-emerald-900 dark:text-emerald-200 uppercase tracking-wider">
-                      Complimentary Guest Wi-Fi
-                    </h3>
+              {page.email && (
+                <div className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Email</p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">{page.email}</p>
                   </div>
-                  <button
-                    onClick={() => {
-                      if (page.wifiPassword) {
-                        navigator.clipboard.writeText(page.wifiPassword);
-                        setCopiedWifi(true);
-                        setTimeout(() => setCopiedWifi(false), 2000);
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition"
-                  >
-                    {copiedWifi ? (t('copied', page?.language) || 'Password Copied!') : (t('copy', page?.language) || 'Copy Password')}
-                  </button>
-                </div>
-                <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">Network (SSID):</span>
-                    <p className="font-bold text-slate-800 dark:text-slate-200">{page.wifiName || 'Guest WiFi'}</p>
-                  </div>
-                  <div>
-                    <span className="text-slate-500 dark:text-slate-400">Password:</span>
-                    <p className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                      {page.wifiPassword || 'None'}
-                    </p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(page.email || '');
+                        setCopiedEmail(true);
+                        setTimeout(() => setCopiedEmail(false), 2000);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {copiedEmail ? 'Copied' : 'Copy'}
+                    </button>
+                    <a
+                      href={`mailto:${page.email}`}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+                    >
+                      Email
+                    </a>
                   </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
+              )}
 
-        {/* Social Channels on Bottom of Business QR Page */}
-        {page.customSocialLinks && page.customSocialLinks.length > 0 && (
-          <div className="bg-white dark:bg-slate-900 rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-3 mt-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
-                  <Share2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
-                    Connect & Follow Us
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Official social channels & online links
-                  </p>
-                </div>
-              </div>
-              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                {page.customSocialLinks.length} Channels
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-              {page.customSocialLinks.map((soc) => {
-                const targetUrl =
-                  soc.url.startsWith('http://') ||
-                  soc.url.startsWith('https://') ||
-                  soc.url.startsWith('mailto:') ||
-                  soc.url.startsWith('tel:')
-                    ? soc.url
-                    : `https://${soc.url}`;
-
-                return (
+              {page.address && (
+                <div className="p-4 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Location</p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">{page.address}</p>
+                  </div>
                   <a
-                    key={soc.id || soc.name}
-                    href={targetUrl}
+                    href={page.googleMapsUrl || `https://maps.google.com/?q=${encodeURIComponent(page.address)}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="flex items-center justify-between p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border border-slate-200 dark:border-slate-700/80 hover:border-emerald-300 dark:hover:border-emerald-700 text-slate-800 dark:text-slate-200 transition group cursor-pointer"
+                    className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold whitespace-nowrap shrink-0"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-7 h-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0 shadow-2xs group-hover:border-emerald-300">
-                        {getSocialLinkIcon(soc.name)}
-                      </div>
-                      <span className="text-xs font-bold truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300">
-                        {soc.name}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 shrink-0">
-                      <span className="text-[11px] font-semibold hidden sm:inline">Visit</span>
-                      <ExternalLink className="w-3.5 h-3.5" />
-                    </div>
+                    Maps
                   </a>
-                );
-              })}
+                </div>
+              )}
+
+              {page.openingHours && (
+                <div className="p-4">
+                  <p className="text-xs text-slate-500 dark:text-slate-400">Opening Hours</p>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white mt-0.5">{page.openingHours}</p>
+                </div>
+              )}
             </div>
           </div>
-        )}
+        </section>
+
         {!isMerchantPreview && (
-          <AfpAdSlot ownerEmail={page.userEmail || page.email} pageId={page.id} className="mt-6" />
+          <AfpAdSlot ownerEmail={page.userEmail || page.email} pageId={page.id} className="mt-4" />
         )}
-      </div>
+      </main>
+
+      {/* Quiet Footer */}
+      <footer className="mt-14 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+          <div>
+            <span className="font-semibold text-slate-900 dark:text-white">{displayBusinessTitle}</span>
+            {page.address && <span> · {page.address}</span>}
+          </div>
+          <div className="flex flex-wrap items-center gap-4">
+            {effectiveStockItems.length > 0 && (
+              <a href={buildSectionPageUrl('/stock')} className="hover:text-slate-900 dark:hover:text-white transition">
+                Stock Live Page
+              </a>
+            )}
+            <a href={buildSectionPageUrl('/orders')} className="hover:text-slate-900 dark:hover:text-white transition">
+              Customer Orders
+            </a>
+            {effectiveBusinessEvents.length > 0 && (
+              <a href={buildSectionPageUrl('/events')} className="hover:text-slate-900 dark:hover:text-white transition">
+                Events
+              </a>
+            )}
+            {effectiveBusinessRooms.length > 0 && (
+              <a href={buildSectionPageUrl('/rooms')} className="hover:text-slate-900 dark:hover:text-white transition">
+                Rooms
+              </a>
+            )}
+            {effectiveBusinessWebsites.length > 0 && (
+              <a href={buildSectionPageUrl('/websites')} className="hover:text-slate-900 dark:hover:text-white transition">
+                Links/URLs
+              </a>
+            )}
+            {effectiveBusinessSocials.length > 0 && (
+              <a href={buildSectionPageUrl('/socials')} className="hover:text-slate-900 dark:hover:text-white transition">
+                Socials
+              </a>
+            )}
+            {effectiveStaffMembers.length > 0 && (
+              <a href="#staff" className="hover:text-slate-900 dark:hover:text-white transition">
+                {effectiveStaffTitle}
+              </a>
+            )}
+            {effectiveCustomPages
+              .filter((cp) => (cp.placements || []).includes('footer'))
+              .map((cp) => (
+                <button
+                  key={cp.id}
+                  type="button"
+                  onClick={() => setActiveCustomPageSlug(cp.slug)}
+                  className="hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
+                >
+                  {cp.title}
+                </button>
+              ))}
+          </div>
+        </div>
+      </footer>
+
+      {/* Dedicated Full-Page Reader Modal for Custom Pages (top_nav / footer / /page/<slug>) */}
+      {(() => {
+        if (!activeCustomPageSlug) return null;
+        const foundPage = effectiveCustomPages.find(
+          (cp) => (cp.slug || '').toLowerCase() === activeCustomPageSlug.toLowerCase()
+        );
+        if (!foundPage) return null;
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+            <div className="w-full max-w-2xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
+                    {foundPage.title}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveCustomPageSlug(null)}
+                  className="w-8 h-8 rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer"
+                  aria-label="Close page"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="overflow-y-auto flex-1">
+                {foundPage.imageUrl && (
+                  <div className="aspect-[16/7] bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <img
+                      src={foundPage.imageUrl}
+                      alt={foundPage.title}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </div>
+                )}
+                <div className="p-5 sm:p-6 space-y-4">
+                  {foundPage.shortDescription && (
+                    <p className="text-sm sm:text-base font-medium text-slate-600 dark:text-slate-300">
+                      {foundPage.shortDescription}
+                    </p>
+                  )}
+                  {foundPage.content && (
+                    <div className="text-sm sm:text-[15px] text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                      {foundPage.content}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950/60">
+                <button
+                  type="button"
+                  onClick={() => setActiveCustomPageSlug(null)}
+                  className="px-3.5 py-2 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Back to {displayBusinessTitle}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const shareUrl = isOnSubdomainHost
+                      ? `${window.location.origin}/page/${foundPage.slug}`
+                      : `${window.location.origin}${window.location.pathname}?page=${encodeURIComponent(foundPage.slug)}`;
+                    void shareContent({ title: `${foundPage.title} — ${displayBusinessTitle}`, text: foundPage.shortDescription || foundPage.title, url: shareUrl });
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>Share Page</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Floating Order Bar at bottom */}
       {page.allowWhatsAppOrdering && totalTrayCount > 0 && (

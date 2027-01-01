@@ -46,6 +46,8 @@ import {
   Crown,
   LogIn,
   Lock,
+  FileText,
+  Users,
 } from 'lucide-react';
 import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, QRBusinessSocialLink, BusinessProfile, QrCategoryId } from '../types';
 import { StorageService } from '../services/storage';
@@ -63,6 +65,7 @@ import { SocialsQrSection } from './SocialsQrSection';
 import { EventsQrSection } from './EventsQrSection';
 import { RoomsQrSection } from './RoomsQrSection';
 import { CustomerOrdersQrSection } from './CustomerOrdersQrSection';
+import { BusinessPagesAndStaffEditor } from './BusinessPagesAndStaffEditor';
 import { StockQrSection } from './StockQrSection';
 import { QrQuickSections } from './QrQuickSections';
 import { QrDeleteConfirmModal } from './QrDeleteConfirmModal';
@@ -223,7 +226,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     return list[0]?.id || '';
   });
 
-  const [activeTab, setActiveTab] = useState<'qr' | 'info' | 'menu' | 'photos' | 'socials'>('qr');
+  const [activeTab, setActiveTab] = useState<'qr' | 'info' | 'menu' | 'photos' | 'pages' | 'staff' | 'socials'>('qr');
   const [qrScope, setQrScope] = useState<QRScope>('all');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isCopied, setIsCopied] = useState<boolean>(false);
@@ -2661,7 +2664,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   ...(typeConfig.showHotelMenu || roomsCount > 0
                     ? [{ key: 'rooms', label: 'Rooms & Prices', url: QRHostingService.getCustomerRoomsHubUrl(business.name, ownerEmail) }]
                     : []),
-                  { key: 'websites', label: 'Websites & Links Page', url: QRHostingService.getCustomerWebsitesHubUrl(business.name, ownerEmail) },
+                  { key: 'websites', label: 'Links/URLs Page', url: QRHostingService.getCustomerWebsitesHubUrl(business.name, ownerEmail) },
                   { key: 'socials', label: 'Socials Page', url: QRHostingService.getCustomerSocialsHubUrl(business.name, ownerEmail) },
                 ].map((linkItem) => (
                   <div
@@ -2676,23 +2679,34 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                         {linkItem.url}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
-                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
-                    >
-                      {copiedLiveLinkKey === linkItem.key ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={linkItem.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 transition"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {copiedLiveLinkKey === linkItem.key ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" />
+                            <span>Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -2899,11 +2913,11 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
         </div>
       </div>
 
-      {/* Screen Navigation Tabs: QR Code | Business Info | Hotel Menu | Photos */}
-      <div className="grid grid-cols-4 gap-1 sm:gap-1.5 bg-slate-200 dark:bg-slate-800/80 p-1 rounded-2xl">
+      {/* Screen Navigation Tabs: QR Code | Business Info | Items | Photos | Pages | Staff */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 sm:gap-1.5 bg-slate-200 dark:bg-slate-800/80 p-1 rounded-2xl">
         <button
           onClick={() => setActiveTab('qr')}
-          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition ${
+          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
             activeTab === 'qr'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -2915,7 +2929,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
 
         <button
           onClick={() => setActiveTab('info')}
-          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition ${
+          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
             activeTab === 'info'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -2927,7 +2941,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
 
         <button
           onClick={() => setActiveTab('menu')}
-          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition ${
+          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
             activeTab === 'menu'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -2939,14 +2953,38 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
 
         <button
           onClick={() => setActiveTab('photos')}
-          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition ${
+          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
             activeTab === 'photos'
               ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
           }`}
         >
           <Camera className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span className="truncate">{t('photos', business?.language)} ({formatNumber(activePage.photos.length, business?.language)}/{formatNumber(MAX_PHOTOS, business?.language)})</span>
+          <span className="truncate">{t('photos', business?.language)} ({formatNumber(activePage.photos.length, business?.language)})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('pages')}
+          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
+            activeTab === 'pages'
+              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400 shrink-0" />
+          <span className="truncate">Pages ({formatNumber((activePage.customPages || []).length, business?.language)})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('staff')}
+          className={`py-2 px-1 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
+            activeTab === 'staff'
+              ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+          <span className="truncate">Staff ({formatNumber((activePage.staffMembers || []).length, business?.language)})</span>
         </button>
       </div>
 
@@ -3070,14 +3108,25 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                         {linkItem.url}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
-                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shrink-0 flex items-center gap-1 transition cursor-pointer"
-                    >
-                      {copiedLiveLinkKey === linkItem.key ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedLiveLinkKey === linkItem.key ? (t('copied_badge', business?.language) || 'Copied') : (t('copy', business?.language) || 'Copy')}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <a
+                        href={linkItem.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shrink-0 flex items-center gap-1 transition"
+                      >
+                        <ExternalLink className="w-3 h-3" />
+                        <span>Open</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-slate-700 dark:text-slate-200 font-bold text-[11px] shrink-0 flex items-center gap-1 transition cursor-pointer"
+                      >
+                        {copiedLiveLinkKey === linkItem.key ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedLiveLinkKey === linkItem.key ? (t('copied_badge', business?.language) || 'Copied') : (t('copy', business?.language) || 'Copy')}</span>
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -4120,6 +4169,34 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB 4B: CUSTOM PAGES */}
+      {activeTab === 'pages' && (
+        <BusinessPagesAndStaffEditor
+          mode="pages"
+          activePage={activePage}
+          canUpload={canUploadQr}
+          canEdit={canEditQr}
+          canDelete={canDeleteQr}
+          requireLoggedIn={requireLoggedInForBusinessQr}
+          onUpdatePage={handleUpdateActivePage}
+          showToast={showToast}
+        />
+      )}
+
+      {/* TAB 4C: OUR STAFF */}
+      {activeTab === 'staff' && (
+        <BusinessPagesAndStaffEditor
+          mode="staff"
+          activePage={activePage}
+          canUpload={canUploadQr}
+          canEdit={canEditQr}
+          canDelete={canDeleteQr}
+          requireLoggedIn={requireLoggedInForBusinessQr}
+          onUpdatePage={handleUpdateActivePage}
+          showToast={showToast}
+        />
       )}
 
       {/* TAB 5: BUSINESS SOCIALS & CUSTOM LINKS */}

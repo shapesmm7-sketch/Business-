@@ -4584,6 +4584,7 @@ export const CloudflareService = {
     domainUrl?: string;
     aliases?: string[];
     suggestedSlug?: string;
+    hiddenFromSearchPages?: string[];
     error?: string;
   }> {
     const config = this.getConfig();
@@ -4620,12 +4621,16 @@ export const CloudflareService = {
           window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
         }
       }
+      const hiddenFromSearchPages = Array.isArray(data.hiddenFromSearchPages)
+        ? data.hiddenFromSearchPages.map((k: any) => String(k || '').toLowerCase().trim()).filter(Boolean)
+        : [];
       return {
         ok: true,
         subdomain: data.subdomain ? String(data.subdomain) : undefined,
         domainUrl: data.domainUrl ? String(data.domainUrl) : undefined,
         aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
         suggestedSlug: data.suggestedSlug ? String(data.suggestedSlug) : undefined,
+        hiddenFromSearchPages,
       };
     } catch (err: any) {
       const isTimeout = err?.name === 'AbortError';
@@ -4811,6 +4816,57 @@ export const CloudflareService = {
         error: isTimeout
           ? 'Request timed out. Please try again.'
           : err?.message || 'Could not release legacy alias.',
+      };
+    }
+  },
+
+  async setDomainPageSearchVisibility(
+    pageKey: string,
+    hidden: boolean
+  ): Promise<{
+    ok: boolean;
+    hiddenFromSearchPages?: string[];
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+    if (!cleanUrl) return { ok: false, error: 'Server URL not configured.' };
+    try {
+      const headers = this.getAuthHeaders();
+      headers['Content-Type'] = 'application/json';
+      const res = await this._fetchDomainWithTimeout(
+        `${cleanUrl}/api/domains/search-visibility`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ pageKey, hidden }),
+        },
+        10000
+      );
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, data);
+        return { ok: false, error: data?.error || parsed.error || `HTTP ${res.status}` };
+      }
+      const savedKeys = Array.isArray(data.hiddenFromSearchPages)
+        ? data.hiddenFromSearchPages.map((k: any) => String(k || '').toLowerCase().trim()).filter(Boolean)
+        : [];
+      try {
+        const current = StorageService.getProfile();
+        StorageService.saveProfile({ ...current, hiddenFromSearchPages: savedKeys });
+      } catch {}
+      return { ok: true, hiddenFromSearchPages: savedKeys };
+    } catch (err: any) {
+      const isTimeout = err?.name === 'AbortError';
+      return {
+        ok: false,
+        error: isTimeout
+          ? 'Request timed out. Please try again.'
+          : err?.message || 'Could not update search visibility.',
       };
     }
   },

@@ -211,6 +211,7 @@ export interface BusinessProfile {
   website?: string;
   subdomain?: string;
   previousSubdomains?: string[];
+  hiddenFromSearchPages?: string[];
   currency: string;
   language?: string;
   customFooter?: string;
@@ -2163,9 +2164,44 @@ export interface PublicStockProduct {
   variants?: PublicStockProductVariant[];
 }
 
+export type QRCustomPagePlacement =
+  | 'top_nav'
+  | 'homepage_top'
+  | 'homepage_after_products'
+  | 'homepage_bottom'
+  | 'footer';
+
+export interface QRCustomPage {
+  id: string;
+  slug: string;
+  title: string;
+  shortDescription?: string;
+  content: string;
+  imageUrl?: string;
+  placements: QRCustomPagePlacement[];
+  isPublished?: boolean;
+  sortOrder?: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type QRStaffPlacement = 'after_hero' | 'after_products' | 'above_about';
+
+export interface QRStaffMember {
+  id: string;
+  name: string;
+  role: string;
+  photoUrl?: string;
+  bio?: string;
+  phone?: string;
+  sortOrder?: number;
+  createdAt?: string;
+}
+
 export interface QRCodeHostedPage {
   id: string;
   title: string;
+  businessName?: string;
   tagline?: string;
   description?: string;
   pageType: 'menu' | 'business_showcase' | 'hotel_resort' | 'catalog' | 'event' | 'events_hub' | 'room' | 'rooms_hub' | 'website' | 'websites_hub' | 'social' | 'socials_hub' | 'customer_orders' | 'stock_catalog' | string;
@@ -2199,6 +2235,11 @@ export interface QRCodeHostedPage {
   eventsQrItems?: EventQrItem[];
   roomsQrItems?: RoomQrItem[];
   stockItems?: PublicStockProduct[];
+  customPages?: QRCustomPage[];
+  staffMembers?: QRStaffMember[];
+  staffSectionTitle?: string;
+  staffSectionDescription?: string;
+  staffSectionPlacement?: QRStaffPlacement;
   currency: string;
   language?: string;
   announcement?: string;

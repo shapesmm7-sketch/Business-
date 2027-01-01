@@ -1900,6 +1900,8 @@ export function hasRealQrPageContent(page: any): boolean {
     return true;
   }
   if (Array.isArray(page.customSocialLinks) && page.customSocialLinks.length > 0) return true;
+  if (Array.isArray(page.customPages) && page.customPages.length > 0) return true;
+  if (Array.isArray(page.staffMembers) && page.staffMembers.length > 0) return true;
   if (Array.isArray(page.socialLinks) && page.socialLinks.length > 0) return true;
   if (
     page.socialLinks &&
@@ -4289,6 +4291,7 @@ export function sanitizePublicQrPage(rawPage: any): any {
     id: String(rawPage.id || 'business'),
     pageType: rawPage.pageType || 'menu',
     title: rawPage.title || rawPage.name || 'Briivu Business',
+    businessName: rawPage.businessName ? String(rawPage.businessName).trim().slice(0, 120) : undefined,
     tagline: rawPage.tagline || '',
     description: rawPage.description || '',
     accentColor: cleanAccent,
@@ -4322,11 +4325,94 @@ export function sanitizePublicQrPage(rawPage: any): any {
       return cleaned.length > 0 ? cleaned : ['All'];
     })(),
     menuItems: isStockCatalogType ? [] : enrichedMenuItems,
-    stockItems: isStockCatalogType ? sanitizePublicStockItems(rawPage.stockItems) : undefined,
+    stockItems: sanitizePublicStockItems(rawPage.stockItems),
     websitesQrItems: isStockCatalogType ? [] : (Array.isArray(rawPage.websitesQrItems) ? rawPage.websitesQrItems : []),
     socialsQrItems: isStockCatalogType ? [] : (Array.isArray(rawPage.socialsQrItems) ? rawPage.socialsQrItems : []),
     eventsQrItems: isStockCatalogType ? [] : rawEvents,
     roomsQrItems: isStockCatalogType ? [] : rawRooms,
+    customPages: isStockCatalogType
+      ? []
+      : (Array.isArray(rawPage.customPages)
+          ? rawPage.customPages
+              .filter((cp: any) => cp && String(cp.title || '').trim() !== '')
+              .slice(0, 30)
+              .map((cp: any, idx: number) => {
+                const rawTitle = String(cp.title || '').trim().slice(0, 120);
+                const rawSlug = String(cp.slug || rawTitle)
+                  .toLowerCase()
+                  .trim()
+                  .replace(/[^a-z0-9\s-]/g, '')
+                  .replace(/\s+/g, '-')
+                  .replace(/-+/g, '-')
+                  .replace(/^-|-$/g, '')
+                  .slice(0, 60) || `page-${idx + 1}`;
+                const allowedPlacements = new Set([
+                  'top_nav',
+                  'homepage_top',
+                  'homepage_after_products',
+                  'homepage_bottom',
+                  'footer',
+                ]);
+                const cleanPlacements = Array.isArray(cp.placements)
+                  ? cp.placements.map((pl: any) => String(pl || '')).filter((pl: string) => allowedPlacements.has(pl))
+                  : [];
+                const rawImg = String(cp.imageUrl || '').trim();
+                const safeImg =
+                  rawImg &&
+                  (rawImg.startsWith('https://') ||
+                    rawImg.startsWith('http://') ||
+                    rawImg.startsWith('/api/files/') ||
+                    rawImg.startsWith('data:image/'))
+                    ? rawImg
+                    : undefined;
+                return {
+                  id: String(cp.id || `cpage-${idx}`),
+                  slug: rawSlug,
+                  title: rawTitle,
+                  shortDescription: cp.shortDescription ? String(cp.shortDescription).trim().slice(0, 300) : '',
+                  content: cp.content ? String(cp.content).slice(0, 15000) : '',
+                  imageUrl: safeImg,
+                  placements: cleanPlacements.length > 0 ? cleanPlacements : ['top_nav', 'homepage_bottom'],
+                  isPublished: cp.isPublished !== false,
+                  sortOrder: typeof cp.sortOrder === 'number' ? cp.sortOrder : idx,
+                  createdAt: cp.createdAt || undefined,
+                  updatedAt: cp.updatedAt || undefined,
+                };
+              })
+          : []),
+    staffMembers: isStockCatalogType
+      ? []
+      : (Array.isArray(rawPage.staffMembers)
+          ? rawPage.staffMembers
+              .filter((st: any) => st && String(st.name || '').trim() !== '')
+              .slice(0, 60)
+              .map((st: any, idx: number) => {
+                const rawPhoto = String(st.photoUrl || '').trim();
+                const safePhoto =
+                  rawPhoto &&
+                  (rawPhoto.startsWith('https://') ||
+                    rawPhoto.startsWith('http://') ||
+                    rawPhoto.startsWith('/api/files/') ||
+                    rawPhoto.startsWith('data:image/'))
+                    ? rawPhoto
+                    : undefined;
+                return {
+                  id: String(st.id || `staff-${idx}`),
+                  name: String(st.name || '').trim().slice(0, 100),
+                  role: String(st.role || '').trim().slice(0, 80),
+                  photoUrl: safePhoto,
+                  bio: st.bio ? String(st.bio).trim().slice(0, 400) : undefined,
+                  phone: st.phone ? String(st.phone).replace(/[^0-9+()\-\s]/g, '').trim().slice(0, 32) : undefined,
+                  sortOrder: typeof st.sortOrder === 'number' ? st.sortOrder : idx,
+                  createdAt: st.createdAt || undefined,
+                };
+              })
+          : []),
+    staffSectionTitle: rawPage.staffSectionTitle ? String(rawPage.staffSectionTitle).trim().slice(0, 80) : undefined,
+    staffSectionDescription: rawPage.staffSectionDescription ? String(rawPage.staffSectionDescription).trim().slice(0, 240) : undefined,
+    staffSectionPlacement: ['after_hero', 'after_products', 'above_about'].includes(String(rawPage.staffSectionPlacement || ''))
+      ? String(rawPage.staffSectionPlacement)
+      : undefined,
     qrDarkColor: rawPage.qrDarkColor || undefined,
     qrLightColor: rawPage.qrLightColor || undefined,
     qrEyeColor: rawPage.qrEyeColor || undefined,
@@ -4377,6 +4463,7 @@ function buildSingleEventPublicPage(evt: any, userEmail: string, baseInfo?: any)
   return sanitizePublicQrPage({
     id: evt.id,
     title: evt.title || 'Event Invitation',
+    businessName: baseInfo?.businessName || baseInfo?.name || baseInfo?.title || undefined,
     tagline: evt.ctaText || 'Official Event Invitation & RSVP Pass',
     description: evt.description || '',
     pageType: 'event',
@@ -4455,6 +4542,7 @@ function buildSingleRoomPublicPage(room: any, userEmail: string, baseInfo?: any)
   return sanitizePublicQrPage({
     id: room.id,
     title: room.name || 'Room Booking',
+    businessName: baseInfo?.businessName || baseInfo?.name || baseInfo?.title || undefined,
     tagline: `${currency} ${Number(room.pricePerNight || 0).toLocaleString()} / night • ${room.occupancy || ''}`,
     description: room.description || '',
     pageType: 'room',
@@ -4755,10 +4843,13 @@ async function syncBusinessNameAcrossQrPages(
       `user_${cleanEmail}_stock_catalog`,
       `user_${cleanEmail}_customer_orders`,
       `user_${cleanEmail}_rooms`,
+      `user_${cleanEmail}_events`,
+      `user_${cleanEmail}_websites`,
+      `user_${cleanEmail}_socials`,
     ];
     const rowsRes: any = await runWithMissingTableRetry(db, () =>
       db
-        .prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?)')
+        .prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?, ?, ?, ?)')
         .bind(...targetIds)
         .all()
     );
@@ -4778,15 +4869,34 @@ async function syncBusinessNameAcrossQrPages(
       const isStock = rowId.endsWith('_stock_catalog');
       const isOrders = rowId.endsWith('_customer_orders');
       const isRooms = rowId.endsWith('_rooms');
+      const isEvents = rowId.endsWith('_events');
+      const isWebsites = rowId.endsWith('_websites');
+      const isSocials = rowId.endsWith('_socials');
       const nextTitle = pickSyncedBusinessTitle(parsed.title, cleanNext, {
-        fallback: isStock ? 'Online Stock Store' : isOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Briivu Business',
+        fallback: isStock
+          ? 'Online Stock Store'
+          : isOrders
+          ? 'Customer Orders'
+          : isRooms
+          ? 'Rooms & Prices'
+          : isEvents
+          ? 'Our Events'
+          : isWebsites
+          ? 'Links/URLs'
+          : isSocials
+          ? 'Socials'
+          : 'Briivu Business',
         userEmail: cleanEmail,
         subdomain: opts?.subdomain,
         prevBizName: prevName,
-        alwaysPreferBizName: isStock || isOrders,
+        alwaysPreferBizName: true,
         roomsHub: isRooms,
       });
       let updated = false;
+      if (parsed.businessName !== cleanNext) {
+        parsed.businessName = cleanNext;
+        updated = true;
+      }
       if (nextTitle && nextTitle !== String(parsed.title || '').trim()) {
         parsed.title = nextTitle;
         updated = true;
@@ -5115,6 +5225,7 @@ export async function resolveHostedQrPage(
             ...(coParsed || {}),
             id: coParsed?.id || pageId || coKey,
             title: syncedTitle,
+            businessName: resolvedBizName || syncedTitle,
             userEmail,
             email: d1BizProfile?.email || coParsed?.email || bizParsed?.email || userEmail,
             phone: d1BizProfile?.phone || coParsed?.phone || bizParsed?.phone || '',
@@ -5238,6 +5349,7 @@ export async function resolveHostedQrPage(
             email: d1BizProfile?.email || profile.email || stockParsed?.email || bizParsed?.email || userEmail,
             pageType: 'stock_catalog',
             title: resolvedTitle,
+            businessName: resolvedBizName || resolvedTitle,
             tagline: stockParsed?.tagline || 'Browse our products online and order via WhatsApp',
             description: resolvedDesc,
             accentColor: stockParsed?.accentColor || '#0E6A33',
@@ -5265,6 +5377,203 @@ export async function resolveHostedQrPage(
             return assembled;
           }
         }
+      } else if (category === 'business') {
+        // Unified live Business Website: combine business profile, business QR page, live stock products,
+        // customer online booking/order items, rooms, events, links/URLs, and socials in one shot.
+        const bizKey = `user_${userEmail}_business`;
+        const stockKey = `user_${userEmail}_stock_catalog`;
+        const coKey = `user_${userEmail}_customer_orders`;
+        const roomsKey = `user_${userEmail}_rooms`;
+        const eventsKey = `user_${userEmail}_events`;
+        const websitesKey = `user_${userEmail}_websites`;
+        const socialsKey = `user_${userEmail}_socials`;
+
+        const [rowsRes, d1BizProfile, prodRes, backupRow]: any[] = await Promise.all([
+          runWithMissingTableRetry(db, () =>
+            db
+              .prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?, ?, ?, ?)')
+              .bind(bizKey, stockKey, coKey, roomsKey, eventsKey, websitesKey, socialsKey)
+              .all()
+          ),
+          resolveD1BusinessProfile(db, userEmail),
+          runWithMissingTableRetry(db, () =>
+            db
+              .prepare('SELECT id, name, barcode, category, selling_price, stock_quantity, image, updated_at FROM products WHERE LOWER(shop_id) = ?')
+              .bind(userEmail)
+              .all()
+          ).catch(() => null),
+          db
+            .prepare('SELECT backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+            .bind(`user_${userEmail}`, userEmail)
+            .first()
+            .catch(() => null),
+        ]);
+
+        let bizParsed: any = null;
+        let stockParsed: any = null;
+        let coParsed: any = null;
+        let roomsParsed: any = null;
+        let eventsParsed: any = null;
+        let websitesParsed: any = null;
+        let socialsParsed: any = null;
+        for (const r of (rowsRes?.results || []) as any[]) {
+          if (!r?.page_json) continue;
+          try {
+            const p = JSON.parse(r.page_json);
+            if (r.id === bizKey) bizParsed = p;
+            else if (r.id === stockKey) stockParsed = p;
+            else if (r.id === coKey) coParsed = p;
+            else if (r.id === roomsKey) roomsParsed = p;
+            else if (r.id === eventsKey) eventsParsed = p;
+            else if (r.id === websitesKey) websitesParsed = p;
+            else if (r.id === socialsKey) socialsParsed = p;
+          } catch (_) {}
+        }
+
+        let bData: any = null;
+        if (backupRow?.backup_data) {
+          try {
+            bData = JSON.parse(backupRow.backup_data);
+          } catch (_) {}
+        }
+        if (!bData && bucket) {
+          try {
+            const userKey = encodeURIComponent(userEmail);
+            let backupObj = await bucket.get(`users/${userKey}/latest_backup.json`);
+            if (!backupObj) backupObj = await bucket.get(`users/${userKey}/backup.json`);
+            if (backupObj) bData = JSON.parse(await backupObj.text());
+          } catch (_) {}
+        }
+
+        const profile = bData?.profile || {};
+        const d1Products = Array.isArray(prodRes?.results) ? prodRes.results : [];
+        const resolvedBizName = String(d1BizProfile?.name || profile.name || '').trim();
+        const stockItems = buildPublicStockProductsFromSources(bData, d1Products, stockParsed?.stockItems);
+
+        // Merge business menuItems + customer online booking/ordering items (never duplicate prod- items)
+        const bizMenuItems = Array.isArray(bizParsed?.menuItems)
+          ? bizParsed.menuItems.filter((it: any) => it && !String(it.id || '').startsWith('prod-'))
+          : [];
+        const coMenuItems = Array.isArray(coParsed?.menuItems)
+          ? coParsed.menuItems.filter((it: any) => it && !String(it.id || '').startsWith('prod-'))
+          : [];
+        const mergedMenuMap = new Map<string, any>();
+        for (const it of [...bizMenuItems, ...coMenuItems]) {
+          const key = String(it?.id || it?.name || '').trim().toLowerCase();
+          if (key && !mergedMenuMap.has(key)) mergedMenuMap.set(key, it);
+        }
+        const mergedMenuItems = Array.from(mergedMenuMap.values());
+
+        const deletedEvtSet = new Set<string>(
+          Array.isArray(bData?.deletedEventIds)
+            ? bData.deletedEventIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+            : []
+        );
+        const eventsQrItems = (
+          Array.isArray(eventsParsed?.eventsQrItems) && eventsParsed.eventsQrItems.length > 0
+            ? eventsParsed.eventsQrItems
+            : Array.isArray(bData?.eventsQrItems)
+            ? bData.eventsQrItems
+            : []
+        ).filter((e: any) => e && (!e.id || !deletedEvtSet.has(String(e.id).trim())));
+
+        const roomsQrItems =
+          Array.isArray(roomsParsed?.roomsQrItems) && roomsParsed.roomsQrItems.length > 0
+            ? roomsParsed.roomsQrItems
+            : Array.isArray(coParsed?.roomsQrItems) && coParsed.roomsQrItems.length > 0
+            ? coParsed.roomsQrItems
+            : Array.isArray(bData?.roomsQrItems)
+            ? bData.roomsQrItems
+            : [];
+
+        const websitesQrItems =
+          Array.isArray(websitesParsed?.websitesQrItems) && websitesParsed.websitesQrItems.length > 0
+            ? websitesParsed.websitesQrItems
+            : Array.isArray(bData?.websitesQrItems)
+            ? bData.websitesQrItems
+            : [];
+
+        const socialsQrItems =
+          Array.isArray(socialsParsed?.socialsQrItems) && socialsParsed.socialsQrItems.length > 0
+            ? socialsParsed.socialsQrItems
+            : Array.isArray(bData?.socialsQrItems)
+            ? bData.socialsQrItems
+            : [];
+
+        // Keep business page photos strictly to photos explicitly added inside the Business Page
+        const bizPhotos = Array.isArray(bizParsed?.photos) ? bizParsed.photos : [];
+        const bizCustomPages = Array.isArray(bizParsed?.customPages) ? bizParsed.customPages : [];
+        const bizStaffMembers = Array.isArray(bizParsed?.staffMembers) ? bizParsed.staffMembers : [];
+        const hasAnyContent = Boolean(
+          (bizParsed && hasRealQrPageContent(bizParsed)) ||
+          resolvedBizName ||
+          stockItems.length > 0 ||
+          mergedMenuItems.length > 0 ||
+          roomsQrItems.length > 0 ||
+          eventsQrItems.length > 0 ||
+          websitesQrItems.length > 0 ||
+          socialsQrItems.length > 0 ||
+          bizPhotos.length > 0 ||
+          bizCustomPages.length > 0 ||
+          bizStaffMembers.length > 0
+        );
+
+        if (hasAnyContent) {
+          const resolvedWa = String(
+            profile.whatsapp ||
+            bizParsed?.whatsapp ||
+            coParsed?.whatsapp ||
+            stockParsed?.whatsapp ||
+            d1BizProfile?.phone ||
+            profile.phone ||
+            bizParsed?.phone ||
+            ''
+          ).replace(/[^0-9]/g, '');
+
+          const syncedTitle = pickSyncedBusinessTitle(bizParsed?.title, resolvedBizName, {
+            fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
+            userEmail,
+            subdomain: d1BizProfile?.subdomain,
+            alwaysPreferBizName: Boolean(resolvedBizName),
+          });
+
+          const assembled = sanitizePublicQrPage({
+            ...(bizParsed || {}),
+            id: bizParsed?.id || `user_${userEmail}_business`,
+            userEmail,
+            pageType: bizParsed?.pageType || 'business_showcase',
+            title: syncedTitle,
+            tagline: bizParsed?.tagline || profile.description || '',
+            description: bizParsed?.description || profile.description || '',
+            logo: profile.logo || bizParsed?.logo || coParsed?.logo || stockParsed?.logo,
+            coverImage: bizParsed?.coverImage || undefined,
+            phone: d1BizProfile?.phone || profile.phone || bizParsed?.phone || '',
+            whatsapp: resolvedWa,
+            email: d1BizProfile?.email || profile.email || bizParsed?.email || userEmail,
+            address: d1BizProfile?.address || profile.address || bizParsed?.address || '',
+            googleMapsUrl: bizParsed?.googleMapsUrl || profile.googleMapsUrl || undefined,
+            currency: d1BizProfile?.currency || profile.currency || bizParsed?.currency || 'UGX',
+            openingHours: bizParsed?.openingHours || profile.openingHours || '',
+            allowWhatsAppOrdering: bizParsed?.allowWhatsAppOrdering !== false,
+            allowCustomerOrdering: bizParsed?.allowCustomerOrdering !== false,
+            photos: bizPhotos,
+            menuItems: mergedMenuItems,
+            stockItems,
+            roomsQrItems,
+            eventsQrItems,
+            websitesQrItems,
+            socialsQrItems,
+            customPages: bizCustomPages,
+            staffMembers: bizStaffMembers,
+            staffSectionTitle: bizParsed?.staffSectionTitle,
+            staffSectionDescription: bizParsed?.staffSectionDescription,
+            staffSectionPlacement: bizParsed?.staffSectionPlacement,
+          });
+          if (assembled) {
+            setCachedQuery(cacheKey, assembled, 10);
+            return assembled;
+          }
+        }
       } else if (!isSingleEvent && !isSingleRoom) {
         const [row, d1BizProfile]: any[] = await Promise.all([
           runWithMissingTableRetry(db, () =>
@@ -5276,18 +5585,24 @@ export async function resolveHostedQrPage(
           try {
             const parsed = JSON.parse(row.page_json);
             if (parsed && hasRealQrPageContent(parsed)) {
-              if (category === 'business' && d1BizProfile?.name) {
-                parsed.title = pickSyncedBusinessTitle(parsed.title, d1BizProfile.name, {
-                  fallback: 'Briivu Business',
+              if (d1BizProfile?.name) {
+                const liveName = String(d1BizProfile.name).trim();
+                parsed.businessName = liveName;
+                parsed.title = pickSyncedBusinessTitle(parsed.title, liveName, {
+                  fallback:
+                    category === 'rooms'
+                      ? 'Rooms & Prices'
+                      : category === 'events'
+                      ? 'Our Events'
+                      : category === 'websites'
+                      ? 'Links/URLs'
+                      : category === 'socials'
+                      ? 'Socials'
+                      : 'Briivu Business',
                   userEmail,
                   subdomain: d1BizProfile.subdomain,
-                });
-              } else if (category === 'rooms' && d1BizProfile?.name) {
-                parsed.title = pickSyncedBusinessTitle(parsed.title, d1BizProfile.name, {
-                  fallback: 'Rooms & Prices',
-                  userEmail,
-                  subdomain: d1BizProfile.subdomain,
-                  roomsHub: true,
+                  roomsHub: category === 'rooms',
+                  alwaysPreferBizName: true,
                 });
               }
               const result = sanitizePublicQrPage(parsed);
@@ -5398,6 +5713,8 @@ export async function resolveHostedQrPage(
         const profile = bData?.profile || {};
         const hostedPages = Array.isArray(bData.qrHostedPages) ? bData.qrHostedPages : [];
         const cleanWa = (profile.whatsapp || profile.phone || '').replace(/[^0-9]/g, '');
+        const d1BizForFallback = db ? await resolveD1BusinessProfile(db, userEmail) : null;
+        const resolvedFallbackBizName = String(d1BizForFallback?.name || profile.name || '').trim();
 
         if (category === 'websites') {
           const webHubPage = hostedPages.find((p: any) => p && (p.pageType === 'websites_hub' || String(p.id || '').includes('websites')));
@@ -5409,9 +5726,10 @@ export async function resolveHostedQrPage(
               ...(webHubPage || {}),
               id: `user_${userEmail}_websites`,
               userEmail,
-              title: webHubPage?.title || 'Our Sites',
+              title: resolvedFallbackBizName || webHubPage?.title || 'Links/URLs',
+              businessName: resolvedFallbackBizName || undefined,
               tagline: webHubPage?.tagline ?? (profile.tagline || ''),
-              description: webHubPage?.description || `Official web links and verified online apps directory for ${profile.name || 'our company'}.`,
+              description: webHubPage?.description || `Official web links and verified online apps directory for ${resolvedFallbackBizName || 'our company'}.`,
               pageType: 'websites_hub',
               accentColor: '#2563eb',
               theme: 'indigo',
@@ -5449,9 +5767,10 @@ export async function resolveHostedQrPage(
               ...(socHubPage || {}),
               id: `user_${userEmail}_socials`,
               userEmail,
-              title: socHubPage?.title || 'Official Social Links',
+              title: resolvedFallbackBizName || socHubPage?.title || 'Official Social Links',
+              businessName: resolvedFallbackBizName || undefined,
               tagline: socHubPage?.tagline || 'Connect Across All Official Social Channels & Messaging Apps',
-              description: socHubPage?.description || `Official social media profiles and community links for ${profile.name || 'our brand'}.`,
+              description: socHubPage?.description || `Official social media profiles and community links for ${resolvedFallbackBizName || 'our brand'}.`,
               pageType: 'socials_hub',
               accentColor: '#059669',
               theme: 'emerald',
@@ -5520,8 +5839,9 @@ export async function resolveHostedQrPage(
               ...(evtHubPage || {}),
               id: `user_${userEmail}_events`,
               userEmail,
-              title: evtHubPage?.title || 'Our Events',
-              description: evtHubPage?.description || `Browse our events and get access passes for ${profile.name || 'our organization'}.`,
+              title: resolvedFallbackBizName || evtHubPage?.title || 'Our Events',
+              businessName: resolvedFallbackBizName || undefined,
+              description: evtHubPage?.description || `Browse our events and get access passes for ${resolvedFallbackBizName || 'our organization'}.`,
               pageType: 'events_hub',
               accentColor: '#7c3aed',
               theme: 'indigo',
@@ -5587,8 +5907,9 @@ export async function resolveHostedQrPage(
               ...(roomHubPage || {}),
               id: `user_${userEmail}_rooms`,
               userEmail,
-              title: roomHubPage?.title || (profile.name ? `${profile.name} — Rooms & Prices` : 'Rooms & Prices'),
-              description: roomHubPage?.description || `Explore rooms, photos, nightly prices, occupancy & amenities for ${profile.name || 'our property'}.`,
+              title: resolvedFallbackBizName ? `${resolvedFallbackBizName} — Rooms & Prices` : (roomHubPage?.title || 'Rooms & Prices'),
+              businessName: resolvedFallbackBizName || undefined,
+              description: roomHubPage?.description || `Explore rooms, photos, nightly prices, occupancy & amenities for ${resolvedFallbackBizName || 'our property'}.`,
               pageType: 'rooms_hub',
               accentColor: '#059669',
               theme: 'emerald',
@@ -5616,9 +5937,6 @@ export async function resolveHostedQrPage(
             });
           }
         }
-
-        const d1BizForFallback = db ? await resolveD1BusinessProfile(db, userEmail) : null;
-        const resolvedFallbackBizName = String(d1BizForFallback?.name || profile.name || '').trim();
 
         if (category === 'customer_orders') {
           const coHosted = hostedPages.find((p: any) => p && (p.pageType === 'customer_orders' || String(p.id || '').includes('customer-orders')));
@@ -5776,10 +6094,32 @@ export async function resolveHostedQrPage(
           } catch (_) {}
         }
 
-        // Strict Separation: Business QR Digital Items MUST NEVER auto-import inventory/stock products
-        const menuItemsSource = Array.isArray(hostedBiz?.menuItems)
+        // Merge business menuItems + customer online booking/ordering items (never duplicate prod- items)
+        const bizMenuItemsFallback = Array.isArray(hostedBiz?.menuItems)
           ? hostedBiz.menuItems.filter((item: any) => item && !String(item.id || '').startsWith('prod-'))
           : [];
+        const coHostedFallback = hostedPages.find((p: any) => p && (p.pageType === 'customer_orders' || String(p.id || '').includes('customer-orders')));
+        const coMenuItemsFallback = Array.isArray(coHostedFallback?.menuItems)
+          ? coHostedFallback.menuItems.filter((item: any) => item && !String(item.id || '').startsWith('prod-'))
+          : [];
+        const fallbackMenuMap = new Map<string, any>();
+        for (const it of [...bizMenuItemsFallback, ...coMenuItemsFallback]) {
+          const k = String(it?.id || it?.name || '').trim().toLowerCase();
+          if (k && !fallbackMenuMap.has(k)) fallbackMenuMap.set(k, it);
+        }
+        const stockHostedFallback = hostedPages.find((p: any) => p && (p.pageType === 'stock_catalog' || String(p.id || '').startsWith('stock-')));
+        const fallbackStockItems = buildPublicStockProductsFromSources(bData, [], stockHostedFallback?.stockItems);
+        const deletedEvtSetFallback = new Set<string>(
+          Array.isArray(bData.deletedEventIds)
+            ? bData.deletedEventIds.map((id: any) => String(id || '').trim()).filter(Boolean)
+            : []
+        );
+        const fallbackEvents = (Array.isArray(bData.eventsQrItems) ? bData.eventsQrItems : []).filter(
+          (e: any) => e && (!e.id || !deletedEvtSetFallback.has(String(e.id).trim()))
+        );
+        const fallbackRooms = Array.isArray(bData.roomsQrItems) ? bData.roomsQrItems : [];
+        const fallbackWebsites = Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : [];
+        const fallbackSocials = Array.isArray(bData.socialsQrItems) ? bData.socialsQrItems : [];
 
         return sanitizePublicQrPage({
           ...(hostedBiz || {}),
@@ -5789,10 +6129,11 @@ export async function resolveHostedQrPage(
             fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
             userEmail,
             subdomain: d1BizForFallback?.subdomain,
+            alwaysPreferBizName: Boolean(resolvedFallbackBizName),
           }),
-          tagline: hostedBiz?.tagline || profile.description || 'Welcome to our official business page',
+          tagline: hostedBiz?.tagline || profile.description || '',
           description: hostedBiz?.description || profile.description || '',
-          pageType: hostedBiz?.pageType || 'menu',
+          pageType: hostedBiz?.pageType || 'business_showcase',
           accentColor: hostedBiz?.accentColor || profile.themeColor || '#059669',
           theme: hostedBiz?.theme || 'emerald',
           logo: recoveredLogo,
@@ -5808,7 +6149,17 @@ export async function resolveHostedQrPage(
           menuCategories: Array.isArray(hostedBiz?.menuCategories) && hostedBiz.menuCategories.length > 0
             ? hostedBiz.menuCategories
             : ['All'],
-          menuItems: menuItemsSource,
+          menuItems: Array.from(fallbackMenuMap.values()),
+          stockItems: fallbackStockItems,
+          eventsQrItems: fallbackEvents,
+          roomsQrItems: fallbackRooms,
+          websitesQrItems: fallbackWebsites,
+          socialsQrItems: fallbackSocials,
+          customPages: Array.isArray(hostedBiz?.customPages) ? hostedBiz.customPages : [],
+          staffMembers: Array.isArray(hostedBiz?.staffMembers) ? hostedBiz.staffMembers : [],
+          staffSectionTitle: hostedBiz?.staffSectionTitle,
+          staffSectionDescription: hostedBiz?.staffSectionDescription,
+          staffSectionPlacement: hostedBiz?.staffSectionPlacement,
         });
       }
     } catch (_) {}
@@ -6047,6 +6398,7 @@ function resolveSubdomainRoutePageId(url: URL): string {
   if (lower === '/orders' || lower === '/customer-orders') return 'customer-orders-all';
   if (lower === '/stock' || lower === '/shop' || lower === '/store') return 'stock-all';
   if (lower === '/menu-images' || lower === '/menu') return 'latest';
+  if (lower === '/staff' || lower.startsWith('/page/')) return 'latest';
   if (lower === '/events') return 'events-hub-all';
   if (lower.startsWith('/events/')) return decodeURIComponent(p.slice('/events/'.length).split('/')[0] || 'events-hub-all');
   if (lower === '/websites') return 'websites-hub-all';
@@ -6113,6 +6465,101 @@ interface SitemapUrlEntry {
   priority: string;
 }
 
+const ALLOWED_SEARCH_VISIBILITY_KEYS = new Set([
+  'hub',
+  'events',
+  'orders',
+  'stock',
+  'rooms',
+  'websites',
+  'socials',
+]);
+
+async function ensureDomainVisibilityTable(db: any): Promise<void> {
+  if (!db) return;
+  try {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS business_domain_visibility (
+          user_email TEXT PRIMARY KEY,
+          hidden_pages_json TEXT NOT NULL DEFAULT '[]',
+          updated_at TEXT
+        )`
+      )
+      .run();
+  } catch {}
+}
+
+function sanitizeHiddenSearchPageKeys(input: any): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  for (const raw of input) {
+    const k = String(raw || '').toLowerCase().trim();
+    if (ALLOWED_SEARCH_VISIBILITY_KEYS.has(k)) {
+      seen.add(k);
+    }
+  }
+  return Array.from(seen);
+}
+
+async function getHiddenSearchPages(db: any, ownerEmail: string): Promise<string[]> {
+  const cleanEmail = String(ownerEmail || '').toLowerCase().trim();
+  if (!db || !cleanEmail) return [];
+  try {
+    await ensureDomainVisibilityTable(db);
+    const row: any = await db
+      .prepare(`SELECT hidden_pages_json FROM business_domain_visibility WHERE LOWER(user_email) = ? LIMIT 1`)
+      .bind(cleanEmail)
+      .first();
+    if (!row?.hidden_pages_json) return [];
+    const parsed = JSON.parse(String(row.hidden_pages_json));
+    return sanitizeHiddenSearchPageKeys(parsed);
+  } catch {
+    return [];
+  }
+}
+
+async function setHiddenSearchPages(db: any, ownerEmail: string, keys: string[]): Promise<string[]> {
+  const cleanEmail = String(ownerEmail || '').toLowerCase().trim();
+  const sanitized = sanitizeHiddenSearchPageKeys(keys);
+  if (!db || !cleanEmail) return sanitized;
+  await ensureDomainVisibilityTable(db);
+  const nowIso = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO business_domain_visibility (user_email, hidden_pages_json, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(user_email) DO UPDATE SET
+         hidden_pages_json = excluded.hidden_pages_json,
+         updated_at = excluded.updated_at`
+    )
+    .bind(cleanEmail, JSON.stringify(sanitized), nowIso)
+    .run();
+  return sanitized;
+}
+
+function resolveSearchVisibilityKey(canonicalPath: string, pageType: string): string | null {
+  const p = String(canonicalPath || '').toLowerCase().trim();
+  const pt = String(pageType || '').toLowerCase().trim();
+  if (p === '/stock' || p.startsWith('/stock/') || pt === 'stock_catalog') return 'stock';
+  if (p === '/orders' || p.startsWith('/orders/') || pt === 'customer_orders') return 'orders';
+  if (p === '/events' || p.startsWith('/events/') || pt === 'events_hub' || pt === 'event') return 'events';
+  if (p === '/rooms' || p.startsWith('/rooms/') || pt === 'rooms_hub' || pt === 'room') return 'rooms';
+  if (p === '/websites' || p.startsWith('/websites/') || pt === 'websites_hub') return 'websites';
+  if (p === '/socials' || p.startsWith('/socials/') || pt === 'socials_hub') return 'socials';
+  if (p === '/menu-images' || p === '/menu' || pt === 'menu_images') return null;
+  if (p === '/' || p === '' || p.startsWith('/page/') || p === '/staff' || pt === 'business_showcase' || pt === 'menu') {
+    return 'hub';
+  }
+  return null;
+}
+
+function isPageHiddenFromSearch(hiddenSet: Set<string>, canonicalPath: string, pageType: string): boolean {
+  if (!hiddenSet || hiddenSet.size === 0) return false;
+  const key = resolveSearchVisibilityKey(canonicalPath, pageType);
+  return key ? hiddenSet.has(key) : false;
+}
+
 async function buildSubdomainSitemapUrls(
   db: any,
   ownerEmail: string,
@@ -6133,6 +6580,9 @@ async function buildSubdomainSitemapUrls(
   if (userRow && !isSubdomainUserIndexable(userRow)) {
     return [];
   }
+
+  const hiddenPages = await getHiddenSearchPages(db, cleanEmail);
+  const hiddenSet = new Set(hiddenPages);
 
   const [domainRow, bizRow, qrRowsRes, prodStats]: any[] = await Promise.all([
     db
@@ -6261,19 +6711,20 @@ async function buildSubdomainSitemapUrls(
   }
 
   const urls: SitemapUrlEntry[] = [];
-  if (hasBizHub || hasStock || hasOrders || eventMap.size > 0 || roomMap.size > 0 || hasWebsites || hasSocials || hasMenuImages) {
+  if (
+    !hiddenSet.has('hub') &&
+    (hasBizHub || hasStock || hasOrders || eventMap.size > 0 || roomMap.size > 0 || hasWebsites || hasSocials)
+  ) {
     urls.push({ loc: `${base}/`, lastmod: bizLastmod, changefreq: 'daily', priority: '1.0' });
   }
-  if (hasStock) {
+  if (hasStock && !hiddenSet.has('stock')) {
     urls.push({ loc: `${base}/stock`, lastmod: stockLastmod || bizLastmod, changefreq: 'daily', priority: '0.9' });
   }
-  if (hasOrders) {
+  if (hasOrders && !hiddenSet.has('orders')) {
     urls.push({ loc: `${base}/orders`, lastmod: ordersLastmod || bizLastmod, changefreq: 'daily', priority: '0.8' });
   }
-  if (hasMenuImages) {
-    urls.push({ loc: `${base}/menu-images`, lastmod: bizLastmod, changefreq: 'weekly', priority: '0.8' });
-  }
-  if (eventMap.size > 0) {
+  // Keep /menu-images out of public sitemaps so menu prices/items stay QR/link-only
+  if (eventMap.size > 0 && !hiddenSet.has('events')) {
     urls.push({ loc: `${base}/events`, lastmod: eventsLastmod || bizLastmod, changefreq: 'daily', priority: '0.8' });
     for (const [evtId, evtMod] of Array.from(eventMap.entries()).slice(0, 200)) {
       urls.push({
@@ -6284,7 +6735,7 @@ async function buildSubdomainSitemapUrls(
       });
     }
   }
-  if (roomMap.size > 0) {
+  if (roomMap.size > 0 && !hiddenSet.has('rooms')) {
     urls.push({ loc: `${base}/rooms`, lastmod: roomsLastmod || bizLastmod, changefreq: 'weekly', priority: '0.8' });
     for (const [roomId, roomMod] of Array.from(roomMap.entries()).slice(0, 200)) {
       urls.push({
@@ -6295,10 +6746,10 @@ async function buildSubdomainSitemapUrls(
       });
     }
   }
-  if (hasWebsites) {
+  if (hasWebsites && !hiddenSet.has('websites')) {
     urls.push({ loc: `${base}/websites`, lastmod: websitesLastmod || bizLastmod, changefreq: 'weekly', priority: '0.6' });
   }
-  if (hasSocials) {
+  if (hasSocials && !hiddenSet.has('socials')) {
     urls.push({ loc: `${base}/socials`, lastmod: socialsLastmod || bizLastmod, changefreq: 'weekly', priority: '0.6' });
   }
   return urls;
@@ -6622,14 +7073,32 @@ export default {
         }
         const targetSlug = subInfo.primarySubdomain || hostSubdomain;
         const subOrigin = buildSubdomainOrigin(targetSlug);
+        const hiddenPages = db ? await getHiddenSearchPages(db, subInfo.userEmail) : [];
+        const hiddenSet = new Set(hiddenPages);
+        const dynamicDisallows: string[] = [];
+        if (hiddenSet.has('hub')) {
+          dynamicDisallows.push('Disallow: /$', 'Disallow: /page/', 'Disallow: /staff');
+        }
+        if (hiddenSet.has('events')) dynamicDisallows.push('Disallow: /events');
+        if (hiddenSet.has('orders')) dynamicDisallows.push('Disallow: /orders');
+        if (hiddenSet.has('stock')) dynamicDisallows.push('Disallow: /stock');
+        if (hiddenSet.has('rooms')) dynamicDisallows.push('Disallow: /rooms');
+        if (hiddenSet.has('websites')) dynamicDisallows.push('Disallow: /websites');
+        if (hiddenSet.has('socials')) dynamicDisallows.push('Disallow: /socials');
         const body = [
           'User-agent: *',
           'Allow: /',
           'Disallow: /api/',
+          'Disallow: /menu-images',
+          'Disallow: /menu',
+          ...dynamicDisallows,
           '',
           'User-agent: Googlebot',
           'Allow: /',
           'Disallow: /api/',
+          'Disallow: /menu-images',
+          'Disallow: /menu',
+          ...dynamicDisallows,
           '',
           `Sitemap: ${subOrigin}/sitemap.xml`,
           '',
@@ -6639,7 +7108,7 @@ export default {
           headers: {
             ...CORS_HEADERS,
             'Content-Type': 'text/plain; charset=utf-8',
-            'Cache-Control': 'public, max-age=3600',
+            'Cache-Control': 'public, max-age=300',
           },
         });
       }
@@ -9255,22 +9724,26 @@ export default {
       }
 
       if (url.pathname === '/api/domains/me' && request.method === 'GET') {
-        const domainState = await resolveOrAutoAssignSubdomain(db, ownerEmail);
-        const bizRow: any = await runWithMissingTableRetry(db, () =>
-          db
-            .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
-            .bind(ownerEmail)
-            .first()
-        ).catch(() => null);
+        const [domainState, bizRow, hiddenFromSearchPages] = await Promise.all([
+          resolveOrAutoAssignSubdomain(db, ownerEmail),
+          runWithMissingTableRetry(db, () =>
+            db
+              .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+              .bind(ownerEmail)
+              .first()
+          ).catch(() => null),
+          getHiddenSearchPages(db, ownerEmail),
+        ]);
         const suggestedSlug =
           domainState.subdomain ||
-          (bizRow?.name ? buildSubdomainCandidatesFromName(bizRow.name, 2)[0] || '' : '');
+          ((bizRow as any)?.name ? buildSubdomainCandidatesFromName((bizRow as any).name, 2)[0] || '' : '');
         return domainJson({
           ok: true,
           subdomain: domainState.subdomain,
           domainUrl: domainState.subdomain ? buildSubdomainOrigin(domainState.subdomain) : null,
           aliases: domainState.aliases,
           suggestedSlug,
+          hiddenFromSearchPages,
         });
       }
 
@@ -9439,6 +9912,35 @@ export default {
           .run();
         const updatedState = await getUserDomainState(db, ownerEmail);
         return domainJson({ ok: true, aliases: updatedState.aliases });
+      }
+
+      if (url.pathname === '/api/domains/search-visibility' && request.method === 'POST') {
+        if (session.isWorkerSession && !session.isAssignedAdmin) {
+          return domainJson(
+            { ok: false, error: 'Only the business owner or an authorized admin can update search visibility.' },
+            403
+          );
+        }
+        const body: any = await request.json().catch(() => ({}));
+        let nextKeys: string[];
+        if (Array.isArray(body?.hiddenFromSearchPages)) {
+          nextKeys = sanitizeHiddenSearchPageKeys(body.hiddenFromSearchPages);
+        } else {
+          const pageKey = String(body?.pageKey || '').toLowerCase().trim();
+          if (!ALLOWED_SEARCH_VISIBILITY_KEYS.has(pageKey)) {
+            return domainJson({ ok: false, error: 'Invalid page key.' }, 400);
+          }
+          const hidden = Boolean(body?.hidden);
+          const current = new Set(await getHiddenSearchPages(db, ownerEmail));
+          if (hidden) {
+            current.add(pageKey);
+          } else {
+            current.delete(pageKey);
+          }
+          nextKeys = Array.from(current);
+        }
+        const savedKeys = await setHiddenSearchPages(db, ownerEmail, nextKeys);
+        return domainJson({ ok: true, hiddenFromSearchPages: savedKeys });
       }
     }
 
@@ -11421,6 +11923,11 @@ export default {
             eventsQrItems: Array.isArray(pageToSanitize.eventsQrItems) && pageToSanitize.eventsQrItems.length > 0 ? pageToSanitize.eventsQrItems : (existingParsedPage.eventsQrItems || []),
             roomsQrItems: Array.isArray(pageToSanitize.roomsQrItems) && pageToSanitize.roomsQrItems.length > 0 ? pageToSanitize.roomsQrItems : (existingParsedPage.roomsQrItems || []),
             stockItems: Array.isArray(pageToSanitize.stockItems) && pageToSanitize.stockItems.length > 0 ? pageToSanitize.stockItems : (existingParsedPage.stockItems || []),
+            customPages: Array.isArray(pageToSanitize.customPages) && pageToSanitize.customPages.length > 0 ? pageToSanitize.customPages : (existingParsedPage.customPages || []),
+            staffMembers: Array.isArray(pageToSanitize.staffMembers) && pageToSanitize.staffMembers.length > 0 ? pageToSanitize.staffMembers : (existingParsedPage.staffMembers || []),
+            staffSectionTitle: pageToSanitize.staffSectionTitle || existingParsedPage.staffSectionTitle,
+            staffSectionDescription: pageToSanitize.staffSectionDescription || existingParsedPage.staffSectionDescription,
+            staffSectionPlacement: pageToSanitize.staffSectionPlacement || existingParsedPage.staffSectionPlacement,
           };
         }
 
@@ -13490,6 +13997,21 @@ export default {
                 socialsQrItems: pickNonEmptyArr(newer.socialsQrItems, older.socialsQrItems),
                 eventsQrItems: pickNonEmptyArr(newer.eventsQrItems, older.eventsQrItems),
                 roomsQrItems: pickNonEmptyArr(newer.roomsQrItems, older.roomsQrItems),
+                customPages: hasStrictlyNewerBiz
+                  ? (Array.isArray(newer.customPages) ? newer.customPages : [])
+                  : pickNonEmptyArr(newer.customPages, older.customPages),
+                staffMembers: hasStrictlyNewerBiz
+                  ? (Array.isArray(newer.staffMembers) ? newer.staffMembers : [])
+                  : pickNonEmptyArr(newer.staffMembers, older.staffMembers),
+                staffSectionTitle: hasStrictlyNewerBiz
+                  ? (newer.staffSectionTitle ?? older.staffSectionTitle)
+                  : (newer.staffSectionTitle || older.staffSectionTitle),
+                staffSectionDescription: hasStrictlyNewerBiz
+                  ? (newer.staffSectionDescription ?? older.staffSectionDescription)
+                  : (newer.staffSectionDescription || older.staffSectionDescription),
+                staffSectionPlacement: hasStrictlyNewerBiz
+                  ? (newer.staffSectionPlacement || older.staffSectionPlacement)
+                  : (newer.staffSectionPlacement || older.staffSectionPlacement),
               };
             };
 
@@ -15418,7 +15940,7 @@ export default {
           }
         }
         const pageType = String(preloadedPage.pageType || '').toLowerCase();
-        const isMenuImagesView = lowerPath === '/menu-images' || tabParam === 'menu-images';
+        const isMenuImagesView = lowerPath === '/menu-images' || lowerPath === '/menu' || tabParam === 'menu-images';
         const canonicalOrigin = canonicalSub ? buildSubdomainOrigin(canonicalSub) : `https://${BRIIVU_ROOT_DOMAIN}`;
         let canonicalPath = lowerPath || '/';
         if (canonicalSub && (lowerPath.startsWith('/qr') || lowerPath === '' || lowerPath === '/')) {
@@ -15437,7 +15959,11 @@ export default {
         }
         const canonicalUrl = `${canonicalOrigin}${canonicalPath === '/' ? '/' : canonicalPath}`;
 
-        const pageTitleBase = String(preloadedPage.title || 'Business Page').trim();
+        const pageTitleBase = String(
+          pageType === 'event' || pageType === 'room'
+            ? (preloadedPage.title || preloadedPage.businessName || 'Business Page')
+            : (preloadedPage.businessName || preloadedPage.title || 'Business Page')
+        ).trim();
         const pageSubtitle =
           pageType === 'stock_catalog'
             ? 'Online Stock Store'
@@ -15515,14 +16041,25 @@ export default {
           ${subNavHtml}
         </main>`;
 
+        const hiddenSearchKeys =
+          workerDb && resolvedEmail
+            ? await withSsrTimeout(getHiddenSearchPages(workerDb, resolvedEmail), 500).catch(() => [])
+            : [];
+        const isHiddenFromSearch = isPageHiddenFromSearch(
+          new Set(hiddenSearchKeys),
+          canonicalPath,
+          pageType
+        );
+        const shouldBlockSearch = isExpiredOrEmpty || isMenuImagesView || isHiddenFromSearch;
+
         html = injectSeoMetadataIntoHtml(html, {
           title: seoTitle,
           description: seoDesc,
           canonicalUrl,
           ogImage: seoImage,
-          robots: isExpiredOrEmpty ? 'noindex, nofollow' : 'index, follow',
-          jsonLd: isExpiredOrEmpty ? undefined : seoJsonLd,
-          noscriptHtml: noscriptStoreHtml,
+          robots: shouldBlockSearch ? 'noindex, nofollow' : 'index, follow',
+          jsonLd: shouldBlockSearch ? undefined : seoJsonLd,
+          noscriptHtml: isMenuImagesView || isHiddenFromSearch ? '' : noscriptStoreHtml,
         });
       }
 

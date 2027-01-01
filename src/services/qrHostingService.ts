@@ -464,6 +464,8 @@ export class QRHostingService {
     const hasBizContent = (p: any) => Boolean(
       (Array.isArray(p?.menuItems) && p.menuItems.length > 0) ||
       (Array.isArray(p?.photos) && p.photos.length > 0) ||
+      (Array.isArray(p?.customPages) && p.customPages.length > 0) ||
+      (Array.isArray(p?.staffMembers) && p.staffMembers.length > 0) ||
       (Array.isArray(p?.customSocialLinks) && p.customSocialLinks.length > 0) ||
       p?.phone ||
       p?.whatsapp ||

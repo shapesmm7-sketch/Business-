@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { PublicStockProduct, PublicStockProductVariant, QRCodeHostedPage } from '../types';
 import { formatCurrency } from '../utils/currencies';
+import { StorageService } from '../services/storage';
 import { TouchZoomLightbox, LightboxImageItem } from './TouchZoomLightbox';
 import {
   buildPathDrilldownRows,
@@ -184,7 +185,11 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
   onExitPreview,
 }) => {
   const currency = page.currency || 'UGX';
-  const storeName = (page.title || 'Online Stock Store').trim();
+  const storeName = (
+    isMerchantPreview
+      ? StorageService.getProfile().name?.trim() || page.businessName || page.title || 'Online Stock Store'
+      : page.businessName?.trim() || page.title || 'Online Stock Store'
+  ).trim();
   const waDigits = useMemo(
     () => normalizeWhatsAppDigits(page.whatsapp || page.phone),
     [page.whatsapp, page.phone]
@@ -1267,17 +1272,6 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
         const activeGalleryItem =
           galleryItems.find((g) => g.url === preferredCleanUrl) || galleryItems[0] || null;
 
-        const detailRows = [
-          selectedProduct.category ? { label: 'Category', value: selectedProduct.category } : null,
-          selectedProduct.unit ? { label: 'Unit', value: selectedProduct.unit } : null,
-          selectedProduct.itemId ? { label: 'Item Code', value: `#${selectedProduct.itemId}` } : null,
-          selectedProduct.color ? { label: 'Color', value: selectedProduct.color } : null,
-          selectedProduct.sizes && selectedProduct.sizes.length > 0
-            ? { label: 'Sizes', value: selectedProduct.sizes.join(', ') }
-            : null,
-          hasVariants ? { label: 'Options', value: `${variants.length + 1} options` } : null,
-        ].filter((row): row is { label: string; value: string } => row !== null);
-
         const waProductHref = waDigits
           ? `https://wa.me/${waDigits}?text=${encodeURIComponent(
               `Hello ${storeName}, I would like to ask about ${selectedProduct.name} (${
@@ -1417,49 +1411,28 @@ export const PublicStockStoreView: React.FC<PublicStockStoreViewProps> = ({
                       {selectedProduct.name}
                     </h2>
 
-                    <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-1 pt-1">
-                      <span
-                        className={`text-2xl sm:text-3xl font-bold tabular-nums ${
-                          (hasVariants ? summaryPriceInfo.hasOffer : mainPriceInfo.hasOffer)
-                            ? 'text-rose-600 dark:text-rose-400'
-                            : 'text-[#0E6A33] dark:text-emerald-400'
-                        }`}
-                      >
-                        {hasVariants
-                          ? summaryPriceInfo.display
-                          : formatCurrency(mainPriceInfo.finalPrice, currency)}
-                      </span>
-                      {(hasVariants ? summaryPriceInfo.hasOffer && summaryPriceInfo.originalDisplay : mainPriceInfo.hasOffer) && (
-                        <span className="text-sm sm:text-base text-slate-400 dark:text-slate-500 line-through tabular-nums">
-                          {hasVariants
-                            ? summaryPriceInfo.originalDisplay
-                            : formatCurrency(mainPriceInfo.originalPrice, currency)}
-                        </span>
-                      )}
-                      {!hasVariants && selectedProduct.unit && (
-                        <span className="text-sm text-slate-500 dark:text-slate-400">/ {selectedProduct.unit}</span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Product Metadata Grid */}
-                  {detailRows.length > 0 && (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1">
-                      {detailRows.map((row) => (
-                        <div
-                          key={row.label}
-                          className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-2"
+                    {!hasVariants && (
+                      <div className="flex items-baseline flex-wrap gap-x-2.5 gap-y-1 pt-1">
+                        <span
+                          className={`text-2xl sm:text-3xl font-bold tabular-nums ${
+                            mainPriceInfo.hasOffer
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-[#0E6A33] dark:text-emerald-400'
+                          }`}
                         >
-                          <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            {row.label}
-                          </p>
-                          <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5 break-words">
-                            {row.value}
-                          </p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                          {formatCurrency(mainPriceInfo.finalPrice, currency)}
+                        </span>
+                        {mainPriceInfo.hasOffer && (
+                          <span className="text-sm sm:text-base text-slate-400 dark:text-slate-500 line-through tabular-nums">
+                            {formatCurrency(mainPriceInfo.originalPrice, currency)}
+                          </span>
+                        )}
+                        {selectedProduct.unit && (
+                          <span className="text-sm text-slate-500 dark:text-slate-400">/ {selectedProduct.unit}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   {/* Full Product Description */}
                   {selectedProduct.description && (

@@ -983,29 +983,32 @@ export const StorageService = {
               const isOrders = pType === 'customer_orders' || pid.startsWith('customer-orders');
               const isStock = pType === 'stock_catalog' || pid.startsWith('stock-');
               const isRoomsHub = pType === 'rooms_hub' || pid.startsWith('rooms-hub');
+              const isEventsHub = pType === 'events_hub' || pid.startsWith('events-hub');
+              const isWebsitesHub = pType === 'websites_hub' || pid.startsWith('websites-hub');
+              const isSocialsHub = pType === 'socials_hub' || pid.startsWith('socials-hub');
+              const isSingleEvtOrRoom = pType === 'event' || pType === 'room' || pid.startsWith('event-') || pid.startsWith('room-');
               const isBiz =
                 !isOrders &&
                 !isStock &&
                 !isRoomsHub &&
-                pType !== 'event' &&
-                pType !== 'events_hub' &&
-                pType !== 'room' &&
-                pType !== 'websites_hub' &&
-                pType !== 'socials_hub' &&
-                !pid.startsWith('event-') &&
-                !pid.startsWith('events-hub') &&
-                !pid.startsWith('room-') &&
-                !pid.startsWith('websites-hub') &&
-                !pid.startsWith('socials-hub');
-
-              if (!isBiz && !isOrders && !isStock && !isRoomsHub) return p;
+                !isEventsHub &&
+                !isWebsitesHub &&
+                !isSocialsHub &&
+                !isSingleEvtOrRoom;
 
               const updated = { ...p };
               let pageChanged = false;
 
-              if (shouldReplaceTitle(p.title)) {
-                updated.title = isRoomsHub ? `${nextName} - Rooms & Prices` : nextName;
+              if (p.businessName !== nextName) {
+                updated.businessName = nextName;
                 pageChanged = true;
+              }
+              if (isBiz || isOrders || isStock || isRoomsHub || isEventsHub || isWebsitesHub || isSocialsHub) {
+                const targetTitle = isRoomsHub ? `${nextName} — Rooms & Prices` : nextName;
+                if (p.title !== targetTitle && (isOrders || isStock || isRoomsHub || isEventsHub || isWebsitesHub || isSocialsHub || shouldReplaceTitle(p.title))) {
+                  updated.title = targetTitle;
+                  pageChanged = true;
+                }
               }
               if (isOrders && isAutoOrdersDesc(p.description)) {
                 const nextOrdersDesc = `Live self-ordering catalog for ${nextName}.`;
@@ -8105,6 +8108,12 @@ export const StorageService = {
       if (Array.isArray(updatedPage.menuItems)) {
         updatedPage.menuItems.forEach((it) => it?.photoUrl && this.unmarkQrAssetDeleted(it.photoUrl));
       }
+      if (Array.isArray(updatedPage.customPages)) {
+        updatedPage.customPages.forEach((cp) => cp?.imageUrl && this.unmarkQrAssetDeleted(cp.imageUrl));
+      }
+      if (Array.isArray(updatedPage.staffMembers)) {
+        updatedPage.staffMembers.forEach((st) => st?.photoUrl && this.unmarkQrAssetDeleted(st.photoUrl));
+      }
 
       const pageId = updatedPage.id;
       const uploadPromises: Promise<any>[] = [];
@@ -8220,6 +8229,74 @@ export const StorageService = {
                     : -1;
                   if (pIdx >= 0 && targetIdx >= 0) {
                     currentPages[pIdx].menuItems[targetIdx].photoUrl = url;
+                    writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, currentPages);
+                    replacedAnyDataUri = true;
+                  }
+                }
+              })
+            );
+          }
+        });
+      }
+
+      // 5. Custom Page Banner Photos
+      if (Array.isArray(updatedPage.customPages)) {
+        updatedPage.customPages.forEach((cp, cpIndex) => {
+          if (cp?.imageUrl && cp.imageUrl.startsWith('data:image/')) {
+            const rawData = cp.imageUrl;
+            const cpId = cp.id;
+            const mime = rawData.slice(5, rawData.indexOf(';')) || 'image/jpeg';
+            const ext = mime.split('/')[1] || 'jpeg';
+            const dedupeKey = `${pageId}::cpage::${cpId || cpIndex}::${rawData.length}::${rawData.slice(0, 64)}`;
+            uploadPromises.push(
+              uploadQrDataUriDeduped(dedupeKey, {
+                data: rawData,
+                filename: `qr_page_${pageId}_${cpId || cpIndex}_${Date.now()}.${ext}`,
+                mimeType: mime,
+                folder: 'photos',
+              }).then((url) => {
+                if (url) {
+                  const currentPages = this.getHostedQRPages();
+                  const pIdx = currentPages.findIndex((p) => p.id === pageId);
+                  const targetIdx = pIdx >= 0 && Array.isArray(currentPages[pIdx].customPages)
+                    ? currentPages[pIdx].customPages!.findIndex((x) => (cpId ? x.id === cpId : false) || x.imageUrl === rawData)
+                    : -1;
+                  if (pIdx >= 0 && targetIdx >= 0) {
+                    currentPages[pIdx].customPages![targetIdx].imageUrl = url;
+                    writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, currentPages);
+                    replacedAnyDataUri = true;
+                  }
+                }
+              })
+            );
+          }
+        });
+      }
+
+      // 6. Staff Member Photos
+      if (Array.isArray(updatedPage.staffMembers)) {
+        updatedPage.staffMembers.forEach((st, stIndex) => {
+          if (st?.photoUrl && st.photoUrl.startsWith('data:image/')) {
+            const rawData = st.photoUrl;
+            const stId = st.id;
+            const mime = rawData.slice(5, rawData.indexOf(';')) || 'image/jpeg';
+            const ext = mime.split('/')[1] || 'jpeg';
+            const dedupeKey = `${pageId}::staff::${stId || stIndex}::${rawData.length}::${rawData.slice(0, 64)}`;
+            uploadPromises.push(
+              uploadQrDataUriDeduped(dedupeKey, {
+                data: rawData,
+                filename: `qr_staff_${pageId}_${stId || stIndex}_${Date.now()}.${ext}`,
+                mimeType: mime,
+                folder: 'photos',
+              }).then((url) => {
+                if (url) {
+                  const currentPages = this.getHostedQRPages();
+                  const pIdx = currentPages.findIndex((p) => p.id === pageId);
+                  const targetIdx = pIdx >= 0 && Array.isArray(currentPages[pIdx].staffMembers)
+                    ? currentPages[pIdx].staffMembers!.findIndex((x) => (stId ? x.id === stId : false) || x.photoUrl === rawData)
+                    : -1;
+                  if (pIdx >= 0 && targetIdx >= 0) {
+                    currentPages[pIdx].staffMembers![targetIdx].photoUrl = url;
                     writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, currentPages);
                     replacedAnyDataUri = true;
                   }

@@ -351,7 +351,11 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
   const [catalogError, setCatalogError] = useState<string>('');
   const [orderingAllowed, setOrderingAllowed] = useState<boolean>(page.allowCustomerOrdering !== false);
   const [resolvedCurrency, setResolvedCurrency] = useState<string>(currency || page.currency || 'UGX');
-  const [resolvedBusinessName, setResolvedBusinessName] = useState<string>(page.title || 'Briivu Business');
+  const [resolvedBusinessName, setResolvedBusinessName] = useState<string>(
+    isMerchantPreview
+      ? (StorageService.getProfile().name?.trim() || page.businessName || page.title || 'Briivu Business')
+      : (page.businessName || page.title || 'Briivu Business')
+  );
   const [menuCategories, setMenuCategories] = useState<string[]>([]);
   const [menuItems, setMenuItems] = useState<PublicCustomerMenuItem[]>([]);
   const [rooms, setRooms] = useState<PublicCustomerRoom[]>([]);
@@ -959,10 +963,10 @@ export const CustomerSelfOrderView: React.FC<CustomerSelfOrderViewProps> = ({
             )}
             <div className="min-w-0">
               <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white truncate">
-                Customer Orders
+                {resolvedBusinessName}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {resolvedBusinessName}
+                Customer Orders
                 {(initialTable || initialRoom) ? ` · ${initialTable || initialRoom}` : ''}
               </p>
             </div>
