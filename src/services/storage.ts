@@ -216,6 +216,7 @@ const STORAGE_KEYS = {
   ACTIVE_WORKSPACE_USER: 'quickreceipt_active_workspace_user_v1',
   STOCK_VIEW_MODE: 'quickreceipt_stock_view_mode_v1',
   SECTOR_RECORDS: 'brivu_sector_records_v1',
+  DELETED_SECTOR_RECORDS: 'brivu_deleted_sector_records_v1',
   GUEST_VISITS: 'brivu_guest_visits_v1',
   GUEST_ROOM_ASSIGNMENTS: 'brivu_guest_room_assignments_v1',
   GUEST_AMENITIES: 'brivu_guest_amenities_v1',
@@ -342,6 +343,7 @@ const BRANCH_SCOPED_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.DELETED_PRODUCTS,
   STORAGE_KEYS.DELETED_RECEIPTS,
   STORAGE_KEYS.SECTOR_RECORDS,
+  STORAGE_KEYS.DELETED_SECTOR_RECORDS,
   STORAGE_KEYS.SCHOOL_TERMS,
   STORAGE_KEYS.SCHOOL_TERM_ARCHIVES,
   STORAGE_KEYS.ACTIVE_SCHOOL_TERM,
@@ -407,14 +409,30 @@ function branchScopedRawKey(baseKey: string): string {
   return `${baseKey}__branch_${activeId}`;
 }
 
-// Helper to safely read from localStorage
+// Session in-memory fallback cache so writes never silently vanish within the session if localStorage quota is exceeded
+const inMemoryStorageFallback = new Map<string, string>();
+
+// Helper to safely read from localStorage (with in-memory fallback)
 function readFromStorage<T>(key: string, defaultValue: T): T {
   const targetKey = resolveBranchScopedKey(key);
   try {
     const item = localStorage.getItem(targetKey);
-    if (!item) return defaultValue;
-    return JSON.parse(item) as T;
+    if (item !== null) {
+      inMemoryStorageFallback.set(targetKey, item);
+      return JSON.parse(item) as T;
+    }
+    const memItem = inMemoryStorageFallback.get(targetKey);
+    if (memItem !== undefined) {
+      return JSON.parse(memItem) as T;
+    }
+    return defaultValue;
   } catch (err) {
+    try {
+      const memItem = inMemoryStorageFallback.get(targetKey);
+      if (memItem !== undefined) {
+        return JSON.parse(memItem) as T;
+      }
+    } catch {}
     console.warn(`Failed reading ${targetKey} from localStorage:`, err);
     return defaultValue;
   }
@@ -516,6 +534,7 @@ const INVENTORY_CLOUD_SYNC_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.SCHOOL_TERMS,
   STORAGE_KEYS.SCHOOL_TERM_ARCHIVES,
   STORAGE_KEYS.SECTOR_RECORDS,
+  STORAGE_KEYS.DELETED_SECTOR_RECORDS,
   STORAGE_KEYS.GUEST_VISITS,
   STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS,
   STORAGE_KEYS.GUEST_AMENITIES,
@@ -580,9 +599,27 @@ function emitAutoCloudSyncIfNeeded(key: string): void {
     const isAdmin = isAdminLifetimeEmail(authUser?.email);
     const tier = resolveEffectivePlanTier(sub, isAdmin);
     const entitlements = getPlanEntitlements(tier, isAdmin);
+    const daysSinceInstall = (() => {
+      try {
+        const rawInstall = localStorage.getItem(STORAGE_KEYS.INSTALL_DATE);
+        if (!rawInstall) return 0;
+        const parsed = Date.parse(rawInstall);
+        if (!Number.isFinite(parsed)) return 0;
+        return Math.floor((Date.now() - parsed) / (1000 * 60 * 60 * 24));
+      } catch {
+        return 0;
+      }
+    })();
+    const isTrialSchoolKey =
+      daysSinceInstall <= 7 &&
+      (key === STORAGE_KEYS.SECTOR_RECORDS ||
+        key === STORAGE_KEYS.SCHOOL_TERMS ||
+        key === STORAGE_KEYS.SCHOOL_TERM_ARCHIVES ||
+        key === STORAGE_KEYS.DELETED_SECTOR_RECORDS);
     if (
       entitlements.autoCloudSync ||
-      (INVENTORY_CLOUD_SYNC_STORAGE_KEYS.has(key) && entitlements.autoInventoryCloudSync)
+      (INVENTORY_CLOUD_SYNC_STORAGE_KEYS.has(key) && entitlements.autoInventoryCloudSync) ||
+      isTrialSchoolKey
     ) {
       window.dispatchEvent(new CustomEvent('brivu_auto_cloud_sync_request'));
     }
@@ -600,51 +637,80 @@ function writeToStorage<T>(key: string, value: T): boolean {
 
 function writeRawToStorage<T>(key: string, value: T): boolean {
   const targetKey = resolveBranchScopedKey(key);
+  let serialized = '';
   try {
-    localStorage.setItem(targetKey, JSON.stringify(value));
+    const raw = JSON.stringify(value);
+    if (typeof raw !== 'string') return false;
+    serialized = raw;
+    inMemoryStorageFallback.set(targetKey, serialized);
+  } catch (serializeErr) {
+    console.warn(`Failed serializing ${key}:`, serializeErr);
+    return false;
+  }
+
+  try {
+    localStorage.setItem(targetKey, serialized);
     return true;
   } catch (err) {
     if (isQuotaError(err)) {
       console.warn(`LocalStorage quota reached for key "${key}". Running storage recovery...`);
 
-      // 1. Clear non-essential cached drafts
+      // 1. Clear non-essential cached drafts & volatile caches
       try {
         localStorage.removeItem(resolveBranchScopedKey(STORAGE_KEYS.DRAFT));
+        localStorage.removeItem(resolveBranchScopedKey(STORAGE_KEYS.EFRIS_LOGS));
+        localStorage.removeItem(resolveBranchScopedKey(STORAGE_KEYS.EFRIS_DICTIONARIES));
       } catch {}
 
-      // 2. Global cleanup: trim duplicate base64 snapshots from older receipts
-      try {
-        const receiptsStorageKey = resolveBranchScopedKey(STORAGE_KEYS.RECEIPTS);
-        const rawReceipts = localStorage.getItem(receiptsStorageKey);
-        if (rawReceipts && rawReceipts.length > 100000) {
-          const parsed = JSON.parse(rawReceipts) as Receipt[];
-          const trimmed = parsed.map((r, idx) => {
-            if (idx >= 1 && r.businessSnapshot) {
-              const snapLogo = r.businessSnapshot.logo;
-              const snapSig = r.businessSnapshot.signature;
-              return {
-                ...r,
-                businessSnapshot: {
-                  ...r.businessSnapshot,
-                  logo: typeof snapLogo === 'string' && snapLogo.startsWith('data:') ? undefined : snapLogo,
-                  signature: typeof snapSig === 'string' && snapSig.startsWith('data:') ? undefined : snapSig,
-                },
-              };
+      // 2. Trim oversized activity logs safely (keep most recent 150 entries)
+      if (key !== STORAGE_KEYS.ACTIVITY_LOGS) {
+        try {
+          const logsKey = resolveBranchScopedKey(STORAGE_KEYS.ACTIVITY_LOGS);
+          const rawLogs = localStorage.getItem(logsKey);
+          if (rawLogs && rawLogs.length > 80000) {
+            const parsedLogs = JSON.parse(rawLogs);
+            if (Array.isArray(parsedLogs) && parsedLogs.length > 150) {
+              localStorage.setItem(logsKey, JSON.stringify(parsedLogs.slice(0, 150)));
             }
-            return r;
-          });
-          localStorage.setItem(receiptsStorageKey, JSON.stringify(trimmed));
-        }
-      } catch {}
+          }
+        } catch {}
+      }
+
+      // 3. Global cleanup: trim duplicate base64 snapshots from receipts
+      if (key !== STORAGE_KEYS.RECEIPTS) {
+        try {
+          const receiptsStorageKey = resolveBranchScopedKey(STORAGE_KEYS.RECEIPTS);
+          const rawReceipts = localStorage.getItem(receiptsStorageKey);
+          if (rawReceipts && rawReceipts.length > 100000) {
+            const parsed = JSON.parse(rawReceipts) as Receipt[];
+            const trimmed = parsed.map((r, idx) => {
+              if (idx >= 1 && r.businessSnapshot) {
+                const snapLogo = r.businessSnapshot.logo;
+                const snapSig = r.businessSnapshot.signature;
+                return {
+                  ...r,
+                  businessSnapshot: {
+                    ...r.businessSnapshot,
+                    logo: typeof snapLogo === 'string' && snapLogo.startsWith('data:') ? undefined : snapLogo,
+                    signature: typeof snapSig === 'string' && snapSig.startsWith('data:') ? undefined : snapSig,
+                  },
+                };
+              }
+              return r;
+            });
+            localStorage.setItem(receiptsStorageKey, JSON.stringify(trimmed));
+          }
+        } catch {}
+      }
 
       // 4. Global cleanup: if target is NOT QR_HOSTED_PAGES, sanitize oversized inline base64 from QR cache
       if (key !== STORAGE_KEYS.QR_HOSTED_PAGES) {
         try {
           const qrStorageKey = resolveBranchScopedKey(STORAGE_KEYS.QR_HOSTED_PAGES);
           const rawQRPages = localStorage.getItem(qrStorageKey);
-          if (rawQRPages && rawQRPages.length > 700000) {
+          if (rawQRPages && rawQRPages.length > 500000) {
             const parsed = JSON.parse(rawQRPages) as QRCodeHostedPage[];
-            const cleaned = sanitizeHostedPagesImages(parsed, rawQRPages.length > 1200000);
+            const cleaned = sanitizeHostedPagesImages(parsed, rawQRPages.length > 900000);
             localStorage.setItem(qrStorageKey, JSON.stringify(cleaned));
           }
         } catch {}
@@ -652,7 +718,7 @@ function writeRawToStorage<T>(key: string, value: T): boolean {
 
       // Try writing original value again after global cleanup
       try {
-        localStorage.setItem(targetKey, JSON.stringify(value));
+        localStorage.setItem(targetKey, serialized);
         return true;
       } catch {}
 
@@ -2174,6 +2240,7 @@ export const StorageService = {
       roomsQrItems: this.getRoomsQrItems(),
       deletedRoomIds: this.getDeletedRoomIds(),
       sectorRecords: this.getSectorRecords(),
+      deletedSectorRecordIds: this.getDeletedSectorRecordIds(),
       guestVisits: this.getGuestVisits(),
       guestRoomAssignments: this.getGuestRoomAssignments(),
       guestAmenities: this.getGuestAmenities(),
@@ -2310,6 +2377,10 @@ export const StorageService = {
       (Array.isArray(backupData.websitesQrItems) && backupData.websitesQrItems.length > 0) ||
       (Array.isArray(backupData.socialsQrItems) && backupData.socialsQrItems.length > 0) ||
       (Array.isArray(backupData.eventsQrItems) && backupData.eventsQrItems.length > 0) ||
+      (Array.isArray(backupData.sectorRecords) && backupData.sectorRecords.length > 0) ||
+      (Array.isArray((backupData as any).deletedSectorRecordIds) && (backupData as any).deletedSectorRecordIds.length > 0) ||
+      (Array.isArray(backupData.schoolTerms) && backupData.schoolTerms.length > 0) ||
+      (Array.isArray(backupData.schoolTermArchives) && backupData.schoolTermArchives.length > 0) ||
       (Array.isArray(backupData.guestVisits) && backupData.guestVisits.length > 0) ||
       (Array.isArray(backupData.guestRoomAssignments) && backupData.guestRoomAssignments.length > 0) ||
       (Array.isArray(backupData.guestAmenities) && backupData.guestAmenities.length > 0) ||
@@ -2869,7 +2940,32 @@ export const StorageService = {
         );
       }
       if (Array.isArray(backupData.schoolTerms) && backupData.schoolTerms.length > 0) {
-        this.saveSchoolTerms(backupData.schoolTerms);
+        if (replaceExisting) {
+          writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, backupData.schoolTerms);
+        } else {
+          const savedLocalTerms = readFromStorage<SchoolTermConfig[]>(STORAGE_KEYS.SCHOOL_TERMS, []);
+          const localMap = new Map<string, SchoolTermConfig>();
+          for (const lt of Array.isArray(savedLocalTerms) ? savedLocalTerms : []) {
+            if (lt?.id) localMap.set(String(lt.id), lt);
+          }
+          for (const it of backupData.schoolTerms) {
+            if (!it?.id) continue;
+            const id = String(it.id);
+            const prev = localMap.get(id);
+            if (!prev) {
+              localMap.set(id, it);
+            } else {
+              const prevTs = new Date((prev as any).updatedAt || (prev as any).createdAt || 0).getTime() || 0;
+              const incTs = new Date((it as any).updatedAt || (it as any).createdAt || 0).getTime() || 0;
+              const prevHasDates = Boolean(prev.startDate || prev.endDate);
+              const incHasDates = Boolean(it.startDate || it.endDate);
+              if (incTs > prevTs || (!prevHasDates && incHasDates)) {
+                localMap.set(id, { ...prev, ...it });
+              }
+            }
+          }
+          writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, Array.from(localMap.values()));
+        }
       }
       if (Array.isArray(backupData.schoolTermArchives) && backupData.schoolTermArchives.length > 0) {
         writeToStorage(
@@ -3274,10 +3370,59 @@ export const StorageService = {
         writeToStorage(STORAGE_KEYS.ROOMS_QR, filteredLocalQrRooms);
       }
 
-      if (Array.isArray(backupData.sectorRecords) && backupData.sectorRecords.length > 0) {
+      if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, []);
+      } else if (
+        Array.isArray((backupData as any).deletedSectorRecordIds) &&
+        (backupData as any).deletedSectorRecordIds.length > 0
+      ) {
+        const mergedDelSec = Array.from(
+          new Set(
+            [
+              ...this.getDeletedSectorRecordIds().map((s) => String(s).trim().toLowerCase()),
+              ...(backupData as any).deletedSectorRecordIds.map((s: any) => String(s || '').trim().toLowerCase()),
+            ].filter(Boolean)
+          )
+        ).slice(-1000);
+        writeToStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, mergedDelSec);
+      }
+      const deletedSectorRecordIdSet = new Set(
+        this.getDeletedSectorRecordIds().map((s) => String(s).trim().toLowerCase())
+      );
+
+      if (Array.isArray(backupData.sectorRecords)) {
+        const existingLocalSec = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+        const secMap = new Map<string, SectorRecord>();
+        if (!replaceExisting) {
+          for (const rec of existingLocalSec) {
+            if (rec?.id && !deletedSectorRecordIdSet.has(String(rec.id).trim().toLowerCase())) {
+              secMap.set(String(rec.id), rec);
+            }
+          }
+        }
+        for (const inc of backupData.sectorRecords) {
+          if (!inc || !inc.id) continue;
+          const sid = String(inc.id);
+          if (!replaceExisting && deletedSectorRecordIdSet.has(sid.trim().toLowerCase())) continue;
+          const prev = secMap.get(sid);
+          if (!prev || replaceExisting) {
+            secMap.set(sid, inc);
+          } else {
+            const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+            const incTs = new Date(inc.updatedAt || inc.createdAt || 0).getTime() || 0;
+            if (incTs >= prevTs) {
+              secMap.set(sid, inc);
+            }
+          }
+        }
+        writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, Array.from(secMap.values()));
+      } else if (!replaceExisting && deletedSectorRecordIdSet.size > 0) {
+        const existingLocalSec = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
         writeToStorage(
           STORAGE_KEYS.SECTOR_RECORDS,
-          mergeByIdPreservingLocalNonMatching(this.getSectorRecords(), backupData.sectorRecords, replaceExisting)
+          existingLocalSec.filter(
+            (rec) => rec?.id && !deletedSectorRecordIdSet.has(String(rec.id).trim().toLowerCase())
+          )
         );
       }
 
@@ -8602,12 +8747,40 @@ export const StorageService = {
   },
 
   // --- SECTOR-SPECIFIC WORKSPACE RECORDS ---
+  getDeletedSectorRecordIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_SECTOR_RECORDS, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  recordDeletedSectorRecordId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedSectorRecordIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      writeToStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, [...current, clean].slice(-1000));
+    }
+  },
+
+  unmarkDeletedSectorRecordId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedSectorRecordIds();
+    const next = current.filter((x) => String(x).trim().toLowerCase() !== clean);
+    if (next.length !== current.length) {
+      writeToStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, next);
+    }
+  },
+
   getSectorRecords(businessType?: BusinessTypeId, sectionKey?: string): SectorRecord[] {
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+    const deletedSet = new Set(
+      this.getDeletedSectorRecordIds().map((x) => String(x || '').trim().toLowerCase())
+    );
     const isWholesaleRetailGroup = (bt?: BusinessTypeId) =>
       bt === 'wholesale-retail' || bt === 'wholesale' || bt === 'retail';
     return this.filterByBranch(all).filter((rec) => {
-      if (!rec) return false;
+      if (!rec || !rec.id) return false;
+      if (deletedSet.has(String(rec.id).trim().toLowerCase())) return false;
       if (businessType) {
         if (isWholesaleRetailGroup(businessType)) {
           if (!isWholesaleRetailGroup(rec.businessType)) return false;
@@ -8621,6 +8794,9 @@ export const StorageService = {
   },
 
   saveSectorRecord(record: SectorRecord): boolean {
+    if (record?.id) {
+      this.unmarkDeletedSectorRecordId(record.id);
+    }
     const stampedRecord = this.stampActiveBranch(record);
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
     const idx = all.findIndex((r) => r.id === stampedRecord.id);
@@ -8629,7 +8805,9 @@ export const StorageService = {
       ? all.map((r) => (r.id === stampedRecord.id ? stampedRecord : r))
       : [stampedRecord, ...all];
     const ok = writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, next);
-    if (ok) {
+    const targetKey = resolveBranchScopedKey(STORAGE_KEYS.SECTOR_RECORDS);
+    const savedInMemory = ok || inMemoryStorageFallback.has(targetKey);
+    if (savedInMemory) {
       const SCHOOL_MANAGED_SECTIONS = new Set([
         'lib_books', 'lib_loans', 'tr_vehicles', 'tr_routes', 'tr_assign',
         'bd_dorms', 'bd_rooms', 'bd_alloc', 'ml_plans', 'ml_menu', 'ml_supply',
@@ -8704,16 +8882,21 @@ export const StorageService = {
           }
         }
       }
+      if (!ok) {
+        emitAutoCloudSyncIfNeeded(STORAGE_KEYS.SECTOR_RECORDS);
+      }
       CloudflareService.syncAllToCloudflare().catch(() => {});
     }
     return ok;
   },
 
   deleteSectorRecord(id: string): boolean {
+    this.recordDeletedSectorRecordId(id);
     const all = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
     const next = all.filter((r) => r.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, next);
-    if (ok) {
+    const targetKey = resolveBranchScopedKey(STORAGE_KEYS.SECTOR_RECORDS);
+    if (ok || inMemoryStorageFallback.has(targetKey)) {
       CloudflareService.syncAllToCloudflare().catch(() => {});
     }
     return ok;
@@ -9312,12 +9495,57 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.AGENT_LEDGER, pagesData.agentLedger);
       updated = true;
     }
+    if (Array.isArray(pagesData.deletedSectorRecordIds)) {
+      const mergedDelSec = Array.from(
+        new Set(
+          [
+            ...this.getDeletedSectorRecordIds().map((x) => String(x).trim().toLowerCase()),
+            ...pagesData.deletedSectorRecordIds.map((x: any) => String(x || '').trim().toLowerCase()),
+          ].filter(Boolean)
+        )
+      ).slice(-1000);
+      writeRawToStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, mergedDelSec);
+    }
+    const delSecSet = new Set(
+      this.getDeletedSectorRecordIds().map((x) => String(x).trim().toLowerCase())
+    );
     if (Array.isArray(pagesData.sectorRecords)) {
-      writeRawToStorage(STORAGE_KEYS.SECTOR_RECORDS, pagesData.sectorRecords);
+      const localSec = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+      const secMap = new Map<string, SectorRecord>();
+      for (const rec of localSec) {
+        if (rec?.id && !delSecSet.has(String(rec.id).trim().toLowerCase())) {
+          secMap.set(String(rec.id), rec);
+        }
+      }
+      for (const inc of pagesData.sectorRecords) {
+        if (!inc?.id || delSecSet.has(String(inc.id).trim().toLowerCase())) continue;
+        const sid = String(inc.id);
+        const prev = secMap.get(sid);
+        if (!prev) {
+          secMap.set(sid, inc);
+        } else {
+          const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+          const incTs = new Date(inc.updatedAt || inc.createdAt || 0).getTime() || 0;
+          if (incTs >= prevTs) {
+            secMap.set(sid, inc);
+          }
+        }
+      }
+      writeRawToStorage(STORAGE_KEYS.SECTOR_RECORDS, Array.from(secMap.values()));
       updated = true;
       sectorUpdated = true;
+    } else if (delSecSet.size > 0) {
+      const localSec = readFromStorage<SectorRecord[]>(STORAGE_KEYS.SECTOR_RECORDS, []) || [];
+      const filteredSec = localSec.filter(
+        (rec) => rec?.id && !delSecSet.has(String(rec.id).trim().toLowerCase())
+      );
+      if (filteredSec.length !== localSec.length) {
+        writeRawToStorage(STORAGE_KEYS.SECTOR_RECORDS, filteredSec);
+        updated = true;
+        sectorUpdated = true;
+      }
     }
-    if (Array.isArray(pagesData.schoolTerms)) {
+    if (Array.isArray(pagesData.schoolTerms) && pagesData.schoolTerms.length > 0) {
       writeRawToStorage(STORAGE_KEYS.SCHOOL_TERMS, pagesData.schoolTerms);
       updated = true;
     }
@@ -9491,6 +9719,9 @@ export const StorageService = {
       if (sectorUpdated) {
         window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
       }
+      if (sectorUpdated || Array.isArray(pagesData.schoolTerms) || Array.isArray(pagesData.schoolTermArchives)) {
+        window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
+      }
       window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
     }
   },
@@ -9522,10 +9753,12 @@ export const StorageService = {
     if (allowedPages.expense || allowedPages.report) {
       payload.inventoryExpenses = readFromStorage(STORAGE_KEYS.INVENTORY_EXPENSES, []);
     }
-    if (allowedPages.debts || allowedPages.report) {
-      payload.inventoryDebts = readFromStorage(STORAGE_KEYS.INVENTORY_DEBTS, []);
+    if (allowedPages.debts || allowedPages.report || allowedPages.sectorWorkspace || allowedPages.services) {
       payload.schoolTerms = readFromStorage(STORAGE_KEYS.SCHOOL_TERMS, []);
       payload.schoolTermArchives = readFromStorage(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, []);
+    }
+    if (allowedPages.debts || allowedPages.report) {
+      payload.inventoryDebts = readFromStorage(STORAGE_KEYS.INVENTORY_DEBTS, []);
     }
     if (allowedPages.shoppingList) {
       payload.shoppingListItems = readFromStorage(STORAGE_KEYS.SHOPPING_LIST, []);
@@ -9549,8 +9782,9 @@ export const StorageService = {
       payload.guestAmenities = readFromStorage(STORAGE_KEYS.GUEST_AMENITIES, []);
       payload.guestRequests = readFromStorage(STORAGE_KEYS.GUEST_REQUESTS, []);
     }
-    if (allowedPages.sectorWorkspace) {
+    if (allowedPages.sectorWorkspace || allowedPages.services) {
       payload.sectorRecords = readFromStorage(STORAGE_KEYS.SECTOR_RECORDS, []);
+      payload.deletedSectorRecordIds = readFromStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, []);
     }
     if (allowedPages.services || allowedPages.orders) {
       payload.hotelFacilities = readFromStorage(STORAGE_KEYS.HOTEL_FACILITIES, []);
@@ -11706,6 +11940,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.SCHOOL_TERMS, []);
     writeToStorage(STORAGE_KEYS.SCHOOL_TERM_ARCHIVES, []);
     writeToStorage(STORAGE_KEYS.SECTOR_RECORDS, []);
+    writeToStorage(STORAGE_KEYS.DELETED_SECTOR_RECORDS, []);
     writeToStorage(STORAGE_KEYS.BUSINESS_STORES, []);
     writeToStorage(STORAGE_KEYS.STOCK_TRANSFERS, []);
     writeToStorage(STORAGE_KEYS.RETURNED_ITEMS, []);

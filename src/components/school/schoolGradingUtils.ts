@@ -944,7 +944,7 @@ export function buildTermAssessments(params: {
   } = params;
 
   const matchedCustom = customAssessments.filter((a) => {
-    if (a.termId !== termId) return false;
+    if (termId && termId !== 'all' && a.termId !== termId) return false;
     if (academicYear && academicYear !== 'all' && a.academicYear && a.academicYear !== academicYear) return false;
     if (classId && classId !== 'all' && !assessmentAppliesToClass(a, classId, classLabel)) return false;
     if (subjectName && subjectName !== 'all' && !assessmentAppliesToSubject(a, subjectName)) return false;
@@ -979,7 +979,9 @@ export function buildTermAssessments(params: {
   const virtualMap = new Map<string, CustomAssessment>();
 
   for (const m of markEntries) {
-    if (m.schoolMeta?.termId !== termId) continue;
+    const mTermId = String(m.schoolMeta?.termId || 'term1');
+    const mTermName = String(m.schoolMeta?.termName || termName || 'Term 1');
+    if (termId && termId !== 'all' && mTermId !== termId) continue;
     if (!entryMatchesYear(m, academicYear)) continue;
     const aid = m.schoolMeta?.assessmentId ? String(m.schoolMeta.assessmentId) : '';
     if (aid && customIds.has(aid)) continue;
@@ -992,18 +994,20 @@ export function buildTermAssessments(params: {
     const examType = String(m.schoolMeta?.examType || 'End of Term').trim();
     const matchedCustomEt =
       (etId ? examTypesById.get(etId) : undefined) || examTypesByName.get(examType.toLowerCase());
+    const vTermPrefix = termId === 'all' ? `${mTermId}::` : '';
 
     if (matchedCustomEt) {
-      const vKey = `examtype::${matchedCustomEt.id}`;
+      const baseKey = `examtype::${matchedCustomEt.id}`;
+      const vKey = `${vTermPrefix}${baseKey}`;
       if (!virtualMap.has(vKey)) {
-        const overrideFlag = legacyReportCardInclusion?.[vKey];
+        const overrideFlag = legacyReportCardInclusion?.[baseKey] ?? legacyReportCardInclusion?.[vKey];
         virtualMap.set(vKey, {
           id: vKey,
           name: matchedCustomEt.name,
           category: matchedCustomEt.name,
           academicYear: academicYear === 'all' ? String(m.schoolMeta?.academicYear || '') : academicYear,
-          termId,
-          termName,
+          termId: termId === 'all' ? mTermId : termId,
+          termName: termId === 'all' ? mTermName : termName,
           allClasses: matchedCustomEt.allClasses,
           classIds: matchedCustomEt.classIds,
           classNames: matchedCustomEt.classNames,
@@ -1025,17 +1029,18 @@ export function buildTermAssessments(params: {
       continue;
     }
 
-    const vKey = `legacy::${examType.toLowerCase()}`;
+    const baseKey = `legacy::${examType.toLowerCase()}`;
+    const vKey = `${vTermPrefix}${baseKey}`;
     if (!virtualMap.has(vKey)) {
-      const explicitReportFlag = legacyReportCardInclusion?.[vKey];
-      const defaultReportFlag = examType.toLowerCase() === 'end of term';
+      const explicitReportFlag = legacyReportCardInclusion?.[baseKey] ?? legacyReportCardInclusion?.[vKey];
+      const defaultReportFlag = examType.toLowerCase() !== 'diagnostic';
       virtualMap.set(vKey, {
         id: vKey,
         name: examType,
         category: examType,
         academicYear: academicYear === 'all' ? String(m.schoolMeta?.academicYear || '') : academicYear,
-        termId,
-        termName,
+        termId: termId === 'all' ? mTermId : termId,
+        termName: termId === 'all' ? mTermName : termName,
         allClasses: true,
         classIds: [],
         classNames: [],
@@ -1076,7 +1081,11 @@ export function findEntryForStudentAssessment(
   const cleanSubj = subjectName.trim().toLowerCase();
   return markEntries.find((m) => {
     if (m.schoolMeta?.studentId !== studentId) return false;
-    if (m.schoolMeta?.termId !== termId) return false;
+    if (termId && termId !== 'all') {
+      if (m.schoolMeta?.termId !== termId) return false;
+    } else if (assessment.termId && assessment.termId !== 'all' && m.schoolMeta?.termId !== assessment.termId) {
+      return false;
+    }
     if (!entryMatchesYear(m, academicYear)) return false;
     if (String(m.schoolMeta?.subject || '').trim().toLowerCase() !== cleanSubj) return false;
     if (assessment.isCustomExamType && assessment.customExamTypeId) {
@@ -1135,7 +1144,7 @@ export function buildConsolidatedResults(params: {
       comments.find(
         (c) =>
           c.studentId === stu.id &&
-          c.termId === termId &&
+          (!termId || termId === 'all' || c.termId === termId) &&
           (!academicYear || academicYear === 'all' || !c.academicYear || c.academicYear === academicYear)
       ) || null;
 

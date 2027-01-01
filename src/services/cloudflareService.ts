@@ -239,8 +239,10 @@ function stripPeoplePhotosForCloudSync(items: any[] = []): any[] {
 function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
   if (!data || typeof data !== 'object') return data;
   const entitlements = StorageService.getEntitlements();
+  const trialStatus = StorageService.getTrialStatus();
   const syncAllBusinessRecords = entitlements.autoCloudSync;
   const syncInventoryDetails = syncAllBusinessRecords || entitlements.autoInventoryCloudSync;
+  const canSyncSchoolAndCore = syncInventoryDetails || !trialStatus.isExpired;
   const cleanProfile = data.profile
     ? (() => {
         const { logoBackupData, signatureBackupData, signature, ...rest } = data.profile as any;
@@ -254,7 +256,7 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     profile: cleanProfile,
     settings: data.settings,
     // Growth & Enterprise unlock full cloud sync for receipts/invoices;
-    // Basic, Growth & Enterprise sync inventory details to Cloud (with photos kept exclusively in Google Drive).
+    // Basic, Growth & Enterprise (and active 7-day trial) sync inventory/school records to Cloud.
     receipts: syncAllBusinessRecords ? (data.receipts || []) : [],
     deletedReceiptIds: Array.isArray((data as any).deletedReceiptIds) ? (data as any).deletedReceiptIds : [],
     inventoryProducts: syncInventoryDetails ? stripProductPhotosForCloudSync(data.inventoryProducts || []) : [],
@@ -282,9 +284,16 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     staffIncidents: syncInventoryDetails ? (data.staffIncidents || []) : [],
     staffDuties: syncInventoryDetails ? ((data as any).staffDuties || []) : [],
     staffSalaryPayments: syncInventoryDetails ? ((data as any).staffSalaryPayments || []) : [],
-    schoolTerms: syncInventoryDetails ? ((data as any).schoolTerms || []) : [],
-    schoolTermArchives: syncInventoryDetails ? ((data as any).schoolTermArchives || []) : [],
-    sectorRecords: syncInventoryDetails ? ((data as any).sectorRecords || []) : [],
+    ...(canSyncSchoolAndCore
+      ? {
+          schoolTerms: (data as any).schoolTerms || [],
+          schoolTermArchives: (data as any).schoolTermArchives || [],
+          sectorRecords: (data as any).sectorRecords || [],
+          deletedSectorRecordIds: Array.isArray((data as any).deletedSectorRecordIds)
+            ? (data as any).deletedSectorRecordIds
+            : [],
+        }
+      : {}),
     guestVisits: syncInventoryDetails ? (data.guestVisits || []) : [],
     guestRoomAssignments: syncInventoryDetails ? (data.guestRoomAssignments || []) : [],
     guestAmenities: syncInventoryDetails ? (data.guestAmenities || []) : [],
@@ -1320,6 +1329,7 @@ export const CloudflareService = {
       const entitlements = StorageService.getEntitlements();
       const syncAllBusinessRecords = entitlements.autoCloudSync;
       const syncInventoryDetails = syncAllBusinessRecords || entitlements.autoInventoryCloudSync;
+      const canSyncSchoolAndCore = syncInventoryDetails || !trialStatus.isExpired;
 
       const qrOnlyBackup: AppBackupData = {
         version: rawBackupData.version || 1,
@@ -1353,9 +1363,12 @@ export const CloudflareService = {
         staffIncidents: syncInventoryDetails ? rawBackupData.staffIncidents : undefined,
         staffDuties: syncInventoryDetails ? (rawBackupData as any).staffDuties : undefined,
         staffSalaryPayments: syncInventoryDetails ? (rawBackupData as any).staffSalaryPayments : undefined,
-        schoolTerms: syncInventoryDetails ? (rawBackupData as any).schoolTerms : undefined,
-        schoolTermArchives: syncInventoryDetails ? (rawBackupData as any).schoolTermArchives : undefined,
-        sectorRecords: syncInventoryDetails ? (rawBackupData as any).sectorRecords : undefined,
+        schoolTerms: canSyncSchoolAndCore ? (rawBackupData as any).schoolTerms : undefined,
+        schoolTermArchives: canSyncSchoolAndCore ? (rawBackupData as any).schoolTermArchives : undefined,
+        sectorRecords: canSyncSchoolAndCore ? (rawBackupData as any).sectorRecords : undefined,
+        deletedSectorRecordIds: canSyncSchoolAndCore && Array.isArray((rawBackupData as any).deletedSectorRecordIds)
+          ? (rawBackupData as any).deletedSectorRecordIds
+          : undefined,
         guestVisits: syncInventoryDetails ? rawBackupData.guestVisits : undefined,
         guestRoomAssignments: syncInventoryDetails ? rawBackupData.guestRoomAssignments : undefined,
         guestAmenities: syncInventoryDetails ? rawBackupData.guestAmenities : undefined,
@@ -1400,6 +1413,8 @@ export const CloudflareService = {
       if (importResult.success) {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+          window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
+          window.dispatchEvent(new CustomEvent('brivu_school_terms_changed'));
           window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
           window.dispatchEvent(new CustomEvent('brivu_receipts_changed'));
         }

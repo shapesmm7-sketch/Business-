@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -23,7 +23,8 @@ import {
   Trash2,
   AlertTriangle,
 } from 'lucide-react';
-import { AppSettings, BusinessProfile, SectorRecord } from '../../types';
+import { AppSettings, BusinessProfile, SchoolTermFilterId, SectorRecord } from '../../types';
+import { CloudflareService } from '../../services/cloudflareService';
 import { StorageService } from '../../services/storage';
 import { BluetoothPrinterSettings } from '../BluetoothPrinterSettings';
 import { ConfirmActionModal } from '../ConfirmActionModal';
@@ -39,9 +40,10 @@ import {
   makeSchoolRecordId,
   normalizeClassName,
   saveSchoolRecord,
+  saveSchoolRecordWithStatus,
   todayIsoDate,
 } from './schoolShared';
-import { resolveTermAcademicYear } from './schoolTermService';
+import { normalizeCanonicalYear, resolveTermAcademicYear } from './schoolTermService';
 import {
   ASSESSMENT_CATEGORIES,
   AssessmentScoringMode,
@@ -124,6 +126,15 @@ type ScaleScopeKey = 'default' | EducationLevel | `class:${string}`;
 
 const LEGACY_PREFIX = 'legacy::';
 const EXAM_TYPE_PREFIX = 'examtype::';
+const ADD_CUSTOM_EXAM_TYPE_SENTINEL = '__add_custom_exam_type__';
+const QUICK_CUSTOM_EXAM_PRESETS = [
+  'Weekly Test',
+  'Monthly Test',
+  'Pre-Mock',
+  'Mock Examination',
+  'Practical Test',
+  'Mid-Month Quiz',
+];
 
 function levelBadgeTone(level: EducationLevel): 'cyan' | 'indigo' | 'violet' {
   if (level === 'nursery') return 'cyan';
@@ -154,6 +165,41 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const reload = () => {
     setTick((t) => t + 1);
     onDataChanged();
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onRefresh = () => setTick((t) => t + 1);
+    const events = [
+      'brivu_more_features_changed',
+      'brivu_sector_records_changed',
+      'brivu_data_refreshed',
+      'brivu_data_restored',
+      'brivu_branch_changed',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, onRefresh));
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, onRefresh));
+    };
+  }, []);
+
+  const syncSchoolMarksToCloud = async (): Promise<{
+    attempted: boolean;
+    success: boolean;
+    message?: string;
+  }> => {
+    const hasSession = Boolean(StorageService.getAuthSession()?.sessionToken);
+    const hasOwnerEmail = Boolean(CloudflareService.getStorageOwnerEmail());
+    const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if ((!hasSession && !hasOwnerEmail) || !isOnline) {
+      return { attempted: false, success: false };
+    }
+    try {
+      const res = await CloudflareService.syncAllToCloudflare(undefined, { immediate: true });
+      return { attempted: true, success: Boolean(res?.success), message: res?.message };
+    } catch (err: any) {
+      return { attempted: true, success: false, message: err?.message || 'Cloud sync failed.' };
+    }
   };
 
   // Existing Briivu school data (zero duplication, full preservation)
@@ -187,17 +233,22 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const allSubjects = useMemo(() => getSchoolSubjects(), [tick, classes, customSubjects]);
   const allSubjectNames = useMemo(() => allSubjects.map((s) => s.name), [allSubjects]);
 
-  const effectiveTermId = activeTerm === 'all' ? terms[0]?.id || 'term1' : activeTerm;
+  const preferredActiveTermId =
+    terms.find((t) => t.status === 'active')?.id || terms[0]?.id || 'term1';
+  const effectiveTermId = activeTerm === 'all' ? preferredActiveTermId : activeTerm;
   const activeTermObj = terms.find((t) => t.id === effectiveTermId);
   const effectiveTermName = activeTermObj?.name || 'Term 1';
+  const filterTermName = activeTerm === 'all' ? 'All Terms' : effectiveTermName;
   const defaultTermYear = activeTermObj
     ? resolveTermAcademicYear(activeTermObj)
     : String(new Date().getFullYear());
 
-  // Academic Year selector derived from terms, assessments, entries & current year
+  // Academic Year selector derived from terms, assessments, entries & current calendar window
   const availableYears = useMemo(() => {
     const set = new Set<string>();
-    set.add(String(new Date().getFullYear()));
+    const curYr = new Date().getFullYear();
+    set.add(String(curYr));
+    set.add(String(curYr - 1));
     set.add(defaultTermYear);
     terms.forEach((t) => set.add(resolveTermAcademicYear(t)));
     customAssessments.forEach((a) => {
@@ -216,6 +267,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const [selectedClassKey, setSelectedClassKey] = useState<string>('all');
   const [selectedAssessmentKey, setSelectedAssessmentKey] = useState<string>(`${LEGACY_PREFIX}${LEGACY_EXAM_TYPES[0]}`);
   const [selectedSubject, setSelectedSubject] = useState<string>('');
+  const [assessExamFilter, setAssessExamFilter] = useState<string>('all');
+  const [assessSubjectFilter, setAssessSubjectFilter] = useState<string>('all');
   const [consolidatedSubject, setConsolidatedSubject] = useState<string>('all');
   const [reportMode, setReportMode] = useState<ReportMode>('cards');
   const [scaleScope, setScaleScope] = useState<ScaleScopeKey>('default');
@@ -227,6 +280,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
   // Custom assessment modal
   const [assessModalOpen, setAssessModalOpen] = useState(false);
+  const [isSavingAssessment, setIsSavingAssessment] = useState(false);
   const [editingAssessId, setEditingAssessId] = useState<string | null>(null);
   const [assessName, setAssessName] = useState('');
   const [assessCategory, setAssessCategory] = useState<string>('Coursework');
@@ -247,7 +301,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   const [assessWeight, setAssessWeight] = useState('0');
   const [assessIsDiagnostic, setAssessIsDiagnostic] = useState(false);
   const [assessIncludeInFinal, setAssessIncludeInFinal] = useState(true);
-  const [assessIncludeInReportCard, setAssessIncludeInReportCard] = useState(false);
+  const [assessIncludeInReportCard, setAssessIncludeInReportCard] = useState(true);
   const [assessNotes, setAssessNotes] = useState('');
 
   // Custom grading scale modal (structured bands editor)
@@ -390,14 +444,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     return anySchoolScaleIsCbc;
   }, [assessAllClasses, assessClassIds, classes, weighting.classLevelOverrides, scaleRecords, anySchoolScaleIsCbc]);
 
-  // Custom assessments for active term & year
+  // Custom assessments for active term (or all terms when "All Terms" is selected) & year
   const termCustomAssessments = useMemo(() => {
     return customAssessments.filter((a) => {
-      if (a.termId !== effectiveTermId) return false;
+      if (activeTerm !== 'all' && a.termId && a.termId !== effectiveTermId) return false;
       if (selectedYear !== 'all' && a.academicYear && a.academicYear !== selectedYear) return false;
       return true;
     });
-  }, [customAssessments, effectiveTermId, selectedYear]);
+  }, [customAssessments, activeTerm, effectiveTermId, selectedYear]);
 
   // Weighting validation (scoped to class filter if a specific class is selected)
   const scopedCustomForWeighting = useMemo(() => {
@@ -411,6 +465,160 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     () => getAssessmentWeightValidation(scopedCustomForWeighting),
     [scopedCustomForWeighting]
   );
+
+  // Connected filter helpers for Assessments <-> Enter Marks <-> Reports
+  const matchesAssessExamFilter = (
+    item: Pick<
+      CustomAssessment,
+      'id' | 'name' | 'category' | 'legacyExamType' | 'isCustomExamType' | 'customExamTypeId' | 'isLegacyVirtual'
+    >,
+    filterKey: string
+  ): boolean => {
+    if (!filterKey || filterKey === 'all') return true;
+    if (filterKey.startsWith(LEGACY_PREFIX)) {
+      const target = filterKey.slice(LEGACY_PREFIX.length).trim().toLowerCase();
+      if (item.isLegacyVirtual) {
+        return (item.legacyExamType || item.name).trim().toLowerCase() === target;
+      }
+      return (
+        String(item.category || '').trim().toLowerCase() === target ||
+        item.name.trim().toLowerCase() === target
+      );
+    }
+    if (filterKey.startsWith(EXAM_TYPE_PREFIX)) {
+      const etId = filterKey.slice(EXAM_TYPE_PREFIX.length);
+      if (item.customExamTypeId === etId || item.id === filterKey) return true;
+      const etObj = customExamTypes.find((et) => et.id === etId);
+      const etName = etObj?.name.trim().toLowerCase() || '';
+      if (!etName) return false;
+      return (
+        String(item.category || '').trim().toLowerCase() === etName ||
+        item.name.trim().toLowerCase() === etName
+      );
+    }
+    return item.id === filterKey;
+  };
+
+  const filteredCustomAssessments = useMemo(() => {
+    return scopedCustomForWeighting.filter((a) => {
+      if (assessSubjectFilter !== 'all' && !assessmentAppliesToSubject(a, assessSubjectFilter)) {
+        return false;
+      }
+      if (!matchesAssessExamFilter(a, assessExamFilter)) {
+        return false;
+      }
+      return true;
+    });
+  }, [scopedCustomForWeighting, assessSubjectFilter, assessExamFilter, customExamTypes]);
+
+  const filteredStudentIdSet = useMemo(
+    () => new Set(filteredStudents.map((s) => s.id)),
+    [filteredStudents]
+  );
+
+  const getFilteredMarkStats = (assess: CustomAssessment): { count: number; avgPercent: number | null } => {
+    const cleanSubj = assessSubjectFilter === 'all' ? '' : assessSubjectFilter.trim().toLowerCase();
+    let count = 0;
+    let percentSum = 0;
+    for (const m of markEntries) {
+      const sid = m.schoolMeta?.studentId ? String(m.schoolMeta.studentId) : '';
+      if (!sid || !filteredStudentIdSet.has(sid)) continue;
+      if (activeTerm !== 'all' && m.schoolMeta?.termId !== effectiveTermId) continue;
+      if (!entryMatchesYear(m, selectedYear)) continue;
+      const mSubj = String(m.schoolMeta?.subject || '').trim().toLowerCase();
+      if (cleanSubj && mSubj !== cleanSubj) continue;
+
+      let matched = false;
+      if (assess.isCustomExamType && assess.customExamTypeId) {
+        if (!m.schoolMeta?.assessmentId) {
+          if (m.schoolMeta?.examTypeId === assess.customExamTypeId) {
+            matched = true;
+          } else {
+            const targetName = (assess.legacyExamType || assess.name).trim().toLowerCase();
+            matched = String(m.schoolMeta?.examType || '').trim().toLowerCase() === targetName;
+          }
+        }
+      } else if (assess.isLegacyVirtual) {
+        if (!m.schoolMeta?.assessmentId) {
+          const targetName = (assess.legacyExamType || assess.name).trim().toLowerCase();
+          matched = String(m.schoolMeta?.examType || '').trim().toLowerCase() === targetName;
+        }
+      } else {
+        matched = m.schoolMeta?.assessmentId === assess.id;
+      }
+
+      if (!matched) continue;
+      const { percent } = computeMarkScorePercent(m, assess.maxMarks);
+      count += 1;
+      percentSum += percent;
+    }
+    return {
+      count,
+      avgPercent: count > 0 ? Math.round((percentSum / count) * 10) / 10 : null,
+    };
+  };
+
+  const filteredCustomExamTypes = useMemo(() => {
+    const selectedCustomAssess =
+      assessExamFilter !== 'all' &&
+      !assessExamFilter.startsWith(LEGACY_PREFIX) &&
+      !assessExamFilter.startsWith(EXAM_TYPE_PREFIX)
+        ? customAssessments.find((a) => a.id === assessExamFilter) || null
+        : null;
+    return customExamTypes.filter((et) => {
+      if (
+        selectedClassKey !== 'all' &&
+        selectedClassObj &&
+        !examTypeAppliesToClass(et, selectedClassObj.id, selectedClassObj.title)
+      ) {
+        return false;
+      }
+      if (assessSubjectFilter !== 'all' && !examTypeAppliesToSubject(et, assessSubjectFilter)) {
+        return false;
+      }
+      if (assessExamFilter !== 'all') {
+        if (assessExamFilter.startsWith(EXAM_TYPE_PREFIX)) {
+          return `${EXAM_TYPE_PREFIX}${et.id}` === assessExamFilter;
+        }
+        if (assessExamFilter.startsWith(LEGACY_PREFIX)) {
+          return false;
+        }
+        if (selectedCustomAssess) {
+          return (
+            String(selectedCustomAssess.category || '').trim().toLowerCase() ===
+            et.name.trim().toLowerCase()
+          );
+        }
+      }
+      return true;
+    });
+  }, [customExamTypes, selectedClassKey, selectedClassObj, assessSubjectFilter, assessExamFilter, customAssessments]);
+
+  const filteredLegacyExamTypes = useMemo(() => {
+    const selectedCustomAssess =
+      assessExamFilter !== 'all' &&
+      !assessExamFilter.startsWith(LEGACY_PREFIX) &&
+      !assessExamFilter.startsWith(EXAM_TYPE_PREFIX)
+        ? customAssessments.find((a) => a.id === assessExamFilter) || null
+        : null;
+    return LEGACY_EXAM_TYPES.filter((stdType) => {
+      if (assessExamFilter === 'all') return true;
+      if (assessExamFilter.startsWith(LEGACY_PREFIX)) {
+        return `${LEGACY_PREFIX}${stdType}`.toLowerCase() === assessExamFilter.toLowerCase();
+      }
+      if (assessExamFilter.startsWith(EXAM_TYPE_PREFIX)) return false;
+      if (selectedCustomAssess) {
+        return String(selectedCustomAssess.category || '').trim().toLowerCase() === stdType.toLowerCase();
+      }
+      return true;
+    });
+  }, [assessExamFilter, customAssessments]);
+
+  const resolveLegacyReportFlag = (stdType: string): boolean => {
+    const vKey = `${LEGACY_PREFIX}${stdType.toLowerCase()}`;
+    const explicit = weighting.legacyReportCardInclusion?.[vKey];
+    return explicit !== undefined ? Boolean(explicit) : stdType.toLowerCase() !== 'diagnostic';
+  };
 
   // Selected assessment / custom exam type metadata for Enter Marks tab
   const selectedEntryExamType: CustomExamType | null = useMemo(() => {
@@ -471,8 +679,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         customAssessments,
         customExamTypes,
         markEntries,
-        termId: effectiveTermId,
-        termName: effectiveTermName,
+        termId: activeTerm,
+        termName: filterTermName,
         academicYear: selectedYear,
         classId: selectedClassKey === 'all' ? undefined : selectedClassObj?.id,
         classLabel: selectedClassKey === 'all' ? undefined : selectedClassObj?.title,
@@ -482,8 +690,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       customAssessments,
       customExamTypes,
       markEntries,
-      effectiveTermId,
-      effectiveTermName,
+      activeTerm,
+      filterTermName,
       selectedYear,
       selectedClassKey,
       selectedClassObj,
@@ -512,7 +720,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         subjects: allSubjectNames,
         assessments: termAllAssessments,
         markEntries,
-        termId: effectiveTermId,
+        termId: activeTerm,
         academicYear: selectedYear,
         weighting,
         scaleRecords,
@@ -524,7 +732,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       allSubjectNames,
       termAllAssessments,
       markEntries,
-      effectiveTermId,
+      activeTerm,
       selectedYear,
       weighting,
       scaleRecords,
@@ -541,7 +749,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       subjects: [consolidatedSubject],
       assessments: consolidatedAssessments,
       markEntries,
-      termId: effectiveTermId,
+      termId: activeTerm,
       academicYear: selectedYear,
       weighting,
       scaleRecords,
@@ -554,7 +762,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     filteredStudents,
     consolidatedAssessments,
     markEntries,
-    effectiveTermId,
+    activeTerm,
     selectedYear,
     weighting,
     scaleRecords,
@@ -570,6 +778,108 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     () => fullConsolidatedRows.filter((r) => r.subjectResults.some((sr) => sr.finalPercent !== null)),
     [fullConsolidatedRows]
   );
+
+  // Recorded Standard/Custom Exam Type items matching current Class, Subject & Exam Type filters on Assessments tab
+  const filteredRecordedExamAssessments = useMemo(() => {
+    return termAllAssessments
+      .filter((a) => a.isLegacyVirtual)
+      .filter((a) => {
+        if (
+          selectedClassKey !== 'all' &&
+          selectedClassObj &&
+          !assessmentAppliesToClass(a, selectedClassObj.id, selectedClassObj.title)
+        ) {
+          return false;
+        }
+        if (assessSubjectFilter !== 'all' && !assessmentAppliesToSubject(a, assessSubjectFilter)) {
+          return false;
+        }
+        if (!matchesAssessExamFilter(a, assessExamFilter)) {
+          return false;
+        }
+        return getFilteredMarkStats(a).count > 0;
+      });
+  }, [
+    termAllAssessments,
+    selectedClassKey,
+    selectedClassObj,
+    assessSubjectFilter,
+    assessExamFilter,
+    filteredStudentIdSet,
+    markEntries,
+    activeTerm,
+    effectiveTermId,
+    selectedYear,
+    customExamTypes,
+  ]);
+
+  const handleSelectClassFilter = (nextClassKey: string) => {
+    setSelectedClassKey(nextClassKey);
+    if (tab === 'entry') {
+      setAssessExamFilter(selectedAssessmentKey);
+      if (activeSubjectName) setAssessSubjectFilter(activeSubjectName);
+    }
+  };
+
+  const handleSelectEntryAssessment = (nextVal: string) => {
+    if (nextVal === ADD_CUSTOM_EXAM_TYPE_SENTINEL) {
+      openCreateExamType();
+      return;
+    }
+    setSelectedAssessmentKey(nextVal);
+    setAssessExamFilter(nextVal);
+    if (activeSubjectName) setAssessSubjectFilter(activeSubjectName);
+    setDraftScores({});
+    setDraftRemarks({});
+    setDraftAchievedOutcomes({});
+    setDraftEvidenceTypes({});
+  };
+
+  const handleSelectEntrySubject = (nextSubj: string) => {
+    setSelectedSubject(nextSubj);
+    setAssessSubjectFilter(nextSubj || 'all');
+    setAssessExamFilter(selectedAssessmentKey);
+    if (nextSubj) setConsolidatedSubject(nextSubj);
+  };
+
+  const handleSelectAssessExamFilter = (nextVal: string) => {
+    if (nextVal === ADD_CUSTOM_EXAM_TYPE_SENTINEL) {
+      openCreateExamType();
+      return;
+    }
+    setAssessExamFilter(nextVal);
+    if (nextVal !== 'all') {
+      setSelectedAssessmentKey(nextVal);
+      setDraftScores({});
+      setDraftRemarks({});
+      setDraftAchievedOutcomes({});
+      setDraftEvidenceTypes({});
+    }
+  };
+
+  const handleSelectAssessSubjectFilter = (nextVal: string) => {
+    setAssessSubjectFilter(nextVal);
+    if (nextVal !== 'all') {
+      setSelectedSubject(nextVal);
+      setConsolidatedSubject(nextVal);
+    }
+  };
+
+  const handleSelectTermFilter = (nextTerm: SchoolTermFilterId) => {
+    setActiveTerm(nextTerm);
+    setDraftScores({});
+    setDraftRemarks({});
+    setDraftAchievedOutcomes({});
+    setDraftEvidenceTypes({});
+  };
+
+  const handleSelectYearFilter = (nextYear: string) => {
+    setSelectedYear(nextYear);
+    setDraftScores({});
+    setDraftRemarks({});
+    setDraftAchievedOutcomes({});
+    setDraftEvidenceTypes({});
+  };
 
   // Lookup existing mark entry for Enter Marks tab
   const findExistingEntry = (studentId: string, subjectName: string): SectorRecord | undefined => {
@@ -716,8 +1026,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setDraftRemarks({});
     setDraftAchievedOutcomes({});
     setDraftEvidenceTypes({});
+    setAssessExamFilter(selectedAssessmentKey);
+    setAssessSubjectFilter(activeSubjectName);
     showToast(`Saved ${savedCount} mark${savedCount === 1 ? '' : 's'} for ${activeSubjectName}.`);
     reload();
+    void syncSchoolMarksToCloud();
   };
 
   // Persist weighting config & class level overrides
@@ -744,6 +1057,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       }
     );
     reload();
+    void syncSchoolMarksToCloud();
   };
 
   // Toggle "Include in Report Card" independently of "Include in Final Term Calculations"
@@ -778,6 +1092,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           reload();
         }
         showToast(nextVal ? `"${assess.name}" will appear on report cards.` : `"${assess.name}" hidden from report cards.`);
+        void syncSchoolMarksToCloud();
         return;
       }
     }
@@ -813,6 +1128,119 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     );
     showToast(nextVal ? `"${assess.name}" will appear on report cards.` : `"${assess.name}" hidden from report cards.`);
     reload();
+    void syncSchoolMarksToCloud();
+  };
+
+  const handleToggleLegacyExamReportCard = (stdType: string) => {
+    const vKey = `${LEGACY_PREFIX}${stdType.toLowerCase()}`;
+    const nextVal = !resolveLegacyReportFlag(stdType);
+    persistWeighting(
+      {
+        ...weighting,
+        legacyReportCardInclusion: {
+          ...(weighting.legacyReportCardInclusion || {}),
+          [vKey]: nextVal,
+        },
+      },
+      `${nextVal ? 'Included' : 'Hidden'} "${stdType}" on report cards`
+    );
+    showToast(nextVal ? `"${stdType}" will appear on report cards.` : `"${stdType}" hidden from report cards.`);
+  };
+
+  const handleToggleCustomExamTypeReportCard = (et: CustomExamType) => {
+    const existingEt = examTypeRecords.find((r) => r.id === et.id);
+    if (!existingEt) return;
+    const nextVal = !et.includeInReportCard;
+    saveSchoolRecord(
+      {
+        ...existingEt,
+        schoolMeta: {
+          ...(existingEt.schoolMeta || {}),
+          includeInReportCard: nextVal,
+        },
+      },
+      {
+        module: 'Marks & Grading',
+        action: 'edited',
+        summary: `${nextVal ? 'Included' : 'Hidden'} exam type "${et.name}" on report cards`,
+      }
+    );
+    const vKey = `${EXAM_TYPE_PREFIX}${et.id}`;
+    if (weighting.legacyReportCardInclusion && vKey in weighting.legacyReportCardInclusion) {
+      const nextInc = { ...weighting.legacyReportCardInclusion };
+      delete nextInc[vKey];
+      persistWeighting(
+        { ...weighting, legacyReportCardInclusion: nextInc },
+        `${nextVal ? 'Included' : 'Hidden'} "${et.name}" on report cards`
+      );
+    } else {
+      reload();
+      void syncSchoolMarksToCloud();
+    }
+    showToast(nextVal ? `"${et.name}" will appear on report cards.` : `"${et.name}" hidden from report cards.`);
+  };
+
+  const handleBatchSetFilteredReportVisibility = (showOnReport: boolean) => {
+    let changed = 0;
+    const nextLegacyInc = { ...(weighting.legacyReportCardInclusion || {}) };
+    let legacyUpdated = false;
+
+    for (const a of filteredCustomAssessments) {
+      if (a.includeInReportCard === showOnReport) continue;
+      const existingRec = assessmentRecords.find((r) => r.id === a.id);
+      if (!existingRec) continue;
+      saveSchoolRecord({
+        ...existingRec,
+        schoolMeta: {
+          ...(existingRec.schoolMeta || {}),
+          includeInReportCard: showOnReport,
+        },
+      });
+      changed += 1;
+    }
+
+    for (const et of filteredCustomExamTypes) {
+      if (et.includeInReportCard === showOnReport) continue;
+      const existingEt = examTypeRecords.find((r) => r.id === et.id);
+      if (!existingEt) continue;
+      saveSchoolRecord({
+        ...existingEt,
+        schoolMeta: {
+          ...(existingEt.schoolMeta || {}),
+          includeInReportCard: showOnReport,
+        },
+      });
+      const vKey = `${EXAM_TYPE_PREFIX}${et.id}`;
+      if (vKey in nextLegacyInc) {
+        delete nextLegacyInc[vKey];
+        legacyUpdated = true;
+      }
+      changed += 1;
+    }
+
+    for (const stdType of filteredLegacyExamTypes) {
+      const vKey = `${LEGACY_PREFIX}${stdType.toLowerCase()}`;
+      if (resolveLegacyReportFlag(stdType) === showOnReport) continue;
+      nextLegacyInc[vKey] = showOnReport;
+      legacyUpdated = true;
+      changed += 1;
+    }
+
+    if (legacyUpdated) {
+      persistWeighting(
+        { ...weighting, legacyReportCardInclusion: nextLegacyInc },
+        `${showOnReport ? 'Included' : 'Hidden'} filtered assessments on report cards`
+      );
+    } else if (changed > 0) {
+      reload();
+      void syncSchoolMarksToCloud();
+    }
+
+    showToast(
+      changed > 0
+        ? `${showOnReport ? 'Shown' : 'Hidden'} ${changed} filtered assessment item${changed === 1 ? '' : 's'} ${showOnReport ? 'on' : 'from'} report cards.`
+        : `Filtered assessment items are already ${showOnReport ? 'shown on' : 'hidden from'} report cards.`
+    );
   };
 
   // Custom Examination Type CRUD
@@ -820,10 +1248,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setEditingExamTypeId(null);
     setEtName('');
     setEtMaxMarks('100');
-    setEtAllClasses(true);
-    setEtClassIds([]);
-    setEtAllSubjects(true);
-    setEtSubjectNames([]);
+    setEtAllClasses(selectedClassKey === 'all');
+    setEtClassIds(selectedClassKey === 'all' ? [] : [selectedClassKey]);
+    const prefillSubj = tab === 'assessments' ? assessSubjectFilter : activeSubjectName;
+    setEtAllSubjects(!prefillSubj || prefillSubj === 'all');
+    setEtSubjectNames(prefillSubj && prefillSubj !== 'all' ? [prefillSubj] : []);
     setEtIncludeInFinal(true);
     setEtIncludeInReportCard(true);
     setEtIsActive(true);
@@ -859,9 +1288,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     const maxVal = Math.max(1, Number(etMaxMarks) || 100);
     const chosenClasses = classes.filter((c) => etClassIds.includes(c.id));
     const existing = editingExamTypeId ? examTypeRecords.find((r) => r.id === editingExamTypeId) : undefined;
+    const savedId = existing?.id || makeSchoolRecordId('mket');
     saveSchoolRecord(
       {
-        id: existing?.id || makeSchoolRecordId('mket'),
+        id: savedId,
         sectionKey: SCHOOL_SECTION_KEYS.MK_EXAM_TYPES,
         title: cleanName,
         subtitle: `Max ${maxVal}`,
@@ -888,9 +1318,19 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         summary: `${existing ? 'Updated' : 'Created'} custom exam type "${cleanName}" (Max ${maxVal})`,
       }
     );
+    if (!existing && etIsActive) {
+      const nextKey = `${EXAM_TYPE_PREFIX}${savedId}`;
+      setSelectedAssessmentKey(nextKey);
+      setAssessExamFilter(nextKey);
+      setDraftScores({});
+      setDraftRemarks({});
+      setDraftAchievedOutcomes({});
+      setDraftEvidenceTypes({});
+    }
     setExamTypeModalOpen(false);
     showToast(existing ? `Updated "${cleanName}".` : `Created "${cleanName}".`);
     reload();
+    void syncSchoolMarksToCloud();
   };
 
   const handleToggleExamTypeActive = (et: CustomExamType) => {
@@ -917,13 +1357,21 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     }
     showToast(nextActive ? `"${et.name}" activated.` : `"${et.name}" deactivated (historical marks preserved).`);
     reload();
+    void syncSchoolMarksToCloud();
   };
 
   // Custom assessment CRUD
   const openCreateAssessment = () => {
     setEditingAssessId(null);
     setAssessName('');
-    setAssessCategory('Coursework');
+    const matchedCatFromFilter = assessExamFilter.startsWith(LEGACY_PREFIX)
+      ? assessExamFilter.slice(LEGACY_PREFIX.length)
+      : '';
+    const defaultCat =
+      matchedCatFromFilter && (ASSESSMENT_CATEGORIES as readonly string[]).includes(matchedCatFromFilter)
+        ? matchedCatFromFilter
+        : 'Coursework';
+    setAssessCategory(defaultCat);
     setAssessScoringMode('marks');
     setAssessEvidenceType('');
     setAssessSubjectTopic('');
@@ -934,15 +1382,17 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setAssessTermId(effectiveTermId);
     setAssessAllClasses(selectedClassKey === 'all');
     setAssessClassIds(selectedClassKey === 'all' ? [] : [selectedClassKey]);
-    setAssessAllSubjects(true);
-    setAssessSubjectNames([]);
+    const prefillSubj = tab === 'assessments' ? assessSubjectFilter : activeSubjectName;
+    const useSpecificSubj = Boolean(prefillSubj && prefillSubj !== 'all');
+    setAssessAllSubjects(!useSpecificSubj);
+    setAssessSubjectNames(useSpecificSubj ? [prefillSubj] : []);
     setAssessMaxMarks('100');
     setAssessDate(todayIsoDate());
-    const suggestedWt = weighting.categoryWeights['Coursework'];
+    const suggestedWt = weighting.categoryWeights[defaultCat];
     setAssessWeight(suggestedWt !== undefined ? String(suggestedWt) : '10');
     setAssessIsDiagnostic(false);
     setAssessIncludeInFinal(true);
-    setAssessIncludeInReportCard(false);
+    setAssessIncludeInReportCard(true);
     setAssessNotes('');
     setAssessModalOpen(true);
   };
@@ -973,8 +1423,9 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setAssessModalOpen(true);
   };
 
-  const handleSaveAssessment = (e: React.FormEvent) => {
+  const handleSaveAssessment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingAssessment) return;
     if (!assessName.trim()) {
       showToast('Enter an assessment name.');
       return;
@@ -987,9 +1438,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       showToast('Select at least one subject or choose All Subjects.');
       return;
     }
+
+    const cleanYear = normalizeCanonicalYear(assessYear.trim(), assessDate || undefined);
+    const targetTermObj = terms.find((t) => t.id === assessTermId) || activeTermObj;
+    const targetTermId = targetTermObj?.id || effectiveTermId;
+    const termNameForAssess = targetTermObj?.name || effectiveTermName;
+
     const maxM = assessScoringMode === 'ncdc_0_3' ? 3 : Math.max(1, Number(assessMaxMarks) || 100);
     const weightNum = assessIsDiagnostic || !assessIncludeInFinal ? 0 : Math.min(100, Math.max(0, Number(assessWeight) || 0));
-    const termNameForAssess = terms.find((t) => t.id === assessTermId)?.name || effectiveTermName;
     const selectedClassNames = classes
       .filter((c) => assessClassIds.includes(c.id))
       .map((c) => c.title);
@@ -1005,51 +1461,98 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     }
 
     const newId = existingRec?.id || makeSchoolRecordId('assess');
-    saveSchoolRecord(
-      {
-        id: newId,
-        sectionKey: SCHOOL_SECTION_KEYS.MK_ASSESSMENTS,
-        title: assessName.trim(),
-        subtitle: `${assessYear} · ${termNameForAssess}`,
-        category: assessCategory,
-        amount: maxM,
-        date: assessDate || todayIsoDate(),
-        status: assessIsDiagnostic ? 'Diagnostic' : assessIncludeInFinal ? 'Included' : 'Excluded',
-        notes: assessNotes.trim() || undefined,
-        schoolMeta: {
+    setIsSavingAssessment(true);
+    try {
+      const saveRes = saveSchoolRecordWithStatus(
+        {
+          id: newId,
+          sectionKey: SCHOOL_SECTION_KEYS.MK_ASSESSMENTS,
+          title: assessName.trim(),
+          subtitle: `${cleanYear} · ${termNameForAssess}`,
           category: assessCategory,
-          scoringMode: assessScoringMode,
-          evidenceType: assessEvidenceType || undefined,
-          subjectTopic: assessSubjectTopic.trim() || undefined,
-          topicCompetency: assessTopicCompetency.trim() || undefined,
-          learningOutcomes: cleanOutcomes.length > 0 ? cleanOutcomes : undefined,
-          academicYear: assessYear,
-          termId: assessTermId,
-          termName: termNameForAssess,
-          allClasses: assessAllClasses,
-          classIds: assessAllClasses ? [] : assessClassIds,
-          classNames: assessAllClasses ? [] : selectedClassNames,
-          allSubjects: assessAllSubjects,
-          subjectNames: assessAllSubjects ? [] : assessSubjectNames,
-          maxMarks: maxM,
-          assessmentDate: assessDate || todayIsoDate(),
-          contributionPercent: weightNum,
-          includeInFinal: assessIsDiagnostic ? false : assessIncludeInFinal,
-          includeInReportCard: assessIncludeInReportCard,
-          isDiagnostic: assessIsDiagnostic,
+          amount: maxM,
+          date: assessDate || todayIsoDate(),
+          status: assessIsDiagnostic ? 'Diagnostic' : assessIncludeInFinal ? 'Included' : 'Excluded',
+          notes: assessNotes.trim() || undefined,
+          schoolMeta: {
+            category: assessCategory,
+            scoringMode: assessScoringMode,
+            evidenceType: assessEvidenceType || undefined,
+            subjectTopic: assessSubjectTopic.trim() || undefined,
+            topicCompetency: assessTopicCompetency.trim() || undefined,
+            learningOutcomes: cleanOutcomes.length > 0 ? cleanOutcomes : undefined,
+            academicYear: cleanYear,
+            termId: targetTermId,
+            termName: termNameForAssess,
+            allClasses: assessAllClasses,
+            classIds: assessAllClasses ? [] : assessClassIds,
+            classNames: assessAllClasses ? [] : selectedClassNames,
+            allSubjects: assessAllSubjects,
+            subjectNames: assessAllSubjects ? [] : assessSubjectNames,
+            maxMarks: maxM,
+            assessmentDate: assessDate || todayIsoDate(),
+            contributionPercent: weightNum,
+            includeInFinal: assessIsDiagnostic ? false : assessIncludeInFinal,
+            includeInReportCard: assessIncludeInReportCard,
+            isDiagnostic: assessIsDiagnostic,
+          },
+          createdAt: existingRec?.createdAt,
         },
-        createdAt: existingRec?.createdAt,
-      },
-      {
-        module: 'Marks & Grading',
-        action: existingRec ? 'edited' : 'added',
-        summary: `${existingRec ? 'Updated' : 'Created'} assessment "${assessName.trim()}"`,
-      }
-    );
+        {
+          module: 'Marks & Grading',
+          action: existingRec ? 'edited' : 'added',
+          summary: `${existingRec ? 'Updated' : 'Created'} assessment "${assessName.trim()}"`,
+        }
+      );
 
-    setAssessModalOpen(false);
-    showToast(existingRec ? 'Assessment updated.' : 'Assessment created.');
-    reload();
+      // Keep active filters aligned with the saved assessment so it remains visible immediately
+      if (activeTerm !== 'all' && targetTermId !== effectiveTermId) {
+        setActiveTerm(targetTermId);
+      }
+      if (selectedYear !== 'all' && cleanYear !== selectedYear) {
+        setSelectedYear(cleanYear);
+      }
+      if (
+        selectedClassKey !== 'all' &&
+        !assessAllClasses &&
+        !assessClassIds.includes(selectedClassKey)
+      ) {
+        setSelectedClassKey(assessClassIds[0] || 'all');
+      }
+      if (!existingRec) {
+        setSelectedAssessmentKey(newId);
+        setAssessExamFilter(newId);
+      }
+
+      reload();
+
+      const cloudRes = await syncSchoolMarksToCloud();
+      if (cloudRes.attempted && cloudRes.success) {
+        setAssessModalOpen(false);
+        showToast(
+          existingRec
+            ? 'Assessment updated & saved to Cloudflare.'
+            : 'Assessment created & saved to Cloudflare.'
+        );
+      } else if (saveRes.ok) {
+        setAssessModalOpen(false);
+        showToast(
+          cloudRes.attempted && cloudRes.message
+            ? `${existingRec ? 'Assessment updated' : 'Assessment created'} locally (${cloudRes.message}).`
+            : existingRec
+            ? 'Assessment updated locally.'
+            : 'Assessment created locally.'
+        );
+      } else {
+        showToast(
+          cloudRes.message
+            ? `Device storage is full and Cloudflare sync failed: ${cloudRes.message}`
+            : 'Device storage is full. Please free space or connect to save to Cloudflare.'
+        );
+      }
+    } finally {
+      setIsSavingAssessment(false);
+    }
   };
 
   // Grading scale resolution for selected scope tab (independent per level or class)
@@ -1310,6 +1813,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     setCommentStudentId(null);
     showToast('Comments & competencies saved.');
     reload();
+    void syncSchoolMarksToCloud();
   };
 
   // Export handlers
@@ -1324,7 +1828,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       business,
       classLabel: selectedClassLabel,
       subjectLabel: consolidatedSubject === 'all' ? 'All Subjects' : consolidatedSubject,
-      termName: effectiveTermName,
+      termName: filterTermName,
       academicYear: selectedYear === 'all' ? '' : selectedYear,
       weightedMode: weighting.weightedEnabled,
     });
@@ -1341,7 +1845,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       assessments: consolidatedAssessments,
       classLabel: selectedClassLabel,
       subjectLabel: consolidatedSubject === 'all' ? 'All Subjects' : consolidatedSubject,
-      termName: effectiveTermName,
+      termName: filterTermName,
       academicYear: selectedYear === 'all' ? '' : selectedYear,
       subjects: consolidatedSubject === 'all' ? allSubjectNames : [consolidatedSubject],
     });
@@ -1367,14 +1871,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               rows: targetRows,
               assessments: termAllAssessments,
               business,
-              termName: effectiveTermName,
+              termName: filterTermName,
               academicYear: yr,
               filenameSuffix: selectedClassLabel,
             })
           : await downloadIndividualAssessmentsExcel({
               rows: targetRows,
               assessments: termAllAssessments,
-              termName: effectiveTermName,
+              termName: filterTermName,
               academicYear: yr,
               filenameSuffix: selectedClassLabel,
             });
@@ -1386,7 +1890,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         ? await downloadReportCardsPdf({
             rows: targetRows,
             business,
-            termName: effectiveTermName,
+            termName: filterTermName,
             academicYear: yr,
             weightedMode: weighting.weightedEnabled,
             filenameSuffix: selectedClassLabel,
@@ -1394,7 +1898,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           })
         : await downloadReportCardsExcel({
             rows: targetRows,
-            termName: effectiveTermName,
+            termName: filterTermName,
             academicYear: yr,
             filenameSuffix: selectedClassLabel,
             reportCardAssessments,
@@ -1420,11 +1924,18 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       {/* Shared Academic Term Bar + Academic Year Selector */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-2">
         <div className="flex-1 min-w-0">
-          <SchoolTermBar terms={terms} activeTerm={activeTerm} onSelectTerm={setActiveTerm} compact />
+          <SchoolTermBar
+            terms={terms}
+            activeTerm={activeTerm}
+            onSelectTerm={(nextTerm) => {
+              handleSelectTermFilter(nextTerm);
+            }}
+            compact
+          />
         </div>
         <select
           value={selectedYear}
-          onChange={(e) => setSelectedYear(e.target.value)}
+          onChange={(e) => handleSelectYearFilter(e.target.value)}
           className={`${schoolInputCls} sm:w-36 shrink-0`}
           aria-label="Academic Year"
         >
@@ -1444,7 +1955,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         <SchoolStatCard
           label="Assessments"
           value={termCustomAssessments.length}
-          sub={`${effectiveTermName} · ${activeYearLabel}`}
+          sub={`${filterTermName} · ${activeYearLabel}`}
           tone="emerald"
         />
         <SchoolStatCard
@@ -1495,155 +2006,252 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
       {/* Shared Filters */}
       {(tab === 'entry' || tab === 'assessments' || tab === 'consolidated' || tab === 'reports') && (
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-          <select
-            value={selectedClassKey}
-            onChange={(e) => setSelectedClassKey(e.target.value)}
-            className={schoolInputCls}
-          >
-            <option value="all">All Classes ({students.length} learners)</option>
-            {classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {normalizeClassName(c)}
-              </option>
-            ))}
-          </select>
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-2">
+            <select
+              value={tab === 'entry' ? effectiveTermId : activeTerm}
+              onChange={(e) => handleSelectTermFilter(e.target.value as SchoolTermFilterId)}
+              className={schoolInputCls}
+              aria-label="Filter by Term"
+            >
+              {tab !== 'entry' && <option value="all">All Terms</option>}
+              {terms.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
 
-          {tab === 'entry' && (
-            <>
-              <select
-                value={selectedAssessmentKey}
-                onChange={(e) => {
-                  setSelectedAssessmentKey(e.target.value);
-                  setDraftScores({});
-                  setDraftRemarks({});
-                  setDraftAchievedOutcomes({});
-                  setDraftEvidenceTypes({});
-                }}
-                className={schoolInputCls}
-              >
-                {termCustomAssessments.length > 0 && (
-                  <optgroup label="Custom Assessments">
-                    {termCustomAssessments.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {a.name} ({a.maxMarks}m
-                        {a.isDiagnostic ? ' · Diagnostic' : a.includeInFinal ? ` · ${a.contributionPercent}%` : ' · Excluded'}
-                        )
+            <select
+              value={selectedYear}
+              onChange={(e) => handleSelectYearFilter(e.target.value)}
+              className={schoolInputCls}
+              aria-label="Filter by Year"
+            >
+              <option value="all">All Years</option>
+              {availableYears.map((yr) => (
+                <option key={yr} value={yr}>
+                  Year {yr}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <select
+              value={selectedClassKey}
+              onChange={(e) => handleSelectClassFilter(e.target.value)}
+              className={schoolInputCls}
+              aria-label="Filter by Class"
+            >
+              <option value="all">All Classes ({students.length} learners)</option>
+              {classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {normalizeClassName(c)}
+                </option>
+              ))}
+            </select>
+
+            {tab === 'entry' && (
+              <>
+                <select
+                  value={selectedAssessmentKey}
+                  onChange={(e) => handleSelectEntryAssessment(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Select Exam Type or Assessment"
+                >
+                  {termCustomAssessments.length > 0 && (
+                    <optgroup label="Custom Assessments">
+                      {termCustomAssessments.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.maxMarks}m
+                          {a.isDiagnostic ? ' · Diagnostic' : a.includeInFinal ? ` · ${a.contributionPercent}%` : ' · Excluded'}
+                          )
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {activeCustomExamTypes.length > 0 && (
+                    <optgroup label="Custom Examination Types">
+                      {activeCustomExamTypes.map((et) => (
+                        <option key={et.id} value={`${EXAM_TYPE_PREFIX}${et.id}`}>
+                          {et.name} ({et.maxMarks}m{et.includeInFinal ? '' : ' · Excluded'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Standard Exam Types">
+                    {LEGACY_EXAM_TYPES.map((et) => (
+                      <option key={et} value={`${LEGACY_PREFIX}${et}`}>
+                        {et} (100m)
                       </option>
                     ))}
                   </optgroup>
-                )}
-                {activeCustomExamTypes.length > 0 && (
-                  <optgroup label="Custom Examination Types">
-                    {activeCustomExamTypes.map((et) => (
-                      <option key={et.id} value={`${EXAM_TYPE_PREFIX}${et.id}`}>
-                        {et.name} ({et.maxMarks}m{et.includeInFinal ? '' : ' · Excluded'})
+                  {(adminPerms.add || adminPerms.edit) && (
+                    <optgroup label="Custom">
+                      <option value={ADD_CUSTOM_EXAM_TYPE_SENTINEL}>
+                        + Add Custom Exam Type (Weekly / Monthly Test...)
+                      </option>
+                    </optgroup>
+                  )}
+                </select>
+
+                <select
+                  value={activeSubjectName}
+                  onChange={(e) => handleSelectEntrySubject(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Select Subject"
+                >
+                  {allSubjects.length === 0 ? (
+                    <option value="">No subjects yet — add one</option>
+                  ) : (
+                    allSubjects.map((s) => (
+                      <option key={s.name} value={s.name}>
+                        {s.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </>
+            )}
+
+            {tab === 'assessments' && (
+              <>
+                <select
+                  value={assessExamFilter}
+                  onChange={(e) => handleSelectAssessExamFilter(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Filter by Exam Type or Assessment"
+                >
+                  <option value="all">All Exam Types &amp; Assessments</option>
+                  {termCustomAssessments.length > 0 && (
+                    <optgroup label="Custom Assessments">
+                      {termCustomAssessments.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.maxMarks}m)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {activeCustomExamTypes.length > 0 && (
+                    <optgroup label="Custom Examination Types">
+                      {activeCustomExamTypes.map((et) => (
+                        <option key={et.id} value={`${EXAM_TYPE_PREFIX}${et.id}`}>
+                          {et.name} ({et.maxMarks}m)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Standard Exam Types">
+                    {LEGACY_EXAM_TYPES.map((et) => (
+                      <option key={et} value={`${LEGACY_PREFIX}${et}`}>
+                        {et} (100m)
                       </option>
                     ))}
                   </optgroup>
-                )}
-                <optgroup label="Standard Exam Types">
-                  {LEGACY_EXAM_TYPES.map((et) => (
-                    <option key={et} value={`${LEGACY_PREFIX}${et}`}>
-                      {et} (100m)
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
+                  {(adminPerms.add || adminPerms.edit) && (
+                    <optgroup label="Custom">
+                      <option value={ADD_CUSTOM_EXAM_TYPE_SENTINEL}>
+                        + Add Custom Exam Type (Weekly / Monthly Test...)
+                      </option>
+                    </optgroup>
+                  )}
+                </select>
 
-              <select
-                value={activeSubjectName}
-                onChange={(e) => setSelectedSubject(e.target.value)}
-                className={schoolInputCls}
-              >
-                {allSubjects.length === 0 ? (
-                  <option value="">No subjects yet — add one</option>
-                ) : (
-                  allSubjects.map((s) => (
+                <select
+                  value={assessSubjectFilter}
+                  onChange={(e) => handleSelectAssessSubjectFilter(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Filter by Subject"
+                >
+                  <option value="all">All Subjects ({allSubjects.length})</option>
+                  {allSubjects.map((s) => (
                     <option key={s.name} value={s.name}>
                       {s.name}
                     </option>
-                  ))
-                )}
-              </select>
-            </>
-          )}
+                  ))}
+                </select>
+              </>
+            )}
 
-          {tab === 'consolidated' && (
-            <>
-              <select
-                value={consolidatedSubject}
-                onChange={(e) => setConsolidatedSubject(e.target.value)}
-                className={schoolInputCls}
-              >
-                <option value="all">All Subjects ({allSubjects.length})</option>
-                {allSubjects.map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => void handleConsolidatedPdf()} className={`${schoolSecondaryBtnCls} flex-1`}>
-                  <Download className="w-3.5 h-3.5" />
-                  <span>PDF</span>
-                </button>
-                <button type="button" onClick={() => void handleConsolidatedExcel()} className={`${schoolPrimaryBtnCls} flex-1`}>
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>Excel</span>
-                </button>
-              </div>
-            </>
-          )}
+            {tab === 'consolidated' && (
+              <>
+                <select
+                  value={consolidatedSubject}
+                  onChange={(e) => setConsolidatedSubject(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Filter by Subject"
+                >
+                  <option value="all">All Subjects ({allSubjects.length})</option>
+                  {allSubjects.map((s) => (
+                    <option key={s.name} value={s.name}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => void handleConsolidatedPdf()} className={`${schoolSecondaryBtnCls} flex-1`}>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>PDF</span>
+                  </button>
+                  <button type="button" onClick={() => void handleConsolidatedExcel()} className={`${schoolPrimaryBtnCls} flex-1`}>
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>Excel</span>
+                  </button>
+                </div>
+              </>
+            )}
 
-          {tab === 'reports' && (
-            <>
-              <select
-                value={reportMode}
-                onChange={(e) => setReportMode(e.target.value as ReportMode)}
-                className={schoolInputCls}
-              >
-                <option value="cards">Final Term Report Cards</option>
-                <option value="individual">Individual Assessment Reports</option>
-                <option value="consolidated">Class Consolidated Marks</option>
-              </select>
-              <div className="flex flex-wrap gap-2">
-                {reportMode === 'cards' && (adminPerms.edit || adminPerms.add) && (
+            {tab === 'reports' && (
+              <>
+                <select
+                  value={reportMode}
+                  onChange={(e) => setReportMode(e.target.value as ReportMode)}
+                  className={schoolInputCls}
+                  aria-label="Select Report Type"
+                >
+                  <option value="cards">Final Term Report Cards</option>
+                  <option value="individual">Individual Assessment Reports</option>
+                  <option value="consolidated">Class Consolidated Marks</option>
+                </select>
+                <div className="flex flex-wrap gap-2">
+                  {reportMode === 'cards' && (adminPerms.edit || adminPerms.add) && (
+                    <button
+                      type="button"
+                      onClick={() => setReportSelectOpen(true)}
+                      className={schoolSecondaryBtnCls}
+                      title="Choose which assessments appear on learner report cards"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>Report Items ({reportCardAssessments.length})</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setReportSelectOpen(true)}
+                    onClick={() => {
+                      setAppSettings(StorageService.getSettings());
+                      setPrinterModalOpen(true);
+                    }}
                     className={schoolSecondaryBtnCls}
-                    title="Choose which assessments appear on learner report cards"
+                    title="Connect Bluetooth, USB, Wi-Fi or LAN thermal printer"
                   >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Report Items ({reportCardAssessments.length})</span>
+                    <Printer className="w-3.5 h-3.5" />
+                    <span className="truncate max-w-[110px]">
+                      {connectedThermalPrinter ? connectedThermalPrinter.name : 'Printer'}
+                    </span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAppSettings(StorageService.getSettings());
-                    setPrinterModalOpen(true);
-                  }}
-                  className={schoolSecondaryBtnCls}
-                  title="Connect Bluetooth, USB, Wi-Fi or LAN thermal printer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span className="truncate max-w-[110px]">
-                    {connectedThermalPrinter ? connectedThermalPrinter.name : 'Printer'}
-                  </span>
-                </button>
-                <button type="button" onClick={() => void handleBulkReportsDownload('pdf')} className={`${schoolSecondaryBtnCls} flex-1`}>
-                  <Download className="w-3.5 h-3.5" />
-                  <span>All PDF</span>
-                </button>
-                <button type="button" onClick={() => void handleBulkReportsDownload('xlsx')} className={`${schoolPrimaryBtnCls} flex-1`}>
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>All Excel</span>
-                </button>
-              </div>
-            </>
-          )}
+                  <button type="button" onClick={() => void handleBulkReportsDownload('pdf')} className={`${schoolSecondaryBtnCls} flex-1`}>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>All PDF</span>
+                  </button>
+                  <button type="button" onClick={() => void handleBulkReportsDownload('xlsx')} className={`${schoolPrimaryBtnCls} flex-1`}>
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>All Excel</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
 
@@ -2043,121 +2651,301 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             )}
           </div>
 
-          {/* Assessments List */}
-          {scopedCustomForWeighting.length === 0 ? (
+          {/* Connected Report Filter Bar */}
+          <div className={`${schoolCardCls} flex flex-wrap items-center justify-between gap-2`}>
+            <div className="space-y-0.5 min-w-0">
+              <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                Filtered Records &amp; Report Visibility
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {filterTermName} · {activeYearLabel} · {selectedClassLabel} ·{' '}
+                {assessExamFilter === 'all'
+                  ? 'All Exam Types'
+                  : assessExamFilter.startsWith(LEGACY_PREFIX)
+                  ? assessExamFilter.slice(LEGACY_PREFIX.length)
+                  : assessExamFilter.startsWith(EXAM_TYPE_PREFIX)
+                  ? customExamTypes.find((et) => `${EXAM_TYPE_PREFIX}${et.id}` === assessExamFilter)?.name || 'Custom Exam'
+                  : customAssessments.find((a) => a.id === assessExamFilter)?.name || 'Selected Assessment'}{' '}
+                · {assessSubjectFilter === 'all' ? 'All Subjects' : assessSubjectFilter}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(selectedClassKey !== 'all' || assessExamFilter !== 'all' || assessSubjectFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedClassKey('all');
+                    setAssessExamFilter('all');
+                    setAssessSubjectFilter('all');
+                  }}
+                  className={schoolSecondaryBtnCls}
+                >
+                  Show All
+                </button>
+              )}
+              {adminPerms.edit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleBatchSetFilteredReportVisibility(true)}
+                    className={schoolSecondaryBtnCls}
+                    title="Mark all currently filtered assessments and exam types to appear on report cards"
+                  >
+                    <Eye className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
+                    <span>Show on Report</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBatchSetFilteredReportVisibility(false)}
+                    className={schoolSecondaryBtnCls}
+                    title="Hide all currently filtered assessments and exam types from report cards"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>Hide from Report</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Assessments & Recorded Exam Results List */}
+          {filteredCustomAssessments.length === 0 && filteredRecordedExamAssessments.length === 0 ? (
             <SchoolEmptyState
               icon={ClipboardList}
-              title="No Custom Assessments Yet"
-              description="Create coursework, assignments, homework, weekly/monthly tests, practicals, projects, mid-term, diagnostic, or end-of-term exams."
-              actionLabel={adminPerms.add ? 'Create First Assessment' : undefined}
-              onAction={openCreateAssessment}
+              title={
+                termCustomAssessments.length === 0 && filteredRecordedExamAssessments.length === 0
+                  ? 'No Custom Assessments Yet'
+                  : 'No Assessments Match These Filters'
+              }
+              description={
+                assessExamFilter !== 'all' || assessSubjectFilter !== 'all' || selectedClassKey !== 'all'
+                  ? 'No saved custom assessments or recorded marks match the selected class, exam type, and subject filter.'
+                  : 'Create coursework, assignments, homework, weekly/monthly tests, practicals, projects, mid-term, diagnostic, or end-of-term exams.'
+              }
+              actionLabel={
+                assessExamFilter !== 'all' || assessSubjectFilter !== 'all' || selectedClassKey !== 'all'
+                  ? 'Show All Assessments'
+                  : adminPerms.add
+                  ? 'Create First Assessment'
+                  : undefined
+              }
+              onAction={
+                assessExamFilter !== 'all' || assessSubjectFilter !== 'all' || selectedClassKey !== 'all'
+                  ? () => {
+                      setSelectedClassKey('all');
+                      setAssessExamFilter('all');
+                      setAssessSubjectFilter('all');
+                    }
+                  : openCreateAssessment
+              }
             />
           ) : (
             <div className="space-y-2.5">
-              {scopedCustomForWeighting.map((a) => (
-                <div key={a.id} className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3`}>
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{a.name}</h4>
-                      <SchoolBadge label={String(a.category)} tone="indigo" />
-                      <SchoolBadge
-                        label={
-                          activeContextHasCbc && a.scoringMode === 'ncdc_0_3'
-                            ? '0–3 NCDC Rubric'
-                            : `${a.maxMarks} marks`
-                        }
-                        tone={activeContextHasCbc && a.scoringMode === 'ncdc_0_3' ? 'cyan' : 'slate'}
-                      />
-                      {activeContextHasCbc && a.evidenceType && <SchoolBadge label={a.evidenceType} tone="blue" />}
-                      {a.isDiagnostic ? (
-                        <SchoolBadge label="Diagnostic · Excluded" tone="amber" />
-                      ) : !a.includeInFinal ? (
-                        <SchoolBadge label="Excluded from Final" tone="slate" />
-                      ) : (
-                        <SchoolBadge label={`Weight: ${a.contributionPercent}%`} tone="emerald" />
+              {filteredCustomAssessments.map((a) => {
+                const stats = getFilteredMarkStats(a);
+                return (
+                  <div key={a.id} className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3`}>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{a.name}</h4>
+                        <SchoolBadge label={String(a.category)} tone="indigo" />
+                        <SchoolBadge
+                          label={
+                            activeContextHasCbc && a.scoringMode === 'ncdc_0_3'
+                              ? '0–3 NCDC Rubric'
+                              : `${a.maxMarks} marks`
+                          }
+                          tone={activeContextHasCbc && a.scoringMode === 'ncdc_0_3' ? 'cyan' : 'slate'}
+                        />
+                        {activeContextHasCbc && a.evidenceType && <SchoolBadge label={a.evidenceType} tone="blue" />}
+                        {a.isDiagnostic ? (
+                          <SchoolBadge label="Diagnostic · Excluded" tone="amber" />
+                        ) : !a.includeInFinal ? (
+                          <SchoolBadge label="Excluded from Final" tone="slate" />
+                        ) : (
+                          <SchoolBadge label={`Weight: ${a.contributionPercent}%`} tone="emerald" />
+                        )}
+                        <SchoolBadge
+                          label={a.includeInReportCard ? 'On Report Card' : 'Hidden from Report'}
+                          tone={a.includeInReportCard ? 'blue' : 'slate'}
+                        />
+                        {stats.count > 0 && (
+                          <SchoolBadge
+                            label={`${stats.count} mark${stats.count === 1 ? '' : 's'}${stats.avgPercent !== null ? ` · Avg ${stats.avgPercent}%` : ''}`}
+                            tone="emerald"
+                          />
+                        )}
+                      </div>
+                      {activeContextHasCbc && (a.subjectTopic || a.topicCompetency || (a.learningOutcomes && a.learningOutcomes.length > 0)) && (
+                        <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
+                          {a.subjectTopic && (
+                            <>
+                              <strong>Topic:</strong> {a.subjectTopic}
+                            </>
+                          )}
+                          {a.subjectTopic && a.topicCompetency ? ' · ' : ''}
+                          {a.topicCompetency && (
+                            <>
+                              <strong>Competency:</strong> {a.topicCompetency}
+                            </>
+                          )}
+                          {a.learningOutcomes && a.learningOutcomes.length > 0 && (
+                            <>
+                              {(a.subjectTopic || a.topicCompetency) ? ' · ' : ''}
+                              <strong>{a.learningOutcomes.length} Learning Outcome{a.learningOutcomes.length === 1 ? '' : 's'}</strong>
+                            </>
+                          )}
+                        </p>
                       )}
-                      <SchoolBadge
-                        label={a.includeInReportCard ? 'On Report Card' : 'Hidden from Report'}
-                        tone={a.includeInReportCard ? 'blue' : 'slate'}
-                      />
-                    </div>
-                    {activeContextHasCbc && (a.subjectTopic || a.topicCompetency || (a.learningOutcomes && a.learningOutcomes.length > 0)) && (
-                      <p className="text-[11px] text-indigo-700 dark:text-indigo-300">
-                        {a.subjectTopic && (
-                          <>
-                            <strong>Topic:</strong> {a.subjectTopic}
-                          </>
-                        )}
-                        {a.subjectTopic && a.topicCompetency ? ' · ' : ''}
-                        {a.topicCompetency && (
-                          <>
-                            <strong>Competency:</strong> {a.topicCompetency}
-                          </>
-                        )}
-                        {a.learningOutcomes && a.learningOutcomes.length > 0 && (
-                          <>
-                            {(a.subjectTopic || a.topicCompetency) ? ' · ' : ''}
-                            <strong>{a.learningOutcomes.length} Learning Outcome{a.learningOutcomes.length === 1 ? '' : 's'}</strong>
-                          </>
-                        )}
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {a.academicYear} · {a.termName}
+                        {a.assessmentDate ? ` · ${a.assessmentDate}` : ''} · Classes:{' '}
+                        {a.allClasses ? 'All Classes' : a.classNames.join(', ') || 'Selected'} · Subjects:{' '}
+                        {a.allSubjects ? 'All Subjects' : a.subjectNames.join(', ') || 'Selected'}
                       </p>
-                    )}
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {a.academicYear} · {a.termName}
-                      {a.assessmentDate ? ` · ${a.assessmentDate}` : ''} · Classes:{' '}
-                      {a.allClasses ? 'All Classes' : a.classNames.join(', ') || 'Selected'} · Subjects:{' '}
-                      {a.allSubjects ? 'All Subjects' : a.subjectNames.join(', ') || 'Selected'}
-                    </p>
-                    {a.notes && <p className="text-[11px] text-slate-400 italic">{a.notes}</p>}
+                      {a.notes && <p className="text-[11px] text-slate-400 italic">{a.notes}</p>}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedAssessmentKey(a.id);
+                          setAssessExamFilter(a.id);
+                          if (assessSubjectFilter !== 'all') setSelectedSubject(assessSubjectFilter);
+                          setTab('entry');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                        title="Open this assessment in Enter Marks"
+                      >
+                        Enter Marks
+                      </button>
+                      {adminPerms.edit && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleIncludeInReportCard(a)}
+                          className={`p-2 rounded-lg transition cursor-pointer ${
+                            a.includeInReportCard
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                          title={
+                            a.includeInReportCard
+                              ? 'Shown on report cards — click to hide (keeps final calculations unchanged)'
+                              : 'Hidden from report cards — click to show (display only)'
+                          }
+                        >
+                          {a.includeInReportCard ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
+                      {adminPerms.edit && (
+                        <button
+                          type="button"
+                          onClick={() => openEditAssessment(a)}
+                          className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                          title="Edit Assessment"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {adminPerms.delete && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeleteTarget({
+                              id: a.id,
+                              label: `assessment "${a.name}"`,
+                              title: 'Delete Assessment?',
+                            })
+                          }
+                          className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
+                          title="Delete Assessment"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {adminPerms.edit && (
+                );
+              })}
+
+              {filteredRecordedExamAssessments.map((a) => {
+                const stats = getFilteredMarkStats(a);
+                const entryTargetKey =
+                  a.isCustomExamType && a.customExamTypeId
+                    ? `${EXAM_TYPE_PREFIX}${a.customExamTypeId}`
+                    : `${LEGACY_PREFIX}${a.legacyExamType || a.name}`;
+                return (
+                  <div key={a.id} className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3`}>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{a.name}</h4>
+                        <SchoolBadge
+                          label={a.isCustomExamType ? 'Custom Exam Type' : 'Standard Exam Type'}
+                          tone={a.isCustomExamType ? 'indigo' : 'cyan'}
+                        />
+                        <SchoolBadge label={`${a.maxMarks} marks`} tone="slate" />
+                        <SchoolBadge
+                          label={a.includeInFinal ? 'In Final' : 'Excluded'}
+                          tone={a.includeInFinal ? 'emerald' : 'amber'}
+                        />
+                        <SchoolBadge
+                          label={a.includeInReportCard ? 'On Report Card' : 'Hidden from Report'}
+                          tone={a.includeInReportCard ? 'blue' : 'slate'}
+                        />
+                        <SchoolBadge
+                          label={`${stats.count} mark${stats.count === 1 ? '' : 's'}${stats.avgPercent !== null ? ` · Avg ${stats.avgPercent}%` : ''}`}
+                          tone="emerald"
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {a.academicYear || activeYearLabel} · {a.termName} · Class: {selectedClassLabel} · Subject:{' '}
+                        {assessSubjectFilter === 'all' ? 'All Subjects' : assessSubjectFilter}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleToggleIncludeInReportCard(a)}
-                        className={`p-2 rounded-lg transition cursor-pointer ${
-                          a.includeInReportCard
-                            ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
-                        }`}
-                        title={
-                          a.includeInReportCard
-                            ? 'Shown on report cards — click to hide (keeps final calculations unchanged)'
-                            : 'Hidden from report cards — click to show (display only)'
-                        }
+                        onClick={() => {
+                          setSelectedAssessmentKey(entryTargetKey);
+                          setAssessExamFilter(entryTargetKey);
+                          if (assessSubjectFilter !== 'all') setSelectedSubject(assessSubjectFilter);
+                          setTab('entry');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                        title="Edit or add marks for this exam type in Enter Marks"
                       >
-                        {a.includeInReportCard ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        Enter Marks
                       </button>
-                    )}
-                    {adminPerms.edit && (
                       <button
                         type="button"
-                        onClick={() => openEditAssessment(a)}
-                        className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-                        title="Edit Assessment"
+                        onClick={() => setTab('reports')}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                        title="View these results on Reports & Cards"
                       >
-                        <Pencil className="w-3.5 h-3.5" />
+                        Reports
                       </button>
-                    )}
-                    {adminPerms.delete && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDeleteTarget({
-                            id: a.id,
-                            label: `assessment "${a.name}"`,
-                            title: 'Delete Assessment?',
-                          })
-                        }
-                        className="p-2 rounded-lg bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 cursor-pointer"
-                        title="Delete Assessment"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                      {adminPerms.edit && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleIncludeInReportCard(a)}
+                          className={`p-2 rounded-lg transition cursor-pointer ${
+                            a.includeInReportCard
+                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
+                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                          }`}
+                          title={
+                            a.includeInReportCard
+                              ? 'Shown on report cards — click to hide'
+                              : 'Hidden from report cards — click to show'
+                          }
+                        >
+                          {a.includeInReportCard ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -2170,39 +2958,123 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   <span>Examination Types</span>
                 </h4>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Manage custom examination types (e.g., Mock, Weekly Test, Pre-Mock). They appear automatically in the Enter Marks dropdown. Standard types remain unchanged.
+                  Connected with Enter Marks and Reports. Toggle visibility to control which examination types appear on learner report cards.
                 </p>
               </div>
-              {(adminPerms.add || adminPerms.edit) && (
-                <button type="button" onClick={openCreateExamType} className={schoolPrimaryBtnCls}>
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Exam Type</span>
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                Standard Examination Types (Unchanged)
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {LEGACY_EXAM_TYPES.map((stdType) => (
-                  <SchoolBadge key={stdType} label={`${stdType} · 100m`} tone="cyan" />
-                ))}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {assessExamFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setAssessExamFilter('all')}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    Show All Types
+                  </button>
+                )}
+                {(adminPerms.add || adminPerms.edit) && (
+                  <button type="button" onClick={openCreateExamType} className={schoolPrimaryBtnCls}>
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Exam Type</span>
+                  </button>
+                )}
               </div>
             </div>
+
+            {filteredLegacyExamTypes.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
+                  Standard Examination Types
+                </p>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredLegacyExamTypes.map((stdType) => {
+                    const isOnReport = resolveLegacyReportFlag(stdType);
+                    const stats = getFilteredMarkStats({
+                      id: `${LEGACY_PREFIX}${stdType.toLowerCase()}`,
+                      name: stdType,
+                      category: stdType,
+                      academicYear: selectedYear === 'all' ? defaultTermYear : selectedYear,
+                      termId: effectiveTermId,
+                      termName: effectiveTermName,
+                      allClasses: true,
+                      classIds: [],
+                      classNames: [],
+                      allSubjects: true,
+                      subjectNames: [],
+                      maxMarks: 100,
+                      assessmentDate: '',
+                      contributionPercent: 0,
+                      includeInFinal: stdType.toLowerCase() !== 'diagnostic',
+                      includeInReportCard: isOnReport,
+                      isDiagnostic: stdType.toLowerCase() === 'diagnostic',
+                      isLegacyVirtual: true,
+                      legacyExamType: stdType,
+                    });
+                    return (
+                      <div key={stdType} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-extrabold text-slate-900 dark:text-white">{stdType}</span>
+                          <SchoolBadge label="100m" tone="cyan" />
+                          <SchoolBadge
+                            label={isOnReport ? 'On Report' : 'Hidden'}
+                            tone={isOnReport ? 'blue' : 'slate'}
+                          />
+                          {stats.count > 0 && (
+                            <SchoolBadge
+                              label={`${stats.count} mark${stats.count === 1 ? '' : 's'}`}
+                              tone="emerald"
+                            />
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const key = `${LEGACY_PREFIX}${stdType}`;
+                              setSelectedAssessmentKey(key);
+                              setAssessExamFilter(key);
+                              if (assessSubjectFilter !== 'all') setSelectedSubject(assessSubjectFilter);
+                              setTab('entry');
+                            }}
+                            className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[10.5px] font-bold hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            Select
+                          </button>
+                          {adminPerms.edit && (
+                            <button
+                              type="button"
+                              onClick={() => handleToggleLegacyExamReportCard(stdType)}
+                              className={`p-2 rounded-lg transition cursor-pointer ${
+                                isOnReport
+                                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                              title={isOnReport ? 'Shown on report cards — click to hide' : 'Hidden from report cards — click to show'}
+                            >
+                              {isOnReport ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
               <p className="text-[10.5px] font-bold uppercase tracking-wide text-slate-500">
-                Custom Examination Types ({customExamTypes.length})
+                Custom Examination Types ({filteredCustomExamTypes.length}
+                {filteredCustomExamTypes.length !== customExamTypes.length ? ` of ${customExamTypes.length}` : ''})
               </p>
-              {customExamTypes.length === 0 ? (
+              {filteredCustomExamTypes.length === 0 ? (
                 <p className="text-[11px] text-slate-400 py-2">
-                  No custom examination types yet. Add Mock Examination, Weekly Test, Monthly Test, or Pre-Mock Examination above.
+                  {customExamTypes.length === 0
+                    ? 'No custom examination types yet. Add Mock Examination, Weekly Test, Monthly Test, or Pre-Mock Examination above.'
+                    : 'No custom examination types match the active Class, Exam Type, or Subject filters.'}
                 </p>
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {customExamTypes.map((et) => (
+                  {filteredCustomExamTypes.map((et) => (
                     <div key={et.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -2225,8 +3097,40 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                         {et.notes && <p className="text-[10.5px] text-slate-400 italic">{et.notes}</p>}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {et.isActive && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const key = `${EXAM_TYPE_PREFIX}${et.id}`;
+                              setSelectedAssessmentKey(key);
+                              setAssessExamFilter(key);
+                              if (assessSubjectFilter !== 'all') setSelectedSubject(assessSubjectFilter);
+                              setTab('entry');
+                            }}
+                            className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px] font-bold hover:bg-emerald-100 cursor-pointer"
+                            title="Open this exam type in Enter Marks"
+                          >
+                            Enter Marks
+                          </button>
+                        )}
                         {adminPerms.edit && (
                           <>
+                            <button
+                              type="button"
+                              onClick={() => handleToggleCustomExamTypeReportCard(et)}
+                              className={`p-2 rounded-lg transition cursor-pointer ${
+                                et.includeInReportCard
+                                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                              title={
+                                et.includeInReportCard
+                                  ? 'Shown on report cards — click to hide'
+                                  : 'Hidden from report cards — click to show'
+                              }
+                            >
+                              {et.includeInReportCard ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleToggleExamTypeActive(et)}
@@ -2292,7 +3196,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     {selectedClassLabel} · {isAllSubjectsView ? 'All Subjects' : consolidatedSubject}
                   </h4>
                   <p className="text-[11px] text-slate-500">
-                    {activeYearLabel} · {effectiveTermName} ·{' '}
+                    {activeYearLabel} · {filterTermName} ·{' '}
                     {weighting.weightedEnabled ? 'Weighted Final Calculation' : 'Equal Average Calculation'}
                     {!isAllSubjectsView ? ' · (Diag) = excluded from final mark' : ''}
                   </p>
@@ -2466,6 +3370,23 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       {/* ==================== TAB 4: REPORTS & CARDS ==================== */}
       {tab === 'reports' && (
         <div className="space-y-2.5">
+          {reportMode !== 'consolidated' && (
+            <div className={`${schoolCardCls} flex flex-wrap items-center justify-between gap-2`}>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                <strong>{reportCardAssessments.length}</strong> assessment/exam item
+                {reportCardAssessments.length === 1 ? '' : 's'} enabled for report cards in{' '}
+                <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
+              </p>
+              <button
+                type="button"
+                onClick={() => setTab('assessments')}
+                className={schoolSecondaryBtnCls}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Filter on Assessments</span>
+              </button>
+            </div>
+          )}
           {reportMode === 'consolidated' ? (
             <div className={`${schoolCardCls} space-y-2.5 text-center py-6`}>
               <FileSpreadsheet className="w-8 h-8 text-[#0E6A33] dark:text-emerald-400 mx-auto" />
@@ -2547,7 +3468,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       </p>
                     ) : (
                       <p className="text-[11px] text-slate-400">
-                        No marks recorded for {effectiveTermName} ({activeYearLabel}).
+                        No marks recorded for {filterTermName} ({activeYearLabel}).
                       </p>
                     )}
                   </div>
@@ -3344,11 +4265,24 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           </div>
 
           <div className="flex gap-2 pt-1">
-            <button type="button" onClick={() => setAssessModalOpen(false)} className={`${schoolSecondaryBtnCls} flex-1`}>
+            <button
+              type="button"
+              disabled={isSavingAssessment}
+              onClick={() => setAssessModalOpen(false)}
+              className={`${schoolSecondaryBtnCls} flex-1 disabled:opacity-50`}
+            >
               Cancel
             </button>
-            <button type="submit" className={`${schoolPrimaryBtnCls} flex-1`}>
-              {editingAssessId ? 'Update Assessment' : 'Create Assessment'}
+            <button
+              type="submit"
+              disabled={isSavingAssessment}
+              className={`${schoolPrimaryBtnCls} flex-1 disabled:opacity-60`}
+            >
+              {isSavingAssessment
+                ? 'Saving to Cloudflare...'
+                : editingAssessId
+                ? 'Update Assessment'
+                : 'Create Assessment'}
             </button>
           </div>
         </form>
@@ -3702,7 +4636,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 ? 'Competency-Based Report Card'
                 : 'Final Term Report Card'
             }
-            subtitle={reportRow ? `${reportRow.student.title} · ${effectiveTermName} · ${activeYearLabel}` : ''}
+            subtitle={reportRow ? `${reportRow.student.title} · ${filterTermName} · ${activeYearLabel}` : ''}
             maxWidthClass="max-w-2xl"
             allowPrint
             onClose={() => setReportStudentId(null)}
@@ -3728,7 +4662,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
                   <div className="grid grid-cols-2 gap-1.5 text-[11px]">
                     <div><span className="text-slate-400">Learner:</span> <strong>{reportRow.student.title}</strong></div>
-                    <div className="text-right"><span className="text-slate-400">Term:</span> <strong>{effectiveTermName}</strong></div>
+                    <div className="text-right"><span className="text-slate-400">Term:</span> <strong>{filterTermName}</strong></div>
                     <div><span className="text-slate-400">Class:</span> <strong>{reportRow.student.subtitle || '—'}</strong></div>
                     <div className="text-right"><span className="text-slate-400">Year:</span> <strong>{activeYearLabel}</strong></div>
                     <div><span className="text-slate-400">ID:</span> <strong>{reportRow.student.codeOrRef || '—'}</strong></div>
@@ -4024,7 +4958,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     row: reportRow,
                     totalRanked: totalRankedStudents,
                     business,
-                    termName: effectiveTermName,
+                    termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     weightedMode: weighting.weightedEnabled,
                     reportCardAssessments,
@@ -4047,7 +4981,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       row: reportRow,
                       totalRanked: totalRankedStudents,
                       business,
-                      termName: effectiveTermName,
+                      termName: filterTermName,
                       academicYear: selectedYear === 'all' ? '' : selectedYear,
                       weightedMode: weighting.weightedEnabled,
                       reportCardAssessments,
@@ -4079,7 +5013,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   const res = await downloadReportCardsPdf({
                     rows: [reportRow],
                     business,
-                    termName: effectiveTermName,
+                    termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     weightedMode: weighting.weightedEnabled,
                     filenameSuffix: reportRow.student.title,
@@ -4097,7 +5031,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 onClick={async () => {
                   const res = await downloadReportCardsExcel({
                     rows: [reportRow],
-                    termName: effectiveTermName,
+                    termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     filenameSuffix: reportRow.student.title,
                     reportCardAssessments,
@@ -4124,7 +5058,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             ? 'Internal CBC Progress Report'
             : 'Individual Assessment Report'
         }
-        subtitle={individualRow ? `${individualRow.student.title} · ${effectiveTermName} · ${activeYearLabel}` : ''}
+        subtitle={individualRow ? `${individualRow.student.title} · ${filterTermName} · ${activeYearLabel}` : ''}
         maxWidthClass="max-w-2xl"
         onClose={() => setIndividualStudentId(null)}
       >
@@ -4149,7 +5083,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   ) ? (
                     <tr>
                       <td colSpan={5} className="px-3 py-6 text-center text-xs text-slate-500">
-                        No assessments recorded for this learner in {effectiveTermName} ({activeYearLabel}).
+                        No assessments recorded for this learner in {filterTermName} ({activeYearLabel}).
                       </td>
                     </tr>
                   ) : (
@@ -4289,7 +5223,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     rows: [individualRow],
                     assessments: termAllAssessments,
                     business,
-                    termName: effectiveTermName,
+                    termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     filenameSuffix: individualRow.student.title,
                   });
@@ -4306,7 +5240,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   const res = await downloadIndividualAssessmentsExcel({
                     rows: [individualRow],
                     assessments: termAllAssessments,
-                    termName: effectiveTermName,
+                    termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     filenameSuffix: individualRow.student.title,
                   });
@@ -4465,7 +5399,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       <SchoolModal
         open={reportSelectOpen}
         title="Select Assessments for Report Cards"
-        subtitle={`${effectiveTermName} · ${activeYearLabel} · Display only (does not affect final calculations)`}
+        subtitle={`${filterTermName} · ${activeYearLabel} · Display only (does not affect final calculations)`}
         maxWidthClass="max-w-xl"
         onClose={() => setReportSelectOpen(false)}
       >
@@ -4476,7 +5410,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
           {termAllAssessments.length === 0 ? (
             <p className="text-xs text-slate-500 text-center py-6">
-              No assessments or saved marks found for {effectiveTermName} ({activeYearLabel}).
+              No assessments or saved marks found for {filterTermName} ({activeYearLabel}).
             </p>
           ) : (
             <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
@@ -4552,6 +5486,31 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         onClose={() => setExamTypeModalOpen(false)}
       >
         <div className="space-y-3">
+          {!editingExamTypeId && (
+            <div className="space-y-1.5">
+              <label className={schoolLabelCls}>Quick Presets (or type your own below)</label>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK_CUSTOM_EXAM_PRESETS.map((preset) => {
+                  const selected = etName.trim().toLowerCase() === preset.toLowerCase();
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setEtName(preset)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                        selected
+                          ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#0E6A33]/60'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="sm:col-span-2">
               <label className={schoolLabelCls}>Examination Type Name</label>
@@ -4559,7 +5518,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                 type="text"
                 value={etName}
                 onChange={(e) => setEtName(e.target.value)}
-                placeholder="e.g., Mock Examination, Weekly Test, Pre-Mock"
+                placeholder="e.g., Weekly Test, Monthly Test, Mock Examination"
                 className={schoolInputCls}
               />
             </div>
@@ -4755,14 +5714,22 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         onCancel={() => setDeleteTarget(null)}
         onConfirm={() => {
           if (!deleteTarget) return;
-          deleteSchoolRecord(deleteTarget.id, {
+          const deletedId = deleteTarget.id;
+          deleteSchoolRecord(deletedId, {
             module: 'Marks & Grading',
             action: 'deleted',
             summary: `Deleted ${deleteTarget.label}`,
           });
+          if (selectedAssessmentKey === deletedId || selectedAssessmentKey === `${EXAM_TYPE_PREFIX}${deletedId}`) {
+            setSelectedAssessmentKey(`${LEGACY_PREFIX}${LEGACY_EXAM_TYPES[0]}`);
+          }
+          if (assessExamFilter === deletedId || assessExamFilter === `${EXAM_TYPE_PREFIX}${deletedId}`) {
+            setAssessExamFilter('all');
+          }
           setDeleteTarget(null);
           showToast('Deleted.');
           reload();
+          void syncSchoolMarksToCloud();
         }}
       />
     </div>

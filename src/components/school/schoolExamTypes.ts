@@ -435,7 +435,8 @@ export function countExamQuestions(paper: Pick<ExamPaperData, 'sections'>): numb
 }
 
 export function resolveMarksExamType(examCategory: string, explicit?: string): string {
-  if (explicit && (MARKS_EXAM_TYPES as readonly string[]).includes(explicit)) return explicit;
+  const cleanExplicit = typeof explicit === 'string' ? explicit.trim() : '';
+  if (cleanExplicit && cleanExplicit !== '__add_custom_exam_type__') return cleanExplicit;
   const lower = examCategory.toLowerCase();
   if (lower.includes('beginning')) return 'Beginning of Term';
   if (lower.includes('mid')) return 'Mid-Term';

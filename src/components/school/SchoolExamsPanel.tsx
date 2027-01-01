@@ -86,7 +86,9 @@ import { ExamPaperPreviewModal } from './ExamPaperPreviewModal';
 import { ExamQuestionEditorModal } from './ExamQuestionEditorModal';
 import { downloadExamPaperPdf } from './schoolExamPdf';
 import {
+  LEGACY_EXAM_TYPES,
   inferEducationLevel,
+  parseCustomExamType,
   parseWeightingConfig,
   resolveGrade,
   resolveScaleForClassOrLevel,
@@ -195,6 +197,14 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
   const weightingRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_WEIGHTING), [tick]);
   const weighting = useMemo(() => parseWeightingConfig(weightingRecords), [weightingRecords]);
   const markEntries = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ENTRIES), [tick]);
+  const examTypeRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.MK_EXAM_TYPES), [tick]);
+  const activeCustomExamTypes = useMemo(
+    () => examTypeRecords.map(parseCustomExamType).filter((et) => et.isActive),
+    [examTypeRecords]
+  );
+  const [customExamTypeModalOpen, setCustomExamTypeModalOpen] = useState(false);
+  const [customExamTypeName, setCustomExamTypeName] = useState('');
+  const [customExamTypeMaxMarks, setCustomExamTypeMaxMarks] = useState('100');
 
   const rawPaperRecords = useMemo(() => getSchoolRecords(SCHOOL_SECTION_KEYS.EX_PAPERS), [tick]);
   const rawBankRecords = useMemo(
@@ -1097,6 +1107,10 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
                 activeMarksPaper.subject.toLowerCase()))
       );
 
+      const matchedCustomExamType = activeCustomExamTypes.find(
+        (et) => et.name.trim().toLowerCase() === examType.trim().toLowerCase()
+      );
+
       saveSchoolRecord({
         id: existing?.id || makeSchoolRecordId('mark'),
         sectionKey: SCHOOL_SECTION_KEYS.MK_ENTRIES,
@@ -1111,6 +1125,9 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
           termId,
           termName,
           examType,
+          examTypeId: matchedCustomExamType?.id || undefined,
+          includeInFinal: matchedCustomExamType ? matchedCustomExamType.includeInFinal : true,
+          includeInReportCard: matchedCustomExamType ? matchedCustomExamType.includeInReportCard : undefined,
           subject: activeMarksPaper.subject,
           grade: scale.numericOnly ? `${pct}/100` : band.grade,
           points: usesPts ? band.points : undefined,
@@ -1518,19 +1535,60 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
               </div>
               <div>
                 <label className={schoolLabelCls}>Marks &amp; Grading Category</label>
-                <select
-                  value={draftPaper.linkedExamType || resolveMarksExamType(draftPaper.examCategory)}
-                  onChange={(e) =>
-                    setDraftPaper((prev) => ({ ...prev, linkedExamType: e.target.value }))
-                  }
-                  className={schoolInputCls}
-                >
-                  {MARKS_EXAM_TYPES.map((mt) => (
-                    <option key={mt} value={mt}>
-                      {mt}
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={draftPaper.linkedExamType || resolveMarksExamType(draftPaper.examCategory)}
+                    onChange={(e) => {
+                      if (e.target.value === '__add_custom_exam_type__') {
+                        setCustomExamTypeName('');
+                        setCustomExamTypeMaxMarks('100');
+                        setCustomExamTypeModalOpen(true);
+                        return;
+                      }
+                      setDraftPaper((prev) => ({ ...prev, linkedExamType: e.target.value }));
+                    }}
+                    className={`${schoolInputCls} flex-1 min-w-0`}
+                  >
+                    {activeCustomExamTypes.length > 0 && (
+                      <optgroup label="Custom Examination Types">
+                        {activeCustomExamTypes.map((et) => (
+                          <option key={et.id} value={et.name}>
+                            {et.name} ({et.maxMarks}m)
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Standard Exam Types">
+                      {MARKS_EXAM_TYPES.map((mt) => (
+                        <option key={mt} value={mt}>
+                          {mt}
+                        </option>
+                      ))}
+                    </optgroup>
+                    {(adminPerms.add || adminPerms.edit) && (
+                      <optgroup label="Custom">
+                        <option value="__add_custom_exam_type__">
+                          + Add Custom Exam Type...
+                        </option>
+                      </optgroup>
+                    )}
+                  </select>
+                  {(adminPerms.add || adminPerms.edit) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomExamTypeName('');
+                        setCustomExamTypeMaxMarks('100');
+                        setCustomExamTypeModalOpen(true);
+                      }}
+                      className={`${schoolSecondaryBtnCls} shrink-0 whitespace-nowrap`}
+                      title="Add a custom exam type (e.g. Weekly Test, Monthly Test)"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
+                      <span>Add Custom</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -3044,6 +3102,126 @@ export const SchoolExamsPanel: React.FC<SchoolExamsPanelProps> = ({
         onClose={() => setPreviewPaper(null)}
         showToast={showToast}
       />
+
+      {/* Add Custom Exam Type Modal */}
+      <SchoolModal
+        open={customExamTypeModalOpen}
+        title="Add Custom Exam Type"
+        subtitle="Available immediately in Tests & Exams and Enter Marks"
+        maxWidthClass="max-w-md"
+        onClose={() => setCustomExamTypeModalOpen(false)}
+      >
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <label className={schoolLabelCls}>Quick Presets (or type your own below)</label>
+            <div className="flex flex-wrap gap-1.5">
+              {['Weekly Test', 'Monthly Test', 'Pre-Mock', 'Mock Examination', 'Practical Test'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCustomExamTypeName(preset)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold transition cursor-pointer ${
+                    customExamTypeName.trim().toLowerCase() === preset.toLowerCase()
+                      ? 'bg-[#0E6A33] text-white border-[#0E6A33]'
+                      : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="sm:col-span-2">
+              <label className={schoolLabelCls}>Exam Type Name *</label>
+              <input
+                type="text"
+                value={customExamTypeName}
+                onChange={(e) => setCustomExamTypeName(e.target.value)}
+                placeholder="e.g. Weekly Test, Monthly Test"
+                className={schoolInputCls}
+              />
+            </div>
+            <div>
+              <label className={schoolLabelCls}>Max Marks</label>
+              <input
+                type="number"
+                min={1}
+                step="any"
+                value={customExamTypeMaxMarks}
+                onChange={(e) => setCustomExamTypeMaxMarks(e.target.value)}
+                placeholder="100"
+                className={schoolInputCls}
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setCustomExamTypeModalOpen(false)}
+              className={schoolSecondaryBtnCls}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const cleanName = customExamTypeName.trim();
+                if (!cleanName) {
+                  showToast('Enter an exam type name.');
+                  return;
+                }
+                if (LEGACY_EXAM_TYPES.some((std) => std.toLowerCase() === cleanName.toLowerCase())) {
+                  showToast(`"${cleanName}" is already a standard exam type.`);
+                  return;
+                }
+                const maxVal = Math.max(1, Number(customExamTypeMaxMarks) || 100);
+                saveSchoolRecord(
+                  {
+                    id: makeSchoolRecordId('mket'),
+                    sectionKey: SCHOOL_SECTION_KEYS.MK_EXAM_TYPES,
+                    title: cleanName,
+                    subtitle: `Max ${maxVal}`,
+                    category: 'Custom Exam Type',
+                    amount: maxVal,
+                    status: 'Active',
+                    schoolMeta: {
+                      maxMarks: maxVal,
+                      allClasses: true,
+                      classIds: [],
+                      classNames: [],
+                      allSubjects: true,
+                      subjectNames: [],
+                      includeInFinal: true,
+                      includeInReportCard: true,
+                      isActive: true,
+                    },
+                  },
+                  {
+                    module: 'Marks & Grading',
+                    action: 'added',
+                    summary: `Created custom exam type "${cleanName}" (Max ${maxVal})`,
+                  }
+                );
+                setDraftPaper((prev) => ({
+                  ...prev,
+                  linkedExamType: cleanName,
+                  examCategory: 'Custom',
+                }));
+                setCustomExamTypeModalOpen(false);
+                showToast(`Created custom exam type "${cleanName}".`);
+                reload();
+              }}
+              className={schoolPrimaryBtnCls}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>Save &amp; Select</span>
+            </button>
+          </div>
+        </div>
+      </SchoolModal>
 
       {/* Delete Confirmation */}
       <ConfirmActionModal

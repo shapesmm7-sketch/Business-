@@ -374,13 +374,13 @@ export function getSchoolMoneyTransactions(): MoneyTransaction[] {
   return StorageService.getMoneyTransactions();
 }
 
-export function saveSchoolRecord(
+export function saveSchoolRecordWithStatus(
   record: Omit<SectorRecord, 'businessType' | 'createdAt' | 'updatedAt'> & {
     createdAt?: string;
     updatedAt?: string;
   },
   logMeta?: { module: string; action: ActivityLogAction; summary: string }
-): SectorRecord {
+): { ok: boolean; record: SectorRecord } {
   const now = new Date().toISOString();
   const full: SectorRecord = {
     ...record,
@@ -388,14 +388,25 @@ export function saveSchoolRecord(
     createdAt: record.createdAt || now,
     updatedAt: now,
   };
-  StorageService.saveSectorRecord(full);
+  const ok = StorageService.saveSectorRecord(full);
   if (logMeta) {
     StorageService.logActivity(logMeta);
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
   }
-  return full;
+  return { ok, record: full };
+}
+
+export function saveSchoolRecord(
+  record: Omit<SectorRecord, 'businessType' | 'createdAt' | 'updatedAt'> & {
+    createdAt?: string;
+    updatedAt?: string;
+  },
+  logMeta?: { module: string; action: ActivityLogAction; summary: string }
+): SectorRecord {
+  return saveSchoolRecordWithStatus(record, logMeta).record;
 }
 
 export function deleteSchoolRecord(
@@ -403,13 +414,12 @@ export function deleteSchoolRecord(
   logMeta?: { module: string; action: ActivityLogAction; summary: string }
 ): boolean {
   const ok = StorageService.deleteSectorRecord(id);
-  if (ok) {
-    if (logMeta) {
-      StorageService.logActivity(logMeta);
-    }
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
-    }
+  if (logMeta) {
+    StorageService.logActivity(logMeta);
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('brivu_more_features_changed'));
+    window.dispatchEvent(new CustomEvent('brivu_sector_records_changed'));
   }
   return ok;
 }

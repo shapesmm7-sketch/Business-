@@ -1939,6 +1939,7 @@ export interface AppBackupData {
   roomsQrItems?: RoomQrItem[];
   deletedRoomIds?: string[];
   sectorRecords?: SectorRecord[];
+  deletedSectorRecordIds?: string[];
   guestVisits?: GuestVisit[];
   guestRoomAssignments?: GuestRoomAssignment[];
   guestAmenities?: GuestAmenityRequest[];

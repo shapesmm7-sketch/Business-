@@ -7045,9 +7045,12 @@ export async function handleHospitalityApiRequest(
     if (allowed.expense || allowed.report) {
       pagesData.inventoryExpenses = Array.isArray(backup.inventoryExpenses) ? backup.inventoryExpenses : [];
     }
+    if (allowed.debts || allowed.report || allowed.services || allowed.sectorWorkspace || actor.isOwner || actor.isAssignedAdmin) {
+      pagesData.schoolTerms = Array.isArray(backup.schoolTerms) ? backup.schoolTerms : [];
+      pagesData.schoolTermArchives = Array.isArray(backup.schoolTermArchives) ? backup.schoolTermArchives : [];
+    }
     if (allowed.debts || allowed.report || allowed.services) {
       pagesData.inventoryDebts = Array.isArray(backup.inventoryDebts) ? backup.inventoryDebts : [];
-      pagesData.schoolTerms = Array.isArray(backup.schoolTerms) ? backup.schoolTerms : [];
     }
     if (allowed.shoppingList) {
       pagesData.shoppingListItems = Array.isArray(backup.shoppingListItems) ? backup.shoppingListItems : [];
@@ -7077,8 +7080,12 @@ export async function handleHospitalityApiRequest(
         pagesData.guestRequests = Array.isArray(backup.guestRequests) ? backup.guestRequests : [];
       }
     }
-    if (allowed.sectorWorkspace) {
-      pagesData.sectorRecords = Array.isArray(backup.sectorRecords) ? backup.sectorRecords : [];
+    if (allowed.sectorWorkspace || allowed.services || actor.isOwner || actor.isAssignedAdmin) {
+      const delSecSet = toDelSet(backup.deletedSectorRecordIds);
+      pagesData.deletedSectorRecordIds = Array.from(delSecSet);
+      pagesData.sectorRecords = (Array.isArray(backup.sectorRecords) ? backup.sectorRecords : []).filter(
+        (r: any) => r?.id && !delSecSet.has(String(r.id).trim().toLowerCase())
+      );
     }
     if (allowed.workers) {
       pagesData.staffAttendance = Array.isArray(backup.staffAttendance) ? backup.staffAttendance : [];
@@ -7326,8 +7333,23 @@ export async function handleHospitalityApiRequest(
         allowDelete: hasActorPerm(actor, 'deleteDebts'),
       });
     }
-    if (Array.isArray(incoming.schoolTerms) && allowed.debts && hasActorPerm(actor, 'manageDebts')) {
+    if (
+      Array.isArray(incoming.schoolTerms) &&
+      ((allowed.debts && hasActorPerm(actor, 'manageDebts')) ||
+        ((allowed.sectorWorkspace || allowed.services) && hasActorPerm(actor, 'manageSectorRecords')) ||
+        actor.isOwner ||
+        actor.isAssignedAdmin)
+    ) {
       backup.schoolTerms = incoming.schoolTerms;
+    }
+    if (
+      Array.isArray(incoming.schoolTermArchives) &&
+      ((allowed.debts && hasActorPerm(actor, 'manageDebts')) ||
+        ((allowed.sectorWorkspace || allowed.services) && hasActorPerm(actor, 'manageSectorRecords')) ||
+        actor.isOwner ||
+        actor.isAssignedAdmin)
+    ) {
+      backup.schoolTermArchives = incoming.schoolTermArchives;
     }
     if (Array.isArray(incoming.shoppingListItems) && allowed.shoppingList) {
       backup.shoppingListItems = reconcileAuthorizedArray(backup.shoppingListItems, incoming.shoppingListItems, {
@@ -7447,12 +7469,43 @@ export async function handleHospitalityApiRequest(
         allowDelete: hasActorPerm(actor, 'deleteGuests'),
       });
     }
-    if (Array.isArray(incoming.sectorRecords) && allowed.sectorWorkspace) {
-      backup.sectorRecords = reconcileAuthorizedArray(backup.sectorRecords, incoming.sectorRecords, {
-        allowAdd: hasActorPerm(actor, 'manageSectorRecords'),
-        allowEdit: hasActorPerm(actor, 'manageSectorRecords'),
-        allowDelete: hasActorPerm(actor, 'deleteSectorRecords'),
-      });
+    const canAccessSectorSync = Boolean(allowed.sectorWorkspace || allowed.services || actor.isOwner || actor.isAssignedAdmin);
+    if (Array.isArray(incoming.deletedSectorRecordIds) && canAccessSectorSync && hasActorPerm(actor, 'deleteSectorRecords')) {
+      backup.deletedSectorRecordIds = mergeTombstones(backup.deletedSectorRecordIds, incoming.deletedSectorRecordIds);
+    }
+    if (Array.isArray(incoming.sectorRecords) && canAccessSectorSync) {
+      const delSecSet = new Set(
+        Array.isArray(backup.deletedSectorRecordIds)
+          ? backup.deletedSectorRecordIds.map((x: any) => String(x || '').trim().toLowerCase())
+          : []
+      );
+      const canAddSec = hasActorPerm(actor, 'manageSectorRecords');
+      const canEditSec = hasActorPerm(actor, 'manageSectorRecords');
+      const existingSec = Array.isArray(backup.sectorRecords) ? backup.sectorRecords : [];
+      const secMap = new Map<string, any>();
+      for (const item of existingSec) {
+        if (item?.id && !delSecSet.has(String(item.id).trim().toLowerCase())) {
+          secMap.set(String(item.id), item);
+        }
+      }
+      for (const inc of incoming.sectorRecords) {
+        if (!inc || typeof inc !== 'object' || !inc.id) continue;
+        const sid = String(inc.id);
+        if (delSecSet.has(sid.trim().toLowerCase())) continue;
+        const prev = secMap.get(sid);
+        if (prev) {
+          if (canEditSec) {
+            const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+            const incTs = new Date(inc.updatedAt || inc.createdAt || 0).getTime() || 0;
+            if (incTs >= prevTs) {
+              secMap.set(sid, inc);
+            }
+          }
+        } else if (canAddSec) {
+          secMap.set(sid, inc);
+        }
+      }
+      backup.sectorRecords = Array.from(secMap.values());
     }
     if (allowed.workers) {
       const canManageWorkers = hasActorPerm(actor, 'manageWorkers');

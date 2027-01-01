@@ -2019,6 +2019,10 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.deletedFacilityUsageIds) && backup.deletedFacilityUsageIds.length > 0) return true;
   if (Array.isArray(backup.deletedAdminMemberIds) && backup.deletedAdminMemberIds.length > 0) return true;
   if (Array.isArray(backup.deletedAdminRoleIds) && backup.deletedAdminRoleIds.length > 0) return true;
+  if (Array.isArray(backup.sectorRecords) && backup.sectorRecords.length > 0) return true;
+  if (Array.isArray(backup.deletedSectorRecordIds) && backup.deletedSectorRecordIds.length > 0) return true;
+  if (Array.isArray(backup.schoolTerms) && backup.schoolTerms.length > 0) return true;
+  if (Array.isArray(backup.schoolTermArchives) && backup.schoolTermArchives.length > 0) return true;
   if (Array.isArray(backup.photos) && backup.photos.length > 0) return true;
   if (Array.isArray(backup.qrHostedPages) && backup.qrHostedPages.some(hasRealQrPageContent)) return true;
 
@@ -12978,6 +12982,7 @@ export default {
           const mergedDeletedWebsiteIds = mergeTombstoneArrays('deletedWebsiteIds');
           const mergedDeletedAdminMemberIds = mergeTombstoneArrays('deletedAdminMemberIds');
           const mergedDeletedAdminRoleIds = mergeTombstoneArrays('deletedAdminRoleIds');
+          const mergedDeletedSectorRecordIds = mergeTombstoneArrays('deletedSectorRecordIds');
 
           if (syncAdminPerms && existingParsedBackup) {
             const reconcileSyncArray = (existingRaw: unknown, incomingRaw: unknown): any[] => {
@@ -13021,12 +13026,52 @@ export default {
               'branches', 'departments', 'agents', 'agentLedger', 'workers', 'shoppingListItems',
               'shoppingCategories', 'shoppingFolders', 'customerPayments', 'priceOverrides',
               'qrHostedPages', 'eventsQrItems', 'roomsQrItems', 'websitesQrItems', 'socialsQrItems',
-              'adminRoles', 'adminMembers', 'sectorRecords', 'productCategories',
+              'adminRoles', 'adminMembers', 'sectorRecords', 'schoolTerms', 'schoolTermArchives', 'productCategories',
             ];
             for (const arrKey of protectedArrayKeys) {
               if (Array.isArray(backupData[arrKey]) || Array.isArray(existingParsedBackup[arrKey])) {
                 backupData[arrKey] = reconcileSyncArray(existingParsedBackup[arrKey], backupData[arrKey]);
               }
+            }
+          } else if (existingParsedBackup) {
+            const delSecTombstones = new Set(
+              mergedDeletedSectorRecordIds.map((x: string) => String(x || '').trim().toLowerCase())
+            );
+            const exSec = Array.isArray(existingParsedBackup.sectorRecords) ? existingParsedBackup.sectorRecords : [];
+            const inSec = Array.isArray(backupData.sectorRecords) ? backupData.sectorRecords : undefined;
+            if (inSec !== undefined) {
+              const secMap = new Map<string, any>();
+              for (const item of exSec) {
+                if (item?.id && !delSecTombstones.has(String(item.id).trim().toLowerCase())) {
+                  secMap.set(String(item.id), item);
+                }
+              }
+              for (const item of inSec) {
+                if (!item?.id) continue;
+                const sid = String(item.id);
+                if (delSecTombstones.has(sid.trim().toLowerCase())) continue;
+                const prev = secMap.get(sid);
+                if (!prev) {
+                  secMap.set(sid, item);
+                } else {
+                  const prevTs = new Date(prev.updatedAt || prev.createdAt || 0).getTime() || 0;
+                  const incTs = new Date(item.updatedAt || item.createdAt || 0).getTime() || 0;
+                  if (incTs >= prevTs) {
+                    secMap.set(sid, item);
+                  }
+                }
+              }
+              backupData.sectorRecords = Array.from(secMap.values());
+            } else if (exSec.length > 0) {
+              backupData.sectorRecords = exSec.filter(
+                (item: any) => item?.id && !delSecTombstones.has(String(item.id).trim().toLowerCase())
+              );
+            }
+            if (!Array.isArray(backupData.schoolTerms) && Array.isArray(existingParsedBackup.schoolTerms)) {
+              backupData.schoolTerms = existingParsedBackup.schoolTerms;
+            }
+            if (!Array.isArray(backupData.schoolTermArchives) && Array.isArray(existingParsedBackup.schoolTermArchives)) {
+              backupData.schoolTermArchives = existingParsedBackup.schoolTermArchives;
             }
           }
 
@@ -13043,6 +13088,7 @@ export default {
           const deletedWebsiteSetLower = toLowerSet(mergedDeletedWebsiteIds);
           const deletedAdminMemberSet = toLowerSet(mergedDeletedAdminMemberIds);
           const deletedAdminRoleSet = toLowerSet(mergedDeletedAdminRoleIds);
+          const deletedSectorRecordSet = toLowerSet(mergedDeletedSectorRecordIds);
 
           backupData.deletedReceiptIds = mergedDeletedReceiptIds;
           backupData.deletedOrderIds = mergedDeletedOrderIds;
@@ -13056,6 +13102,13 @@ export default {
           backupData.deletedWebsiteIds = mergedDeletedWebsiteIds;
           backupData.deletedAdminMemberIds = mergedDeletedAdminMemberIds;
           backupData.deletedAdminRoleIds = mergedDeletedAdminRoleIds;
+          backupData.deletedSectorRecordIds = mergedDeletedSectorRecordIds;
+
+          if (Array.isArray(backupData.sectorRecords) && deletedSectorRecordSet.size > 0) {
+            backupData.sectorRecords = backupData.sectorRecords.filter(
+              (r: any) => r && r.id && !deletedSectorRecordSet.has(String(r.id).trim().toLowerCase())
+            );
+          }
 
           if (Array.isArray(backupData.websitesQrItems) && deletedWebsiteSetLower.size > 0) {
             backupData.websitesQrItems = backupData.websitesQrItems.filter(
@@ -14548,6 +14601,12 @@ export default {
             const deletedMenuCategorySet = toPullLowerSet(backupData.deletedMenuCategoryIds);
             const deletedFacilitySet = toPullLowerSet(backupData.deletedFacilityIds);
             const deletedFacilityUsageSet = toPullLowerSet(backupData.deletedFacilityUsageIds);
+            const deletedSectorRecordSet = toPullLowerSet(backupData.deletedSectorRecordIds);
+            if (Array.isArray(backupData.sectorRecords) && deletedSectorRecordSet.size > 0) {
+              backupData.sectorRecords = backupData.sectorRecords.filter(
+                (r: any) => r?.id && !deletedSectorRecordSet.has(String(r.id).trim().toLowerCase())
+              );
+            }
 
             // B. Receipts & Invoices (respecting deletedReceiptIds tombstones)
             const receiptRows = await db.prepare('SELECT data_json FROM receipts WHERE LOWER(user_email) = ?').bind(userEmail).all();
