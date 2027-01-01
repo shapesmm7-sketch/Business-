@@ -232,19 +232,30 @@ interface CalendarYearPickerProps {
   disabled?: boolean;
   compact?: boolean;
   title?: string;
+  allowAll?: boolean;
+  allLabel?: string;
+  displayPrefix?: string;
+  countLabelSingular?: string;
+  countLabelPlural?: string;
 }
 
 export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
   value,
   onChange,
-  minYear = 2020,
-  maxYear = 2050,
+  minYear = 1990,
+  maxYear = 2099,
   termCountsByYear,
   disabled = false,
   compact = false,
   title = 'Pick Academic Year',
+  allowAll = false,
+  allLabel = 'All Years',
+  displayPrefix = '',
+  countLabelSingular = 'term',
+  countLabelPlural = 'terms',
 }) => {
   const currentYear = new Date().getFullYear();
+  const isAllSelected = allowAll && value === 'all';
   const parsedValue = (() => {
     const match = String(value || '').match(/\b(19\d{2}|20\d{2}|21\d{2})\b/);
     const n = match ? Number(match[1]) : currentYear;
@@ -252,6 +263,7 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
   })();
 
   const [open, setOpen] = useState(false);
+  const [customYearInput, setCustomYearInput] = useState('');
   const [windowStart, setWindowStart] = useState<number>(() => {
     const base = Math.floor((parsedValue - 1) / 12) * 12;
     return Math.max(minYear, Math.min(base, maxYear - 11));
@@ -261,8 +273,9 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
     if (open) {
       const base = Math.max(minYear, parsedValue - 4);
       setWindowStart(Math.min(base, Math.max(minYear, maxYear - 11)));
+      setCustomYearInput(isAllSelected ? '' : String(parsedValue));
     }
-  }, [open, parsedValue, minYear, maxYear]);
+  }, [open, parsedValue, minYear, maxYear, isAllSelected]);
 
   const yearsGrid = Array.from({ length: 12 }, (_, idx) => windowStart + idx).filter(
     (yr) => yr >= minYear && yr <= maxYear
@@ -270,6 +283,13 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
 
   const canPrev = windowStart > minYear;
   const canNext = windowStart + 12 <= maxYear;
+
+  const handleApplyCustomYear = () => {
+    const match = customYearInput.trim().match(/\b(19\d{2}|20\d{2}|21\d{2})\b/);
+    if (!match) return;
+    onChange(match[1]);
+    setOpen(false);
+  };
 
   return (
     <>
@@ -285,7 +305,7 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
         <span className="inline-flex items-center gap-2 min-w-0">
           <Calendar className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400 shrink-0" />
           <span className="font-extrabold tabular-nums text-slate-900 dark:text-white truncate">
-            {parsedValue}
+            {isAllSelected ? allLabel : `${displayPrefix}${parsedValue}`}
           </span>
         </span>
         <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -311,7 +331,7 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
                   <div>
                     <h4 className="text-xs font-black text-slate-900 dark:text-white">{title}</h4>
                     <p className="text-[10px] text-slate-500 dark:text-slate-400">
-                      Select calendar year
+                      Choose any calendar year
                     </p>
                   </div>
                 </div>
@@ -326,6 +346,24 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
               </div>
 
               <div className="p-3.5 space-y-3">
+                {allowAll && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChange('all');
+                      setOpen(false);
+                    }}
+                    className={`w-full py-2 px-3 rounded-2xl border text-xs font-extrabold transition cursor-pointer flex items-center justify-between ${
+                      isAllSelected
+                        ? 'bg-[#0E6A33] text-white border-[#0E6A33] shadow-xs'
+                        : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    <span>{allLabel}</span>
+                    {isAllSelected && <span className="text-[10px] font-bold">Active</span>}
+                  </button>
+                )}
+
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
@@ -355,7 +393,7 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
                 <div className="grid grid-cols-3 gap-2">
                   {yearsGrid.map((yr) => {
                     const yrStr = String(yr);
-                    const isSelected = yr === parsedValue;
+                    const isSelected = !isAllSelected && yr === parsedValue;
                     const isCurrent = yr === currentYear;
                     const existingCount = termCountsByYear?.[yrStr] || 0;
                     return (
@@ -381,7 +419,7 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
                               isSelected ? 'text-emerald-100' : 'text-slate-500 dark:text-slate-400'
                             }`}
                           >
-                            {existingCount} term{existingCount === 1 ? '' : 's'}
+                            {existingCount} {existingCount === 1 ? countLabelSingular : countLabelPlural}
                           </span>
                         ) : isCurrent ? (
                           <span
@@ -397,15 +435,54 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
                   })}
                 </div>
 
+                <div className="flex items-center gap-1.5 pt-1">
+                  <input
+                    type="number"
+                    min={1900}
+                    max={2199}
+                    step={1}
+                    value={customYearInput}
+                    onChange={(e) => setCustomYearInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleApplyCustomYear();
+                      }
+                    }}
+                    placeholder="Type year (e.g. 2024)"
+                    className={`${schoolInputCls} flex-1 py-1.5 px-2.5 text-[11px] tabular-nums`}
+                    aria-label="Enter any year"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyCustomYear}
+                    disabled={!/^\s*(19\d{2}|20\d{2}|21\d{2})\s*$/.test(customYearInput)}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#0E6A33] hover:bg-[#0B592B] disabled:opacity-40 text-white text-[11px] font-extrabold cursor-pointer shrink-0"
+                  >
+                    Go
+                  </button>
+                </div>
+
                 <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange(String(currentYear - 1));
+                        setOpen(false);
+                      }}
+                      className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      {currentYear - 1}
+                    </button>
                     <button
                       type="button"
                       onClick={() => {
                         onChange(String(currentYear));
                         setOpen(false);
                       }}
-                      className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      className="px-2 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
                     >
                       {currentYear}
                     </button>
@@ -415,7 +492,7 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
                         onChange(String(currentYear + 1));
                         setOpen(false);
                       }}
-                      className="px-2.5 py-1.5 rounded-xl bg-[#EAF6EC] dark:bg-emerald-950/60 hover:bg-[#DCF0DF] text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
+                      className="px-2 py-1.5 rounded-xl bg-[#EAF6EC] dark:bg-emerald-950/60 hover:bg-[#DCF0DF] text-[11px] font-extrabold text-[#0E6A33] dark:text-emerald-300 cursor-pointer"
                     >
                       {currentYear + 1}
                     </button>
@@ -436,3 +513,4 @@ export const CalendarYearPicker: React.FC<CalendarYearPickerProps> = ({
     </>
   );
 };
+

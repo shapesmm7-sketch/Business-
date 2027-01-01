@@ -104,6 +104,7 @@ import {
   printSchoolReportCard,
 } from './schoolReportsExport';
 import {
+  CalendarYearPicker,
   SchoolBadge,
   SchoolEmptyState,
   SchoolModal,
@@ -243,25 +244,25 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     ? resolveTermAcademicYear(activeTermObj)
     : String(new Date().getFullYear());
 
-  // Academic Year selector derived from terms, assessments, entries & current calendar window
-  const availableYears = useMemo(() => {
-    const set = new Set<string>();
-    const curYr = new Date().getFullYear();
-    set.add(String(curYr));
-    set.add(String(curYr - 1));
-    set.add(defaultTermYear);
-    terms.forEach((t) => set.add(resolveTermAcademicYear(t)));
-    customAssessments.forEach((a) => {
-      if (a.academicYear) set.add(a.academicYear);
-    });
+  // Item counts per calendar year (terms, assessments & saved marks) for the calendar picker badges
+  const yearItemCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    const bump = (yr?: string) => {
+      const clean = String(yr || '').match(/\b(19\d{2}|20\d{2}|21\d{2})\b/)?.[1];
+      if (!clean) return;
+      counts[clean] = (counts[clean] || 0) + 1;
+    };
+    terms.forEach((t) => bump(resolveTermAcademicYear(t)));
+    customAssessments.forEach((a) => bump(a.academicYear));
     markEntries.forEach((m) => {
-      if (m.schoolMeta?.academicYear) set.add(String(m.schoolMeta.academicYear));
-      else if (m.date && /^\d{4}/.test(m.date)) set.add(m.date.slice(0, 4));
+      if (m.schoolMeta?.academicYear) bump(String(m.schoolMeta.academicYear));
+      else if (m.date && /^\d{4}/.test(m.date)) bump(m.date.slice(0, 4));
     });
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [terms, customAssessments, markEntries, defaultTermYear]);
+    return counts;
+  }, [terms, customAssessments, markEntries]);
 
   const [selectedYear, setSelectedYear] = useState<string>(defaultTermYear);
+  const effectiveEntryYear = selectedYear === 'all' ? defaultTermYear : selectedYear;
   const activeYearLabel = selectedYear === 'all' ? 'All Years' : selectedYear;
 
   const [selectedClassKey, setSelectedClassKey] = useState<string>('all');
@@ -706,11 +707,32 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   );
 
   const consolidatedAssessments = useMemo(() => {
-    if (consolidatedSubject === 'all') return termAllAssessments;
-    return termAllAssessments.filter(
-      (a) => a.isLegacyVirtual || assessmentAppliesToSubject(a, consolidatedSubject)
-    );
-  }, [termAllAssessments, consolidatedSubject]);
+    return termAllAssessments.filter((a) => {
+      if (assessExamFilter !== 'all' && !matchesAssessExamFilter(a, assessExamFilter)) {
+        return false;
+      }
+      if (
+        consolidatedSubject !== 'all' &&
+        !a.isLegacyVirtual &&
+        !assessmentAppliesToSubject(a, consolidatedSubject)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [termAllAssessments, assessExamFilter, consolidatedSubject, customExamTypes]);
+
+  const selectedConsolidatedExamLabel = useMemo(() => {
+    if (assessExamFilter === 'all') return 'All Exam Types';
+    if (assessExamFilter.startsWith(LEGACY_PREFIX)) {
+      return assessExamFilter.slice(LEGACY_PREFIX.length);
+    }
+    if (assessExamFilter.startsWith(EXAM_TYPE_PREFIX)) {
+      const id = assessExamFilter.slice(EXAM_TYPE_PREFIX.length);
+      return customExamTypes.find((et) => et.id === id)?.name || 'Custom Exam';
+    }
+    return termCustomAssessments.find((a) => a.id === assessExamFilter)?.name || 'Selected Assessment';
+  }, [assessExamFilter, customExamTypes, termCustomAssessments]);
 
   // Full consolidated results (all subjects) for Report Cards & Individual reports
   const fullConsolidatedRows = useMemo(
@@ -741,12 +763,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     ]
   );
 
-  // Scoped consolidated rows for Consolidated Results tab (single subject OR all subjects)
+  // Scoped consolidated rows for Consolidated Results tab (filtered by Class, Exam Type, Subject, Term & Year)
   const consolidatedRows = useMemo(() => {
-    if (consolidatedSubject === 'all') return fullConsolidatedRows;
+    if (consolidatedSubject === 'all' && assessExamFilter === 'all') {
+      return fullConsolidatedRows;
+    }
     return buildConsolidatedResults({
       students: filteredStudents,
-      subjects: [consolidatedSubject],
+      subjects: consolidatedSubject === 'all' ? allSubjectNames : [consolidatedSubject],
       assessments: consolidatedAssessments,
       markEntries,
       termId: activeTerm,
@@ -758,6 +782,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     });
   }, [
     consolidatedSubject,
+    assessExamFilter,
+    allSubjectNames,
     fullConsolidatedRows,
     filteredStudents,
     consolidatedAssessments,
@@ -859,9 +885,17 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
   const handleSelectAssessSubjectFilter = (nextVal: string) => {
     setAssessSubjectFilter(nextVal);
+    setConsolidatedSubject(nextVal);
     if (nextVal !== 'all') {
       setSelectedSubject(nextVal);
-      setConsolidatedSubject(nextVal);
+    }
+  };
+
+  const handleSelectConsolidatedSubject = (nextVal: string) => {
+    setConsolidatedSubject(nextVal);
+    setAssessSubjectFilter(nextVal);
+    if (nextVal !== 'all') {
+      setSelectedSubject(nextVal);
     }
   };
 
@@ -887,7 +921,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     return markEntries.find((m) => {
       if (m.schoolMeta?.studentId !== studentId) return false;
       if (m.schoolMeta?.termId !== effectiveTermId) return false;
-      if (!entryMatchesYear(m, selectedYear)) return false;
+      if (!entryMatchesYear(m, effectiveEntryYear)) return false;
       if (String(m.schoolMeta?.subject || '').trim().toLowerCase() !== cleanSubj) return false;
       if (selectedEntryAssessment) {
         return m.schoolMeta?.assessmentId === selectedEntryAssessment.id;
@@ -905,7 +939,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
   };
 
   const entryKeyForStudent = (studentId: string) =>
-    `${selectedYear}::${effectiveTermId}::${selectedAssessmentKey}::${activeSubjectName}::${studentId}`;
+    `${effectiveEntryYear}::${effectiveTermId}::${selectedAssessmentKey}::${activeSubjectName}::${studentId}`;
 
   // Save marks batch with full historical snapshot preservation
   const handleSaveMarksBatch = () => {
@@ -913,7 +947,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       showToast('Add or select a subject first.');
       return;
     }
-    const yearToSave = selectedYear === 'all' ? defaultTermYear : selectedYear;
+    const yearToSave = effectiveEntryYear;
     let savedCount = 0;
 
     for (const stu of filteredStudents) {
@@ -1921,7 +1955,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Shared Academic Term Bar + Academic Year Selector */}
+      {/* Shared Academic Term Bar + Academic Year Calendar Picker */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-2">
         <div className="flex-1 min-w-0">
           <SchoolTermBar
@@ -1933,19 +1967,18 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             compact
           />
         </div>
-        <select
-          value={selectedYear}
-          onChange={(e) => handleSelectYearFilter(e.target.value)}
-          className={`${schoolInputCls} sm:w-36 shrink-0`}
-          aria-label="Academic Year"
-        >
-          <option value="all">All Years</option>
-          {availableYears.map((yr) => (
-            <option key={yr} value={yr}>
-              Year {yr}
-            </option>
-          ))}
-        </select>
+        <div className="sm:w-40 shrink-0">
+          <CalendarYearPicker
+            value={tab === 'entry' ? effectiveEntryYear : selectedYear}
+            onChange={(yr) => handleSelectYearFilter(yr)}
+            allowAll={tab !== 'entry'}
+            displayPrefix="Year "
+            termCountsByYear={yearItemCounts}
+            countLabelSingular="item"
+            countLabelPlural="items"
+            title="Academic Year Calendar"
+          />
+        </div>
       </div>
 
       {/* KPI Strip */}
@@ -2022,19 +2055,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               ))}
             </select>
 
-            <select
-              value={selectedYear}
-              onChange={(e) => handleSelectYearFilter(e.target.value)}
-              className={schoolInputCls}
-              aria-label="Filter by Year"
-            >
-              <option value="all">All Years</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  Year {yr}
-                </option>
-              ))}
-            </select>
+            <CalendarYearPicker
+              value={tab === 'entry' ? effectiveEntryYear : selectedYear}
+              onChange={(yr) => handleSelectYearFilter(yr)}
+              allowAll={tab !== 'entry'}
+              displayPrefix="Year "
+              termCountsByYear={yearItemCounts}
+              countLabelSingular="item"
+              countLabelPlural="items"
+              title="Filter by Academic Year"
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -2177,10 +2207,50 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             {tab === 'consolidated' && (
               <>
                 <select
-                  value={consolidatedSubject}
-                  onChange={(e) => setConsolidatedSubject(e.target.value)}
+                  value={assessExamFilter}
+                  onChange={(e) => handleSelectAssessExamFilter(e.target.value)}
                   className={schoolInputCls}
-                  aria-label="Filter by Subject"
+                  aria-label="Filter Consolidated by Exam Type or Assessment"
+                >
+                  <option value="all">All Exam Types &amp; Assessments</option>
+                  {termCustomAssessments.length > 0 && (
+                    <optgroup label="Custom Assessments">
+                      {termCustomAssessments.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.maxMarks}m)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {activeCustomExamTypes.length > 0 && (
+                    <optgroup label="Custom Examination Types">
+                      {activeCustomExamTypes.map((et) => (
+                        <option key={et.id} value={`${EXAM_TYPE_PREFIX}${et.id}`}>
+                          {et.name} ({et.maxMarks}m)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Standard Exam Types">
+                    {LEGACY_EXAM_TYPES.map((et) => (
+                      <option key={et} value={`${LEGACY_PREFIX}${et}`}>
+                        {et} (100m)
+                      </option>
+                    ))}
+                  </optgroup>
+                  {(adminPerms.add || adminPerms.edit) && (
+                    <optgroup label="Custom">
+                      <option value={ADD_CUSTOM_EXAM_TYPE_SENTINEL}>
+                        + Add Custom Exam Type (Weekly / Monthly Test...)
+                      </option>
+                    </optgroup>
+                  )}
+                </select>
+                <select
+                  value={consolidatedSubject}
+                  onChange={(e) => handleSelectConsolidatedSubject(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Filter Consolidated by Subject"
                 >
                   <option value="all">All Subjects ({allSubjects.length})</option>
                   {allSubjects.map((s) => (
@@ -2189,16 +2259,6 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     </option>
                   ))}
                 </select>
-                <div className="flex gap-2">
-                  <button type="button" onClick={() => void handleConsolidatedPdf()} className={`${schoolSecondaryBtnCls} flex-1`}>
-                    <Download className="w-3.5 h-3.5" />
-                    <span>PDF</span>
-                  </button>
-                  <button type="button" onClick={() => void handleConsolidatedExcel()} className={`${schoolPrimaryBtnCls} flex-1`}>
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    <span>Excel</span>
-                  </button>
-                </div>
               </>
             )}
 
@@ -2252,6 +2312,19 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               </>
             )}
           </div>
+
+          {tab === 'consolidated' && (
+            <div className="flex gap-2">
+              <button type="button" onClick={() => void handleConsolidatedPdf()} className={`${schoolSecondaryBtnCls} flex-1`}>
+                <Download className="w-3.5 h-3.5" />
+                <span>PDF</span>
+              </button>
+              <button type="button" onClick={() => void handleConsolidatedExcel()} className={`${schoolPrimaryBtnCls} flex-1`}>
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Excel</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -2275,7 +2348,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
                 <div className="min-w-0 space-y-1">
                   <h4 className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
-                    {activeSubjectName} · {effectiveTermName}
+                    {activeSubjectName} · {effectiveTermName} · {effectiveEntryYear}
                   </h4>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <SchoolBadge
@@ -3193,7 +3266,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <div>
                   <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">
-                    {selectedClassLabel} · {isAllSubjectsView ? 'All Subjects' : consolidatedSubject}
+                    {selectedClassLabel} · {selectedConsolidatedExamLabel} ·{' '}
+                    {isAllSubjectsView ? 'All Subjects' : consolidatedSubject}
                   </h4>
                   <p className="text-[11px] text-slate-500">
                     {activeYearLabel} · {filterTermName} ·{' '}
@@ -3370,12 +3444,20 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       {/* ==================== TAB 4: REPORTS & CARDS ==================== */}
       {tab === 'reports' && (
         <div className="space-y-2.5">
-          {reportMode !== 'consolidated' && (
+          {reportMode !== 'consolidated' && (reportCardAssessments.length > 0 || termCustomAssessments.length > 0) && (
             <div className={`${schoolCardCls} flex flex-wrap items-center justify-between gap-2`}>
               <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                <strong>{reportCardAssessments.length}</strong> assessment/exam item
-                {reportCardAssessments.length === 1 ? '' : 's'} enabled for report cards in{' '}
-                <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
+                {reportCardAssessments.length > 0 ? (
+                  <>
+                    <strong>{reportCardAssessments.length}</strong> assessment breakdown item
+                    {reportCardAssessments.length === 1 ? '' : 's'} shown on report cards in{' '}
+                    <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
+                  </>
+                ) : (
+                  <>
+                    Assessment breakdown hidden on report cards for <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
+                  </>
+                )}
               </p>
               <button
                 type="button"
@@ -4061,14 +4143,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             <div>
-              <label className={schoolLabelCls}>Academic Year</label>
-              <input
-                type="text"
-                value={assessYear}
-                onChange={(e) => setAssessYear(e.target.value)}
-                placeholder="2026"
-                className={schoolInputCls}
-                required
+              <label className={schoolLabelCls}>Academic Year (Calendar)</label>
+              <CalendarYearPicker
+                value={assessYear || defaultTermYear}
+                onChange={(yr) => setAssessYear(yr)}
+                termCountsByYear={yearItemCounts}
+                countLabelSingular="item"
+                countLabelPlural="items"
+                title="Assessment Academic Year"
               />
             </div>
             <div>
@@ -4626,15 +4708,21 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         const reportIsNursery = Boolean(reportRow?.scale.numericOnly);
         const reportIsCbc = Boolean(reportRow && isCbcScale(reportRow.scale));
         const reportUsesPoints = Boolean(reportRow && scaleUsesPoints(reportRow.scale));
+        const reportScoredSubjects = reportRow
+          ? reportRow.subjectResults.filter((sr) => sr.finalPercent !== null)
+          : [];
+        const reportAnyLinkedAssess = reportScoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
+        const reportAnyTopic03 =
+          reportIsCbc && reportScoredSubjects.some((sr) => sr.topicScore03Avg !== null);
         return (
           <SchoolModal
             open={Boolean(reportRow)}
             title={
               reportIsNursery
-                ? 'Nursery Progress Report Card'
+                ? 'Nursery Progress Report'
                 : reportIsCbc
-                ? 'Competency-Based Report Card'
-                : 'Final Term Report Card'
+                ? 'Competency-Based Learner Report Card'
+                : 'Terminal Academic Report Card'
             }
             subtitle={reportRow ? `${reportRow.student.title} · ${filterTermName} · ${activeYearLabel}` : ''}
             maxWidthClass="max-w-2xl"
@@ -4653,14 +4741,17 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     </p>
                     <p className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mt-1 uppercase tracking-wide">
                       {reportIsNursery
-                        ? 'Nursery Progress Report Card'
+                        ? 'Nursery Progress Report'
                         : reportIsCbc
-                        ? `Competency-Based Academic Report Card · ${reportRow.scale.name}`
-                        : 'Final Term Academic Report Card'}
+                        ? 'Competency-Based Learner Report Card'
+                        : 'Terminal Academic Report Card'}
+                    </p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">
+                      {activeYearLabel} · {filterTermName}
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                  <div className="grid grid-cols-2 gap-1.5 text-[11px] rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 px-3 py-2">
                     <div><span className="text-slate-400">Learner:</span> <strong>{reportRow.student.title}</strong></div>
                     <div className="text-right"><span className="text-slate-400">Term:</span> <strong>{filterTermName}</strong></div>
                     <div><span className="text-slate-400">Class:</span> <strong>{reportRow.student.subtitle || '—'}</strong></div>
@@ -4682,7 +4773,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       <thead>
                         <tr className="bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px]">
                           <th className="text-left px-2 py-1.5 rounded-l-lg">Subject</th>
-                          <th className="text-center px-2 py-1.5">Assessments</th>
+                          {reportAnyLinkedAssess && (
+                            <th className="text-center px-2 py-1.5">Assess</th>
+                          )}
+                          {reportAnyTopic03 && (
+                            <th className="text-center px-2 py-1.5">AoI /3</th>
+                          )}
                           <th className="text-center px-2 py-1.5">{reportIsNursery ? 'Mark / 100' : 'Mark'}</th>
                           {!reportIsNursery && (
                             <>
@@ -4691,59 +4787,58 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                             </>
                           )}
                           <th className="text-left px-2 py-1.5 rounded-r-lg">
-                            {reportIsCbc ? 'Achievement Level & Description' : 'Remark'}
+                            {reportIsCbc ? 'Achievement & Descriptor' : 'Performance Remark'}
                           </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {reportRow.subjectResults
-                          .filter((sr) => sr.finalPercent !== null)
-                          .map((sr) => (
-                            <tr key={sr.subject}>
-                              <td className="px-2 py-1.5 font-bold align-top">
-                                <span>{sr.subject}</span>
-                                {reportIsCbc && sr.topicScore03Avg !== null && (
-                                  <span className="block text-[9.5px] font-semibold text-emerald-700 dark:text-emerald-400 mt-0.5">
-                                    Topics (0–3): {sr.topicScore03Avg.toFixed(1)}/3.0 ·{' '}
-                                    {resolveNcdcIdentifier(sr.topicScore03Avg).shortLabel}
-                                  </span>
-                                )}
-                              </td>
+                        {reportScoredSubjects.map((sr) => (
+                          <tr key={sr.subject}>
+                            <td className="px-2 py-1.5 font-bold align-top">
+                              <span>{sr.subject}</span>
+                            </td>
+                            {reportAnyLinkedAssess && (
                               <td className="px-2 py-1.5 text-center text-[10.5px] text-slate-500 align-top whitespace-nowrap">
                                 {sr.linkedAssessmentCount > 0
                                   ? sr.calculationMode === 'weighted'
-                                    ? `${sr.linkedAssessmentCount} (W:${sr.weightCovered}%)`
-                                    : `${sr.linkedAssessmentCount} rec`
+                                    ? `${sr.linkedAssessmentCount} (${sr.weightCovered}%)`
+                                    : String(sr.linkedAssessmentCount)
                                   : '—'}
                               </td>
-                              <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap">
-                                {formatFinalMark(sr)}
+                            )}
+                            {reportAnyTopic03 && (
+                              <td className="px-2 py-1.5 text-center text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-400 align-top whitespace-nowrap">
+                                {sr.topicScore03Avg !== null ? sr.topicScore03Avg.toFixed(1) : '—'}
                               </td>
-                              {!reportIsNursery && (
-                                <>
-                                  <td className="px-2 py-1.5 text-center font-black align-top">{sr.grade?.grade || '—'}</td>
-                                  {reportUsesPoints && (
-                                    <td className="px-2 py-1.5 text-center align-top">{sr.grade?.points ?? 0}</td>
-                                  )}
-                                </>
-                              )}
-                              <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300 align-top">
-                                <span className={reportIsCbc ? 'font-bold text-slate-800 dark:text-slate-100' : ''}>
-                                  {sr.grade?.remark || '—'}
-                                </span>
-                                {reportIsCbc && sr.grade?.descriptor && (
-                                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
-                                    {sr.grade.descriptor}
-                                  </span>
+                            )}
+                            <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap">
+                              {formatFinalMark(sr)}
+                            </td>
+                            {!reportIsNursery && (
+                              <>
+                                <td className="px-2 py-1.5 text-center font-black align-top">{sr.grade?.grade || '—'}</td>
+                                {reportUsesPoints && (
+                                  <td className="px-2 py-1.5 text-center align-top">{sr.grade?.points ?? 0}</td>
                                 )}
-                              </td>
-                            </tr>
-                          ))}
+                              </>
+                            )}
+                            <td className="px-2 py-1.5 text-slate-600 dark:text-slate-300 align-top">
+                              <span className={reportIsCbc ? 'font-bold text-slate-800 dark:text-slate-100' : ''}>
+                                {sr.grade?.remark || '—'}
+                              </span>
+                              {reportIsCbc && sr.grade?.descriptor && (
+                                <span className="block text-[10px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                                  {sr.grade.descriptor}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-center text-[11px]">
+                  <div className="grid grid-cols-3 gap-2 py-2 px-2 rounded-xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 text-center text-[11px]">
                     <div>
                       <span className="block text-[9.5px] uppercase text-slate-400">Total</span>
                       <strong className="text-sm">
@@ -4751,8 +4846,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       </strong>
                     </div>
                     <div>
-                      <span className="block text-[9.5px] uppercase text-slate-400">Avg Mark</span>
-                      <strong className="text-sm">{formatRawMark(reportRow.average, 100)}</strong>
+                      <span className="block text-[9.5px] uppercase text-slate-400">Average</span>
+                      <strong className="text-sm">
+                        {reportIsNursery
+                          ? formatRawMark(reportRow.average, 100)
+                          : `${formatCleanNumber(reportRow.average)}%`}
+                      </strong>
                     </div>
                     <div>
                       <span className="block text-[9.5px] uppercase text-slate-400">
@@ -4768,7 +4867,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Separate section: Selected Individual Assessments (display-only selection, independent of final averages above) */}
+                  {/* Separate section: Assessment Breakdown (only when enabled assessments have recorded marks) */}
                   {(() => {
                     const groupedSelected = groupReportCardAssessments(reportCardAssessments)
                       .map((period) => ({
@@ -4787,101 +4886,109 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       .filter((p) => p.categories.length > 0);
 
                     if (groupedSelected.length === 0) return null;
+                    const showPeriodHeaders = groupedSelected.length > 1;
                     return (
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                        <div>
-                          <h5 className="text-[10.5px] font-black uppercase text-[#0E6A33] dark:text-emerald-400">
-                            Selected Assessment &amp; Examination Results
-                          </h5>
-                          <p className="text-[9.5px] text-slate-500">
-                            Individual assessments chosen for display on this report card (final averages &amp; positions above are calculated separately).
-                          </p>
-                        </div>
+                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                        <h5 className="text-[10.5px] font-black uppercase text-[#0E6A33] dark:text-emerald-400">
+                          Assessment Breakdown
+                        </h5>
                         {groupedSelected.map((period) => (
                           <div key={period.periodKey} className="space-y-1.5">
-                            <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-[10px] font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200">
-                              {period.periodLabel}
-                            </div>
-                            {period.categories.map((cat) => (
-                              <div key={cat.category} className="space-y-1">
-                                <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 px-1">
-                                  {cat.category}
-                                </p>
-                                <div className="overflow-x-auto">
-                                  <table className="w-full text-[10.5px] border-collapse">
-                                    <thead>
-                                      <tr className="text-slate-500 border-b border-slate-200 dark:border-slate-700">
-                                        <th className="text-left px-1.5 py-1">Subject</th>
-                                        <th className="text-left px-1.5 py-1">Assessment</th>
-                                        <th className="text-center px-1.5 py-1">Mark</th>
-                                        <th className="text-left px-1.5 py-1">
-                                          {reportIsCbc ? 'Achievement / Details' : 'Grade / Remark'}
-                                        </th>
-                                      </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                                      {cat.items.map(({ sr, assess, cell }) => {
-                                        if (!cell) return null;
-                                        const is03 =
-                                          reportIsCbc &&
-                                          (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3);
-                                        const ncdcBand = is03 ? resolveNcdcIdentifier(cell.rawScore) : null;
-                                        const cellBand = resolveGrade(cell.percent, reportRow.scale.bands);
-                                        const ev = cell.evidenceTypeOverride || assess.evidenceType || '';
-                                        return (
-                                          <tr key={`${sr.subject}-${assess.id}`}>
-                                            <td className="px-1.5 py-1 font-semibold align-top">{sr.subject}</td>
-                                            <td className="px-1.5 py-1 align-top">
-                                              <span className="font-semibold text-slate-800 dark:text-slate-100">
-                                                {assess.name}
-                                              </span>
-                                              {reportIsCbc && assess.subjectTopic && (
-                                                <span className="block text-[9.5px] text-slate-500">
-                                                  Topic: {assess.subjectTopic}
+                            {showPeriodHeaders && (
+                              <div className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 text-[10px] font-extrabold uppercase tracking-wide text-slate-700 dark:text-slate-200">
+                                {period.periodLabel}
+                              </div>
+                            )}
+                            {period.categories.map((cat) => {
+                              const distinctNames = new Set(
+                                cat.items.map((x) => x.assess.name.trim().toLowerCase())
+                              );
+                              const showCategoryTitle =
+                                distinctNames.size > 1 ||
+                                !distinctNames.has(cat.category.trim().toLowerCase());
+                              return (
+                                <div key={cat.category} className="space-y-1">
+                                  {showCategoryTitle && (
+                                    <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 px-1">
+                                      {cat.category}
+                                    </p>
+                                  )}
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-[10.5px] border-collapse">
+                                      <thead>
+                                        <tr className="text-slate-500 border-b border-slate-200 dark:border-slate-700">
+                                          <th className="text-left px-1.5 py-1">Subject</th>
+                                          <th className="text-left px-1.5 py-1">Assessment</th>
+                                          <th className="text-center px-1.5 py-1">Mark</th>
+                                          <th className="text-left px-1.5 py-1">
+                                            {reportIsCbc ? 'Achievement' : 'Remark'}
+                                          </th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                        {cat.items.map(({ sr, assess, cell }) => {
+                                          if (!cell) return null;
+                                          const is03 =
+                                            reportIsCbc &&
+                                            (assess.scoringMode === 'ncdc_0_3' || assess.maxMarks === 3);
+                                          const ncdcBand = is03 ? resolveNcdcIdentifier(cell.rawScore) : null;
+                                          const cellBand = resolveGrade(cell.percent, reportRow.scale.bands);
+                                          const ev = cell.evidenceTypeOverride || assess.evidenceType || '';
+                                          return (
+                                            <tr key={`${sr.subject}-${assess.id}`}>
+                                              <td className="px-1.5 py-1 font-semibold align-top">{sr.subject}</td>
+                                              <td className="px-1.5 py-1 align-top">
+                                                <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                                  {assess.name}
                                                 </span>
-                                              )}
-                                              {reportIsCbc && assess.topicCompetency && (
-                                                <span className="block text-[9.5px] text-slate-500">
-                                                  Competency: {assess.topicCompetency}
-                                                </span>
-                                              )}
-                                              {reportIsCbc &&
-                                                assess.learningOutcomes &&
-                                                assess.learningOutcomes.length > 0 && (
-                                                  <span className="block text-[9.5px] text-emerald-700 dark:text-emerald-400">
-                                                    Outcomes achieved: {cell.achievedOutcomes?.length ?? 0}/
-                                                    {assess.learningOutcomes.length}
+                                                {reportIsCbc && assess.subjectTopic && (
+                                                  <span className="block text-[9.5px] text-slate-500">
+                                                    Topic: {assess.subjectTopic}
                                                   </span>
                                                 )}
-                                              {reportIsCbc && ev && (
-                                                <span className="block text-[9.5px] text-indigo-600 dark:text-indigo-400">
-                                                  Evidence: {ev}
-                                                </span>
-                                              )}
-                                              {cell.teacherRemark && (
-                                                <span className="block text-[9.5px] text-slate-500 italic">
-                                                  Feedback: {cell.teacherRemark}
-                                                </span>
-                                              )}
-                                            </td>
-                                            <td className="px-1.5 py-1 text-center font-bold align-top whitespace-nowrap">
-                                              {formatRawMark(cell.rawScore, cell.maxMarks)}
-                                            </td>
-                                            <td className="px-1.5 py-1 align-top text-slate-600 dark:text-slate-300">
-                                              {ncdcBand
-                                                ? `${ncdcBand.score}/3 · ${ncdcBand.label}`
-                                                : reportIsNursery
-                                                ? cellBand.remark
-                                                : `${cellBand.grade} · ${cellBand.remark}`}
-                                            </td>
-                                          </tr>
-                                        );
-                                      })}
-                                    </tbody>
-                                  </table>
+                                                {reportIsCbc && assess.topicCompetency && (
+                                                  <span className="block text-[9.5px] text-slate-500">
+                                                    Competency: {assess.topicCompetency}
+                                                  </span>
+                                                )}
+                                                {reportIsCbc &&
+                                                  assess.learningOutcomes &&
+                                                  assess.learningOutcomes.length > 0 && (
+                                                    <span className="block text-[9.5px] text-emerald-700 dark:text-emerald-400">
+                                                      Outcomes: {cell.achievedOutcomes?.length ?? 0}/
+                                                      {assess.learningOutcomes.length}
+                                                    </span>
+                                                  )}
+                                                {reportIsCbc && ev && (
+                                                  <span className="block text-[9.5px] text-indigo-600 dark:text-indigo-400">
+                                                    Evidence: {ev}
+                                                  </span>
+                                                )}
+                                                {cell.teacherRemark && (
+                                                  <span className="block text-[9.5px] text-slate-500 italic">
+                                                    Note: {cell.teacherRemark}
+                                                  </span>
+                                                )}
+                                              </td>
+                                              <td className="px-1.5 py-1 text-center font-bold align-top whitespace-nowrap">
+                                                {formatRawMark(cell.rawScore, cell.maxMarks)}
+                                              </td>
+                                              <td className="px-1.5 py-1 align-top text-slate-600 dark:text-slate-300">
+                                                {ncdcBand
+                                                  ? `${ncdcBand.score}/3 · ${ncdcBand.label}`
+                                                  : reportIsNursery
+                                                  ? cellBand.remark
+                                                  : `${cellBand.grade} · ${cellBand.remark}`}
+                                              </td>
+                                            </tr>
+                                          );
+                                        })}
+                                      </tbody>
+                                    </table>
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         ))}
                       </div>

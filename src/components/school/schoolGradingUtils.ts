@@ -1033,7 +1033,7 @@ export function buildTermAssessments(params: {
     const vKey = `${vTermPrefix}${baseKey}`;
     if (!virtualMap.has(vKey)) {
       const explicitReportFlag = legacyReportCardInclusion?.[baseKey] ?? legacyReportCardInclusion?.[vKey];
-      const defaultReportFlag = examType.toLowerCase() !== 'diagnostic';
+      const defaultReportFlag = false;
       virtualMap.set(vKey, {
         id: vKey,
         name: examType,
