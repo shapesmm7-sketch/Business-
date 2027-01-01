@@ -209,6 +209,8 @@ export interface BusinessProfile {
   address: string;
   taxNumber?: string;
   website?: string;
+  subdomain?: string;
+  previousSubdomains?: string[];
   currency: string;
   language?: string;
   customFooter?: string;

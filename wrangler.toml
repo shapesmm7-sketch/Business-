@@ -8,7 +8,7 @@ keep_vars = true
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/", "/robots.txt", "/sitemap.xml", "/privacypolicy", "/termsofuse", "/google*.html", "/qr", "/qr/*", "/menu", "/menu/*", "/api/*", "/callback", "/callback/*", "/auth/*", "/client-metadata.json", "/atproto-jwks.json", "/ads.txt"]
+run_worker_first = ["/", "/robots.txt", "/sitemap.xml", "/sitemap-*.xml", "/stores", "/privacypolicy", "/termsofuse", "/google*.html", "/qr", "/qr/*", "/menu", "/menu/*", "/orders", "/orders/*", "/customer-orders", "/stock", "/stock/*", "/shop", "/store", "/events", "/events/*", "/websites", "/socials", "/rooms", "/rooms/*", "/api/*", "/callback", "/callback/*", "/auth/*", "/client-metadata.json", "/atproto-jwks.json", "/ads.txt"]
 
 [build]
 command = "npm run build"

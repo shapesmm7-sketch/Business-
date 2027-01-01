@@ -5252,7 +5252,7 @@ export const GoogleBusinessProfileWorkspace: React.FC<GoogleBusinessProfileWorks
                           type="url"
                           value={activeDisplayStoreUrl}
                           onChange={(e) => setVerifyStoreUrl(e.target.value)}
-                          placeholder="https://briivu.com/qr/stock-yourshop?email=..."
+                          placeholder="https://yourshop.briivu.com/stock"
                           className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-sky-500/40"
                         />
                         <button

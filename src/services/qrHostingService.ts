@@ -17,6 +17,11 @@ import { saveJsPdf, SaveFileResult } from './fileSaver';
 import { CloudflareService } from './cloudflareService';
 import { StorageService } from './storage';
 import { getCategoryPathNames } from '../utils/categoryTree';
+import {
+  buildSubdomainOrigin,
+  extractBusinessSubdomainFromHostname,
+  sanitizeSubdomainSlug,
+} from '../utils/subdomain';
 
 const PUBLIC_QR_BASE_URL = 'https://briivu.com';
 
@@ -52,6 +57,43 @@ export class QRHostingService {
     } catch {
       return PUBLIC_QR_BASE_URL;
     }
+  }
+
+  /**
+   * Resolves the business's dedicated public storefront origin (`https://<slug>.briivu.com`)
+   * for all live customer-facing pages while merchant login remains on `https://briivu.com`.
+   */
+  static getPublicSubdomainBaseUrl(subdomainOverride?: string): { base: string; usesSubdomain: boolean } {
+    try {
+      const config = CloudflareService.getConfig();
+      const customPublic = (config.publicDomainUrl || '').trim();
+      if (
+        customPublic &&
+        /^https?:\/\//i.test(customPublic) &&
+        !customPublic.includes('workers.dev') &&
+        !customPublic.includes('brivu.shapesmm.com') &&
+        !/^https?:\/\/(?:[^/]+\.)?briivu\.com(?:\/|$)/i.test(customPublic)
+      ) {
+        return {
+          base: customPublic.endsWith('/') ? customPublic.slice(0, -1) : customPublic,
+          usesSubdomain: false,
+        };
+      }
+      const rawSubdomain = subdomainOverride || StorageService.getProfile()?.subdomain || '';
+      const slug = sanitizeSubdomainSlug(rawSubdomain);
+      if (slug) {
+        return {
+          base: buildSubdomainOrigin(slug),
+          usesSubdomain: true,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      base: this.getWorkerBaseUrl(),
+      usesSubdomain: false,
+    };
   }
 
   private static cleanText(txt: string | undefined): string {
@@ -111,10 +153,13 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the unified Business Hub page with owner email
+   * Generates direct URL for the unified Business Hub page (subdomain-first)
    */
   static getCustomerBusinessHubUrl(businessName?: string, emailOverride?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      return base;
+    }
     const cleanName = (businessName || 'briivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `business-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
@@ -123,7 +168,7 @@ export class QRHostingService {
   }
 
   /**
-   * Generates a clean Cloudflare-hosted URL for customer scanning with optional specific tab targeting and owner email
+   * Generates a clean URL for customer scanning with optional specific tab targeting
    */
   static getCustomerPageUrl(
     pageId: string,
@@ -131,7 +176,7 @@ export class QRHostingService {
     emailOverride?: string,
     context?: { table?: string; room?: string }
   ): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
     const email = this.resolveOwnerEmail(emailOverride);
     const queryParts: string[] = [];
     if (targetTab && targetTab !== 'all') {
@@ -143,51 +188,107 @@ export class QRHostingService {
     if (context?.room && context.room.trim()) {
       queryParts.push(`room=${encodeURIComponent(context.room.trim())}`);
     }
-    if (email) {
+    if (!usesSubdomain && email) {
       queryParts.push(`email=${encodeURIComponent(email)}`);
     }
     const queryString = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
     const cleanId = this.formatBusinessPageId(pageId);
+    if (usesSubdomain) {
+      const lowerId = cleanId.toLowerCase();
+      if (lowerId === 'business-latest' || lowerId === 'business-default' || lowerId.startsWith('business-hub-')) {
+        return `${base}${queryString}`;
+      }
+      if (lowerId.startsWith('customer-orders')) {
+        return `${base}/orders${queryString}`;
+      }
+      if (lowerId.startsWith('stock-') || lowerId === 'stock') {
+        return `${base}/stock${queryString}`;
+      }
+      if (lowerId.startsWith('events-hub-') || lowerId === 'events') {
+        return `${base}/events${queryString}`;
+      }
+      if (lowerId.startsWith('websites-hub-') || lowerId === 'websites') {
+        return `${base}/websites${queryString}`;
+      }
+      if (lowerId.startsWith('socials-hub-') || lowerId === 'socials') {
+        return `${base}/socials${queryString}`;
+      }
+      if (lowerId.startsWith('rooms-hub-') || lowerId === 'rooms') {
+        return `${base}/rooms${queryString}`;
+      }
+    }
     return `${base}/qr/${encodeURIComponent(cleanId)}${queryString}`;
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for a specific Item with owner email
+   * Generates direct URL for a specific Item
    */
   static getCustomerItemUrl(pageId: string, itemId: string, emailOverride?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
     const email = this.resolveOwnerEmail(emailOverride);
-    const emailParam = email ? `&email=${encodeURIComponent(email)}` : '';
     const cleanId = this.formatBusinessPageId(pageId);
+    if (usesSubdomain) {
+      const lowerId = cleanId.toLowerCase();
+      const path =
+        lowerId === 'business-latest' || lowerId === 'business-default' || lowerId.startsWith('business-hub-')
+          ? ''
+          : `/qr/${encodeURIComponent(cleanId)}`;
+      return `${base}${path}?tab=menu&itemId=${encodeURIComponent(itemId)}`;
+    }
+    const emailParam = email ? `&email=${encodeURIComponent(email)}` : '';
     return `${base}/qr/${encodeURIComponent(cleanId)}?tab=menu&itemId=${encodeURIComponent(itemId)}${emailParam}`;
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for a specific Photo with owner email
+   * Generates direct URL for a specific Photo
    */
   static getCustomerPhotoUrl(pageId: string, photoId: string, emailOverride?: string, preferOverride = false): string {
-    const base = this.getWorkerBaseUrl();
+    const currentHostSub =
+      typeof window !== 'undefined' ? extractBusinessSubdomainFromHostname(window.location.hostname) : null;
+    const myEmail = (StorageService.getProfile()?.email || StorageService.getAuthenticatedEmail() || '').toLowerCase().trim();
+    const targetEmail = (emailOverride || '').toLowerCase().trim();
+    const isForeignOverride = Boolean(preferOverride && targetEmail && myEmail && targetEmail !== myEmail);
+    const { base, usesSubdomain } = currentHostSub
+      ? { base: buildSubdomainOrigin(currentHostSub), usesSubdomain: true }
+      : isForeignOverride
+      ? { base: this.getWorkerBaseUrl(), usesSubdomain: false }
+      : this.getPublicSubdomainBaseUrl();
+
     const email = this.resolveOwnerEmail(emailOverride, preferOverride);
-    const emailParam = email ? `&email=${encodeURIComponent(email)}` : '';
     const cleanId = this.formatBusinessPageId(pageId);
+    if (usesSubdomain) {
+      const lowerId = cleanId.toLowerCase();
+      const path =
+        lowerId === 'business-latest' || lowerId === 'business-default' || lowerId.startsWith('business-hub-')
+          ? ''
+          : `/qr/${encodeURIComponent(cleanId)}`;
+      return `${base}${path}?tab=photos&photoId=${encodeURIComponent(photoId)}`;
+    }
+    const emailParam = email ? `&email=${encodeURIComponent(email)}` : '';
     return `${base}/qr/${encodeURIComponent(cleanId)}?tab=photos&photoId=${encodeURIComponent(photoId)}${emailParam}`;
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for an Event's own dedicated page (independent of Business QR) with owner email
+   * Generates direct URL for an Event's own dedicated page (independent of Business QR)
    */
   static getCustomerEventUrl(eventId: string, emailOverride?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      return `${base}/events/${encodeURIComponent(eventId)}`;
+    }
     const email = this.resolveOwnerEmail(emailOverride);
     const emailParam = email ? `?email=${encodeURIComponent(email)}` : '';
     return `${base}/qr/${encodeURIComponent(eventId)}${emailParam}`;
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the unified Events Hub page with owner email
+   * Generates direct URL for the unified Events Hub page
    */
   static getCustomerEventsHubUrl(businessName?: string, emailOverride?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      return `${base}/events`;
+    }
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `events-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
@@ -196,10 +297,13 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the unified Websites & Apps Hub page with owner email
+   * Generates direct URL for the unified Websites & Apps Hub page
    */
   static getCustomerWebsitesHubUrl(businessName?: string, emailOverride?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      return `${base}/websites`;
+    }
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `websites-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
@@ -208,10 +312,13 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the unified Socials Hub page with owner email
+   * Generates direct URL for the unified Socials Hub page
    */
   static getCustomerSocialsHubUrl(businessName?: string, emailOverride?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      return `${base}/socials`;
+    }
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `socials-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
@@ -220,10 +327,14 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for a single Room page with owner email
+   * Generates direct URL for a single Room page
    */
   static getCustomerRoomUrl(roomId: string, emailOverride?: string, roomLabel?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      const q = roomLabel && roomLabel.trim() ? `?room=${encodeURIComponent(roomLabel.trim())}` : '';
+      return `${base}/rooms/${encodeURIComponent(roomId)}${q}`;
+    }
     const email = this.resolveOwnerEmail(emailOverride);
     const params: string[] = [];
     if (roomLabel && roomLabel.trim()) {
@@ -237,10 +348,14 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the unified Rooms & Prices Hub page with owner email
+   * Generates direct URL for the unified Rooms & Prices Hub page
    */
   static getCustomerRoomsHubUrl(businessName?: string, emailOverride?: string, roomLabel?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      const q = roomLabel && roomLabel.trim() ? `?room=${encodeURIComponent(roomLabel.trim())}` : '';
+      return `${base}/rooms${q}`;
+    }
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const hubId = `rooms-hub-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
@@ -256,10 +371,14 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the standalone Customer Self-Ordering page
+   * Generates direct URL for the standalone Customer Self-Ordering page
    */
   static getCustomerOrdersUrl(businessName?: string, emailOverride?: string, label?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      const q = label && label.trim() ? `?table=${encodeURIComponent(label.trim())}` : '';
+      return `${base}/orders${q}`;
+    }
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const pageId = `customer-orders-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);
@@ -275,10 +394,14 @@ export class QRHostingService {
   }
 
   /**
-   * Generates direct Cloudflare-hosted URL for the standalone Stock / Products Online Store page
+   * Generates direct URL for the standalone Stock / Products Online Store page
    */
   static getStockQrUrl(businessName?: string, emailOverride?: string, label?: string): string {
-    const base = this.getWorkerBaseUrl();
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      const q = label && label.trim() ? `?label=${encodeURIComponent(label.trim())}` : '';
+      return `${base}/stock${q}`;
+    }
     const cleanName = (businessName || 'brivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
     const pageId = `stock-${cleanName}`;
     const email = this.resolveOwnerEmail(emailOverride);

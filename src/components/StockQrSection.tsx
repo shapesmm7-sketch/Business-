@@ -137,7 +137,7 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
       business.name || activePage?.title,
       ownerEmail || business.email
     );
-  }, [business.name, business.email, activePage?.title, ownerEmail]);
+  }, [business.name, business.email, business.subdomain, activePage?.title, ownerEmail]);
 
   const stockPage = useMemo(() => {
     const built = QRHostingService.convertStockCatalogToHostedPage(

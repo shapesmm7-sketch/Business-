@@ -128,6 +128,11 @@ import {
   resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
 import {
+  isMeaningfulBusinessNameForSubdomain,
+  sanitizeSubdomainSlug,
+  suggestSubdomainFromBusinessName,
+} from '../utils/subdomain';
+import {
   allocateStockFEFO,
   calculateBatchExpiryStatus,
   formatInventoryStockLabel,
@@ -864,17 +869,63 @@ export const StorageService = {
           if (mainParsed?.language && !profile.language) {
             profile.language = mainParsed.language;
           }
+          if (mainParsed?.subdomain && !profile.subdomain) {
+            profile.subdomain = mainParsed.subdomain;
+          }
+          if (Array.isArray(mainParsed?.previousSubdomains) && (!Array.isArray(profile.previousSubdomains) || profile.previousSubdomains.length === 0)) {
+            profile.previousSubdomains = mainParsed.previousSubdomains;
+          }
         }
       } catch {}
     }
     if (profile && profile.customFooter && profile.customFooter.includes('Please keep this receipt for warranty and returns')) {
       profile.customFooter = '';
     }
+    if (profile?.subdomain) {
+      const normalizedSub = sanitizeSubdomainSlug(profile.subdomain);
+      profile.subdomain = normalizedSub || undefined;
+    }
     return profile;
   },
 
+  setAuthoritativeSubdomain(subdomain: string, previousSubdomains?: string[]): BusinessProfile {
+    const cleanSub = sanitizeSubdomainSlug(subdomain);
+    const current = this.getProfile();
+    const updated: BusinessProfile = {
+      ...current,
+      subdomain: cleanSub || current.subdomain,
+      previousSubdomains: Array.isArray(previousSubdomains)
+        ? previousSubdomains.map((s) => sanitizeSubdomainSlug(s)).filter(Boolean)
+        : current.previousSubdomains,
+    };
+    writeToStorage(STORAGE_KEYS.PROFILE, stripLegacyProfileColors(updated));
+    return updated;
+  },
+
   saveProfile(profile: BusinessProfile): boolean {
+    const existingProfile = this.getProfile();
     const cleanProfile = stripLegacyProfileColors(profile);
+    const explicitSubdomain = sanitizeSubdomainSlug(cleanProfile.subdomain);
+    const existingSubdomain = sanitizeSubdomainSlug(existingProfile?.subdomain);
+
+    if (explicitSubdomain) {
+      cleanProfile.subdomain = explicitSubdomain;
+    } else if (existingSubdomain) {
+      // Stability rule: changing Business Name never removes or auto-rewrites an existing subdomain
+      cleanProfile.subdomain = existingSubdomain;
+    } else if (isMeaningfulBusinessNameForSubdomain(cleanProfile.name)) {
+      const suggested = suggestSubdomainFromBusinessName(cleanProfile.name);
+      if (suggested) {
+        cleanProfile.subdomain = suggested;
+      }
+    } else {
+      delete cleanProfile.subdomain;
+    }
+
+    if (!Array.isArray(cleanProfile.previousSubdomains) && Array.isArray(existingProfile?.previousSubdomains)) {
+      cleanProfile.previousSubdomains = existingProfile.previousSubdomains;
+    }
+
     const success = writeToStorage(STORAGE_KEYS.PROFILE, cleanProfile);
     if (success) {
       // Auto-upload compressed logo to Cloudflare R2 (overwritten in place as logo.webp)
@@ -2179,6 +2230,10 @@ export const StorageService = {
             phone: rawIncomingProfile.phone || currentProfile.phone || '',
             email: rawIncomingProfile.email || currentProfile.email || '',
             currency: rawIncomingProfile.currency || currentProfile.currency || 'UGX',
+            subdomain: rawIncomingProfile.subdomain || currentProfile.subdomain,
+            previousSubdomains: Array.isArray(rawIncomingProfile.previousSubdomains)
+              ? rawIncomingProfile.previousSubdomains
+              : currentProfile.previousSubdomains,
             logo: incomingLogo || currentProfile.logo,
             signature: incomingSig || currentProfile.signature,
           });
@@ -2190,6 +2245,10 @@ export const StorageService = {
             phone: currentProfile.phone || rawIncomingProfile.phone || '',
             email: currentProfile.email || rawIncomingProfile.email || '',
             currency: currentProfile.currency || rawIncomingProfile.currency || 'UGX',
+            subdomain: rawIncomingProfile.subdomain || currentProfile.subdomain,
+            previousSubdomains: Array.isArray(rawIncomingProfile.previousSubdomains)
+              ? rawIncomingProfile.previousSubdomains
+              : currentProfile.previousSubdomains,
             logo: currentProfile.logo || incomingLogo,
             signature: currentProfile.signature || incomingSig,
           });

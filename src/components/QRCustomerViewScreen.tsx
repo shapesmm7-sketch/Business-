@@ -490,7 +490,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     return Array.from(set);
   }, [page.menuCategories, effectiveMenuItems]);
 
-  const pathname = typeof window !== 'undefined' ? (window.location.pathname || '').toLowerCase() : '';
+  const pathname = typeof window !== 'undefined' ? (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') : '';
   const searchParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : new URLSearchParams();
 
   const isEventsHub =
@@ -500,6 +500,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     page.id === 'events-hub-all' ||
     page.id === 'events' ||
     page.id.includes('events-hub') ||
+    pathname === '/events' ||
     pathname.includes('/qr/events-hub') ||
     pathname.includes('/qr/events') ||
     searchParams.get('tab') === 'events' ||
@@ -509,6 +510,8 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     page.pageType === 'customer_orders' ||
     page.id.startsWith('customer-orders') ||
     page.id.startsWith('customer_orders') ||
+    pathname === '/orders' ||
+    pathname === '/customer-orders' ||
     pathname.includes('/qr/customer-orders') ||
     searchParams.get('tab') === 'customer-orders' ||
     searchParams.get('order') === '1' ||
@@ -516,6 +519,10 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
 
   const isBusinessPage =
     !isCustomerOrdersPage &&
+    !pathname.startsWith('/events') &&
+    !pathname.startsWith('/rooms') &&
+    pathname !== '/socials' &&
+    pathname !== '/websites' &&
     (page.id.startsWith('qr-') ||
       page.id.startsWith('business-') ||
       page.id === 'default' ||
@@ -535,6 +542,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     (isEventsHub ||
       page.pageType === 'event' ||
       page.id.startsWith('event-') ||
+      pathname.startsWith('/events/') ||
       pathname.includes('/qr/event-'));
 
   const isRoomPage =
@@ -546,6 +554,8 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
       page.id.startsWith('room-hub') ||
       page.id.startsWith('room-') ||
       page.id === 'rooms' ||
+      pathname === '/rooms' ||
+      pathname.startsWith('/rooms/') ||
       pathname.includes('/qr/rooms') ||
       pathname.includes('/qr/room-') ||
       searchParams.get('tab') === 'rooms' ||
@@ -562,6 +572,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
       page.id.startsWith('social-hub') ||
       page.id === 'socials-hub-all' ||
       page.id === 'socials' ||
+      pathname === '/socials' ||
       pathname.includes('/qr/socials') ||
       pathname.includes('/qr/socials-hub') ||
       searchParams.get('tab') === 'socials' ||
@@ -579,6 +590,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
       page.id.startsWith('web-hub') ||
       page.id === 'websites-hub-all' ||
       page.id === 'websites' ||
+      pathname === '/websites' ||
       pathname.includes('/qr/websites') ||
       pathname.includes('/qr/websites-hub') ||
       searchParams.get('tab') === 'websites' ||

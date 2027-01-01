@@ -396,7 +396,7 @@ export const SocialsQrSection: React.FC<SocialsQrSectionProps> = ({
 
   const allHubUrl = useMemo(() => {
     return QRHostingService.getCustomerSocialsHubUrl(business.name, business.email);
-  }, [business.name, business.email]);
+  }, [business.name, business.email, business.subdomain]);
 
   const activeUrl = isAllSelected ? allHubUrl : (activeItem?.fullUrl || '');
   const activeDarkColor = isAllSelected ? allQrColors.darkColor : (activeItem?.darkColor || '#059669');

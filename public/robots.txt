@@ -1,7 +1,13 @@
 User-agent: *
 Allow: /
+Disallow: /api/
+Disallow: /auth/
+Disallow: /callback
 
 User-agent: Googlebot
 Allow: /
+Disallow: /api/
+Disallow: /auth/
+Disallow: /callback
 
 Sitemap: https://briivu.com/sitemap.xml

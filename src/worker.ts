@@ -35,6 +35,15 @@ import {
   ensurePesapalD1Tables,
   handlePesapalRoutes,
 } from './server/pesapalSubscriptionApi';
+import {
+  BRIIVU_ROOT_DOMAIN,
+  buildSubdomainCandidatesFromName,
+  buildSubdomainOrigin,
+  extractBusinessSubdomainFromHostname,
+  isMeaningfulBusinessNameForSubdomain,
+  sanitizeSubdomainSlug,
+  validateSubdomainCandidate,
+} from './utils/subdomain';
 
 export interface Env {
   ASSETS: {
@@ -2537,9 +2546,20 @@ export async function ensureD1Tables(db: any): Promise<void> {
             email TEXT,
             address TEXT,
             currency TEXT,
+            subdomain TEXT,
             updated_at TEXT
           )
         `),
+        db.prepare(`
+          CREATE TABLE IF NOT EXISTS business_domains (
+            subdomain TEXT PRIMARY KEY,
+            user_email TEXT NOT NULL,
+            is_primary INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_business_domains_email ON business_domains(user_email)`),
         db.prepare(`
           CREATE TABLE IF NOT EXISTS qr_pages (
             id TEXT PRIMARY KEY,
@@ -2784,6 +2804,15 @@ export async function ensureD1Tables(db: any): Promise<void> {
           updated_at TEXT NOT NULL
         )`,
         `CREATE INDEX IF NOT EXISTS idx_edu_asset_req_status ON educational_asset_requests(status, created_at)`,
+        `ALTER TABLE business_profile ADD COLUMN subdomain TEXT`,
+        `CREATE TABLE IF NOT EXISTS business_domains (
+          subdomain TEXT PRIMARY KEY,
+          user_email TEXT NOT NULL,
+          is_primary INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )`,
+        `CREATE INDEX IF NOT EXISTS idx_business_domains_email ON business_domains(user_email)`,
         `CREATE INDEX IF NOT EXISTS idx_edu_asset_req_subject ON educational_asset_requests(subject)`,
       ];
       await Promise.allSettled(
@@ -5504,9 +5533,604 @@ export async function resolveHostedQrPage(
 const DEFAULT_GOOGLE_WEB_CLIENT_ID =
   '97897075021-g672moeae0a7i2834ipcjpot5u7fur8e.apps.googleusercontent.com';
 
+async function getUserDomainState(
+  db: any,
+  userEmail: string
+): Promise<{ subdomain: string | null; aliases: string[] }> {
+  const cleanEmail = String(userEmail || '').toLowerCase().trim();
+  if (!db || !cleanEmail) return { subdomain: null, aliases: [] };
+  try {
+    await ensureD1Tables(db);
+    const rowsRes: any = await db
+      .prepare(
+        `SELECT subdomain, is_primary FROM business_domains WHERE LOWER(user_email) = ? ORDER BY is_primary DESC, updated_at DESC`
+      )
+      .bind(cleanEmail)
+      .all()
+      .catch(() => ({ results: [] }));
+    const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+    const primaryRow = rows.find((r: any) => Number(r?.is_primary) === 1) || rows[0];
+    const primarySub = primaryRow?.subdomain ? sanitizeSubdomainSlug(primaryRow.subdomain) : null;
+    const aliases = rows
+      .map((r: any) => sanitizeSubdomainSlug(r?.subdomain))
+      .filter((s: string) => s && s !== primarySub);
+    return { subdomain: primarySub || null, aliases };
+  } catch {
+    return { subdomain: null, aliases: [] };
+  }
+}
+
+async function resolveOrAutoAssignSubdomain(
+  db: any,
+  userEmail: string,
+  businessName?: unknown
+): Promise<{ subdomain: string | null; aliases: string[] }> {
+  const cleanEmail = String(userEmail || '').toLowerCase().trim();
+  if (!db || !cleanEmail || !cleanEmail.includes('@') || cleanEmail.startsWith('brivu-usr-')) {
+    return { subdomain: null, aliases: [] };
+  }
+
+  const existing = await getUserDomainState(db, cleanEmail);
+  if (existing.subdomain) {
+    // Stability rule: once assigned, never auto-change subdomain when business name changes
+    return existing;
+  }
+
+  let candidateName = typeof businessName === 'string' ? businessName.trim() : '';
+  if (!isMeaningfulBusinessNameForSubdomain(candidateName)) {
+    const bizRow: any = await db
+      .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+      .bind(cleanEmail)
+      .first()
+      .catch(() => null);
+    if (bizRow?.name && isMeaningfulBusinessNameForSubdomain(bizRow.name)) {
+      candidateName = String(bizRow.name).trim();
+    }
+  }
+  if (!isMeaningfulBusinessNameForSubdomain(candidateName)) {
+    return { subdomain: null, aliases: [] };
+  }
+
+  const baseCandidates = buildSubdomainCandidatesFromName(candidateName, 20);
+  if (baseCandidates.length === 0) {
+    return { subdomain: null, aliases: [] };
+  }
+  const baseSlug = baseCandidates[0];
+  const randomSuffixes = Array.from({ length: 4 }, () => {
+    const rnd = Math.random().toString(36).replace(/[^a-z0-9]/g, '').slice(0, 4) || '1a2b';
+    return `${baseSlug.slice(0, 40).replace(/-+$/g, '')}-${rnd}`;
+  });
+  const candidates = [...baseCandidates, ...randomSuffixes];
+  const nowIso = new Date().toISOString();
+
+  for (const candidate of candidates) {
+    const validation = validateSubdomainCandidate(candidate);
+    if (!validation.valid) continue;
+    const slug = validation.slug;
+    try {
+      await db
+        .prepare(
+          `INSERT INTO business_domains (subdomain, user_email, is_primary, created_at, updated_at)
+           VALUES (?, ?, 1, ?, ?)
+           ON CONFLICT(subdomain) DO NOTHING`
+        )
+        .bind(slug, cleanEmail, nowIso, nowIso)
+        .run();
+
+      const ownerRow: any = await db
+        .prepare(`SELECT user_email FROM business_domains WHERE subdomain = ? LIMIT 1`)
+        .bind(slug)
+        .first()
+        .catch(() => null);
+      if (ownerRow && String(ownerRow.user_email || '').toLowerCase().trim() === cleanEmail) {
+        await db
+          .prepare(`UPDATE business_profile SET subdomain = ? WHERE LOWER(user_email) = ?`)
+          .bind(slug, cleanEmail)
+          .run()
+          .catch(() => {});
+        return { subdomain: slug, aliases: [] };
+      }
+    } catch {
+      // Try next candidate on transient conflict
+    }
+  }
+
+  return await getUserDomainState(db, cleanEmail);
+}
+
+async function resolveUserBySubdomain(
+  db: any,
+  rawSubdomain: string
+): Promise<{ userEmail: string; isPrimary: boolean; primarySubdomain: string } | null> {
+  const cleanSub = sanitizeSubdomainSlug(rawSubdomain);
+  if (!db || !cleanSub) return null;
+  try {
+    await ensureD1Tables(db);
+    const row: any = await db
+      .prepare(`SELECT subdomain, user_email, is_primary FROM business_domains WHERE subdomain = ? LIMIT 1`)
+      .bind(cleanSub)
+      .first()
+      .catch(() => null);
+    if (!row?.user_email) return null;
+    const ownerEmail = String(row.user_email).toLowerCase().trim();
+    const isPrimary = Number(row.is_primary) === 1;
+    let primarySubdomain = cleanSub;
+    if (!isPrimary) {
+      const primaryRow: any = await db
+        .prepare(
+          `SELECT subdomain FROM business_domains WHERE LOWER(user_email) = ? AND is_primary = 1 ORDER BY updated_at DESC LIMIT 1`
+        )
+        .bind(ownerEmail)
+        .first()
+        .catch(() => null);
+      if (primaryRow?.subdomain) {
+        primarySubdomain = sanitizeSubdomainSlug(primaryRow.subdomain) || cleanSub;
+      }
+    }
+    return { userEmail: ownerEmail, isPrimary, primarySubdomain };
+  } catch {
+    return null;
+  }
+}
+
+function resolveSubdomainRoutePageId(url: URL): string {
+  const params = url.searchParams;
+  const fromQuery =
+    params.get('qr') ||
+    params.get('event') ||
+    params.get('eventId') ||
+    (params.get('events') ? 'events-hub-all' : '') ||
+    params.get('website') ||
+    params.get('websiteId') ||
+    (params.get('websites') ? 'websites-hub-all' : '') ||
+    params.get('social') ||
+    params.get('socialId') ||
+    (params.get('socials') ? 'socials-hub-all' : '') ||
+    params.get('room') ||
+    params.get('roomId') ||
+    (params.get('rooms') ? 'rooms-hub-all' : '');
+  if (fromQuery) return fromQuery;
+
+  const p = (url.pathname || '/').replace(/\/+$/, '') || '/';
+  const lower = p.toLowerCase();
+  if (lower === '/orders' || lower === '/customer-orders') return 'customer-orders-all';
+  if (lower === '/stock' || lower === '/shop' || lower === '/store') return 'stock-all';
+  if (lower === '/events') return 'events-hub-all';
+  if (lower.startsWith('/events/')) return decodeURIComponent(p.slice('/events/'.length).split('/')[0] || 'events-hub-all');
+  if (lower === '/websites') return 'websites-hub-all';
+  if (lower === '/socials') return 'socials-hub-all';
+  if (lower === '/rooms') return 'rooms-hub-all';
+  if (lower.startsWith('/rooms/')) return decodeURIComponent(p.slice('/rooms/'.length).split('/')[0] || 'rooms-hub-all');
+  if (lower.startsWith('/qr/')) return decodeURIComponent(p.slice('/qr/'.length).split('/')[0] || 'latest');
+
+  const tab = (params.get('tab') || '').toLowerCase().trim();
+  if (tab === 'stock' || tab === 'stock-catalog' || params.has('stock')) return 'stock-all';
+  if (tab === 'customer-orders' || params.get('order') === '1') return 'customer-orders-all';
+  if (tab === 'websites' || tab === 'website') return 'websites-hub-all';
+  if (tab === 'socials' || tab === 'social') return 'socials-hub-all';
+  if (tab === 'events' || tab === 'event') return 'events-hub-all';
+  if (tab === 'rooms' || tab === 'room') return 'rooms-hub-all';
+  return 'latest';
+}
+
+function escapeXmlText(str: unknown): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeHtmlText(str: unknown): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeScriptJson(val: any): string {
+  return JSON.stringify(val)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function toSitemapLastmod(raw: unknown): string | null {
+  if (!raw) return null;
+  const parsed = Date.parse(String(raw));
+  if (!Number.isFinite(parsed)) return null;
+  return new Date(parsed).toISOString().split('T')[0];
+}
+
+function isSubdomainUserIndexable(userRow: any): boolean {
+  if (!userRow) return true;
+  if (userRow.grace_purged_at) return false;
+  const state = computeUserTrialState(userRow);
+  return !state.isGracePeriodExpired;
+}
+
+interface SitemapUrlEntry {
+  loc: string;
+  lastmod?: string | null;
+  changefreq: string;
+  priority: string;
+}
+
+async function buildSubdomainSitemapUrls(
+  db: any,
+  ownerEmail: string,
+  subdomain: string
+): Promise<SitemapUrlEntry[]> {
+  const cleanEmail = String(ownerEmail || '').toLowerCase().trim();
+  const base = buildSubdomainOrigin(subdomain);
+  if (!db || !cleanEmail) return [];
+
+  const userRow: any = await db
+    .prepare(
+      `SELECT id, email, subscription_status, subscription_tier, subscription_expires_at, trial_started_at, created_at, grace_purged_at
+       FROM users WHERE LOWER(email) = ? OR id = ? LIMIT 1`
+    )
+    .bind(cleanEmail, cleanEmail)
+    .first()
+    .catch(() => null);
+  if (userRow && !isSubdomainUserIndexable(userRow)) {
+    return [];
+  }
+
+  const [domainRow, bizRow, qrRowsRes, prodStats]: any[] = await Promise.all([
+    db
+      .prepare(`SELECT updated_at FROM business_domains WHERE subdomain = ? LIMIT 1`)
+      .bind(subdomain)
+      .first()
+      .catch(() => null),
+    db
+      .prepare(`SELECT name, updated_at FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+      .bind(cleanEmail)
+      .first()
+      .catch(() => null),
+    db
+      .prepare(`SELECT id, page_json, updated_at FROM qr_pages WHERE LOWER(user_email) = ? LIMIT 300`)
+      .bind(cleanEmail)
+      .all()
+      .catch(() => null),
+    db
+      .prepare(`SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_upd FROM products WHERE LOWER(shop_id) = ?`)
+      .bind(cleanEmail)
+      .first()
+      .catch(() => null),
+  ]);
+
+  const qrRows = Array.isArray(qrRowsRes?.results) ? qrRowsRes.results : [];
+  let hasBizHub = Boolean(bizRow?.name && String(bizRow.name).trim());
+  let bizLastmod = toSitemapLastmod(bizRow?.updated_at || domainRow?.updated_at);
+  let hasStock = Number(prodStats?.cnt || 0) > 0;
+  let stockLastmod = toSitemapLastmod(prodStats?.last_upd);
+  let hasOrders = false;
+  let ordersLastmod: string | null = null;
+  let hasWebsites = false;
+  let websitesLastmod: string | null = null;
+  let hasSocials = false;
+  let socialsLastmod: string | null = null;
+  const eventMap = new Map<string, string | null>();
+  const roomMap = new Map<string, string | null>();
+  let eventsLastmod: string | null = null;
+  let roomsLastmod: string | null = null;
+
+  for (const row of qrRows) {
+    const rowId = String(row?.id || '').toLowerCase();
+    const rowMod = toSitemapLastmod(row?.updated_at);
+    let parsed: any = null;
+    try {
+      parsed = row?.page_json ? JSON.parse(row.page_json) : null;
+    } catch {}
+    if (!parsed || typeof parsed !== 'object') continue;
+    const pageType = String(parsed.pageType || '').toLowerCase();
+    const real = hasRealQrPageContent(parsed);
+
+    if (rowId.endsWith('_stock_catalog') || pageType === 'stock_catalog') {
+      if (Array.isArray(parsed.stockItems) && parsed.stockItems.length > 0) {
+        hasStock = true;
+        stockLastmod = stockLastmod || rowMod;
+      }
+      continue;
+    }
+
+    if (rowId.endsWith('_customer_orders') || pageType === 'customer_orders') {
+      if (real) {
+        hasOrders = true;
+        ordersLastmod = ordersLastmod || rowMod;
+      }
+      continue;
+    }
+
+    if (rowId.endsWith('_websites') || pageType === 'websites_hub') {
+      if (Array.isArray(parsed.websitesQrItems) && parsed.websitesQrItems.length > 0) {
+        hasWebsites = true;
+        websitesLastmod = websitesLastmod || rowMod;
+      }
+      continue;
+    }
+
+    if (rowId.endsWith('_socials') || pageType === 'socials_hub') {
+      if (Array.isArray(parsed.socialsQrItems) && parsed.socialsQrItems.length > 0) {
+        hasSocials = true;
+        socialsLastmod = socialsLastmod || rowMod;
+      }
+      continue;
+    }
+
+    if (rowId.endsWith('_events') || pageType === 'events_hub' || pageType === 'event') {
+      const items = Array.isArray(parsed.eventsQrItems) ? parsed.eventsQrItems : [];
+      if (items.length > 0) {
+        eventsLastmod = eventsLastmod || rowMod;
+        for (const evt of items) {
+          if (evt?.id) eventMap.set(String(evt.id), rowMod);
+        }
+      } else if (pageType === 'event' && parsed.id) {
+        eventsLastmod = eventsLastmod || rowMod;
+        eventMap.set(String(parsed.id), rowMod);
+      }
+      continue;
+    }
+
+    if (rowId.endsWith('_rooms') || pageType === 'rooms_hub' || pageType === 'room') {
+      const items = Array.isArray(parsed.roomsQrItems) ? parsed.roomsQrItems : [];
+      if (items.length > 0) {
+        hasOrders = true;
+        roomsLastmod = roomsLastmod || rowMod;
+        for (const rm of items) {
+          if (rm?.id) roomMap.set(String(rm.id), rowMod);
+        }
+      } else if (pageType === 'room' && parsed.id) {
+        hasOrders = true;
+        roomsLastmod = roomsLastmod || rowMod;
+        roomMap.set(String(parsed.id), rowMod);
+      }
+      continue;
+    }
+
+    if (real) {
+      hasBizHub = true;
+      bizLastmod = bizLastmod || rowMod;
+      if (Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0) {
+        hasOrders = true;
+        ordersLastmod = ordersLastmod || rowMod;
+      }
+    }
+  }
+
+  const urls: SitemapUrlEntry[] = [];
+  if (hasBizHub || hasStock || hasOrders || eventMap.size > 0 || roomMap.size > 0 || hasWebsites || hasSocials) {
+    urls.push({ loc: `${base}/`, lastmod: bizLastmod, changefreq: 'daily', priority: '1.0' });
+  }
+  if (hasStock) {
+    urls.push({ loc: `${base}/stock`, lastmod: stockLastmod || bizLastmod, changefreq: 'daily', priority: '0.9' });
+  }
+  if (hasOrders) {
+    urls.push({ loc: `${base}/orders`, lastmod: ordersLastmod || bizLastmod, changefreq: 'daily', priority: '0.8' });
+  }
+  if (eventMap.size > 0) {
+    urls.push({ loc: `${base}/events`, lastmod: eventsLastmod || bizLastmod, changefreq: 'daily', priority: '0.8' });
+    for (const [evtId, evtMod] of Array.from(eventMap.entries()).slice(0, 200)) {
+      urls.push({
+        loc: `${base}/events/${encodeURIComponent(evtId)}`,
+        lastmod: evtMod || eventsLastmod,
+        changefreq: 'weekly',
+        priority: '0.7',
+      });
+    }
+  }
+  if (roomMap.size > 0) {
+    urls.push({ loc: `${base}/rooms`, lastmod: roomsLastmod || bizLastmod, changefreq: 'weekly', priority: '0.8' });
+    for (const [roomId, roomMod] of Array.from(roomMap.entries()).slice(0, 200)) {
+      urls.push({
+        loc: `${base}/rooms/${encodeURIComponent(roomId)}`,
+        lastmod: roomMod || roomsLastmod,
+        changefreq: 'weekly',
+        priority: '0.7',
+      });
+    }
+  }
+  if (hasWebsites) {
+    urls.push({ loc: `${base}/websites`, lastmod: websitesLastmod || bizLastmod, changefreq: 'weekly', priority: '0.6' });
+  }
+  if (hasSocials) {
+    urls.push({ loc: `${base}/socials`, lastmod: socialsLastmod || bizLastmod, changefreq: 'weekly', priority: '0.6' });
+  }
+  return urls;
+}
+
+async function renderPublicStoresDirectoryHtml(db: any, rootOrigin: string): Promise<string> {
+  const entries: Array<{ subdomain: string; name: string; description: string; address: string; updatedAt: string | null }> = [];
+  if (db) {
+    try {
+      await ensureD1Tables(db);
+      const rowsRes: any = await db
+        .prepare(
+          `SELECT bd.subdomain, bd.updated_at AS domain_updated_at,
+                  bp.name AS biz_name, bp.description AS biz_desc, bp.address AS biz_addr, bp.updated_at AS biz_updated_at,
+                  u.id AS user_row_id, u.email AS user_row_email, u.subscription_status, u.subscription_tier,
+                  u.subscription_expires_at, u.trial_started_at, u.created_at, u.grace_purged_at
+           FROM business_domains bd
+           LEFT JOIN business_profile bp ON LOWER(bp.user_email) = LOWER(bd.user_email)
+           LEFT JOIN users u ON LOWER(u.email) = LOWER(bd.user_email)
+           WHERE bd.is_primary = 1
+           ORDER BY COALESCE(bp.updated_at, bd.updated_at) DESC
+           LIMIT 500`
+        )
+        .all()
+        .catch(() => null);
+
+      for (const r of (rowsRes?.results || []) as any[]) {
+        const sub = sanitizeSubdomainSlug(r?.subdomain);
+        if (!sub) continue;
+        if (r?.user_row_id && !isSubdomainUserIndexable(r)) continue;
+        const bizName = String(r?.biz_name || '').trim() || sub;
+        entries.push({
+          subdomain: sub,
+          name: bizName,
+          description: String(r?.biz_desc || '').trim().slice(0, 180),
+          address: String(r?.biz_addr || '').trim().slice(0, 120),
+          updatedAt: toSitemapLastmod(r?.biz_updated_at || r?.domain_updated_at),
+        });
+      }
+    } catch {}
+  }
+
+  const directoryJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: 'Briivu Business Directory – Live Storefronts & Menus',
+    url: `${rootOrigin}/stores`,
+    description: 'Explore verified businesses, online stores, digital menus, and event pages powered by Briivu.',
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: entries.length,
+      itemListElement: entries.slice(0, 100).map((e, idx) => ({
+        '@type': 'ListItem',
+        position: idx + 1,
+        name: e.name,
+        url: `${buildSubdomainOrigin(e.subdomain)}/`,
+      })),
+    },
+  };
+
+  const cardsHtml =
+    entries.length > 0
+      ? entries
+          .map((e) => {
+            const href = `${buildSubdomainOrigin(e.subdomain)}/`;
+            const subLabel = `${e.subdomain}.${BRIIVU_ROOT_DOMAIN}`;
+            return `<article style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:6px;">
+              <h2 style="font-size:16px;font-weight:700;margin:0;color:#0f172a;"><a href="${escapeHtmlText(href)}" style="color:#059669;text-decoration:none;">${escapeHtmlText(e.name)}</a></h2>
+              <div style="font-size:12px;font-family:ui-monospace,monospace;color:#475569;">${escapeHtmlText(subLabel)}</div>
+              ${e.description ? `<p style="font-size:13px;color:#334155;margin:4px 0 0;line-height:1.45;">${escapeHtmlText(e.description)}</p>` : ''}
+              ${e.address ? `<div style="font-size:12px;color:#64748b;">${escapeHtmlText(e.address)}</div>` : ''}
+              <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:10px;font-size:12px;">
+                <a href="${escapeHtmlText(href)}" style="color:#059669;font-weight:600;text-decoration:none;">Visit Storefront</a>
+                <a href="${escapeHtmlText(`${buildSubdomainOrigin(e.subdomain)}/stock`)}" style="color:#0284c7;text-decoration:none;">Online Shop</a>
+                <a href="${escapeHtmlText(`${buildSubdomainOrigin(e.subdomain)}/orders`)}" style="color:#0284c7;text-decoration:none;">Order Online</a>
+              </div>
+            </article>`;
+          })
+          .join('\n')
+      : `<p style="color:#64748b;font-size:14px;">No public storefronts are listed yet. Create your business storefront on <a href="${escapeHtmlText(rootOrigin)}">Briivu</a>.</p>`;
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Briivu Business Directory – Live Storefronts & Online Menus</title>
+  <meta name="description" content="Discover live business storefronts, digital menus, online stock shops, and event pages powered by Briivu." />
+  <meta name="robots" content="index, follow" />
+  <link rel="canonical" href="${escapeHtmlText(`${rootOrigin}/stores`)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Briivu" />
+  <meta property="og:url" content="${escapeHtmlText(`${rootOrigin}/stores`)}" />
+  <meta property="og:title" content="Briivu Business Directory – Live Storefronts & Online Menus" />
+  <meta property="og:description" content="Discover live business storefronts, digital menus, online stock shops, and event pages powered by Briivu." />
+  <meta property="og:image" content="${escapeHtmlText(`${rootOrigin}/icon-512.png`)}" />
+  <script type="application/ld+json">${safeScriptJson(directoryJsonLd)}</script>
+</head>
+<body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:32px 16px;">
+  <main style="max-width:980px;margin:0 auto;">
+    <header style="margin-bottom:24px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+      <div>
+        <h1 style="font-size:24px;font-weight:800;margin:0 0 6px;">Briivu Business Storefronts Directory</h1>
+        <p style="font-size:14px;color:#475569;margin:0;">Live storefronts, QR menus, stock catalogs, and online order pages hosted on Briivu.</p>
+      </div>
+      <a href="${escapeHtmlText(rootOrigin)}" style="background:#059669;color:#fff;text-decoration:none;font-weight:700;font-size:13px;padding:10px 16px;border-radius:10px;">Open Briivu App</a>
+    </header>
+    <section style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;">
+      ${cardsHtml}
+    </section>
+    <footer style="margin-top:32px;padding-top:16px;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;display:flex;gap:14px;flex-wrap:wrap;">
+      <a href="${escapeHtmlText(rootOrigin)}" style="color:#475569;">Briivu Home</a>
+      <a href="${escapeHtmlText(`${rootOrigin}/privacypolicy`)}" style="color:#475569;">Privacy Policy</a>
+      <a href="${escapeHtmlText(`${rootOrigin}/termsofuse`)}" style="color:#475569;">Terms of Use</a>
+      <a href="${escapeHtmlText(`${rootOrigin}/sitemap.xml`)}" style="color:#475569;">Sitemap</a>
+    </footer>
+  </main>
+</body>
+</html>`;
+}
+
+function injectSeoMetadataIntoHtml(
+  html: string,
+  seo: {
+    title?: string;
+    description?: string;
+    canonicalUrl?: string;
+    ogImage?: string;
+    robots?: string;
+    jsonLd?: Record<string, any>;
+    noscriptHtml?: string;
+  }
+): string {
+  let out = html;
+  const upsertTag = (pattern: RegExp, replacement: string) => {
+    if (pattern.test(out)) {
+      out = out.replace(pattern, replacement);
+    } else if (out.includes('</head>')) {
+      out = out.replace('</head>', `    ${replacement}\n  </head>`);
+    }
+  };
+
+  if (seo.title) {
+    const safeTitle = escapeHtmlText(seo.title);
+    out = out.replace(/<title>.*?<\/title>/i, `<title>${safeTitle}</title>`);
+    upsertTag(/<meta property="og:title" content=".*?"\s*\/>/i, `<meta property="og:title" content="${safeTitle}" />`);
+    upsertTag(/<meta name="twitter:title" content=".*?"\s*\/>/i, `<meta name="twitter:title" content="${safeTitle}" />`);
+  }
+  if (seo.description) {
+    const cleanDesc = String(seo.description).replace(/\s+/g, ' ').trim().slice(0, 160);
+    const safeDesc = escapeHtmlText(cleanDesc);
+    upsertTag(/<meta name="description" content=".*?"\s*\/>/i, `<meta name="description" content="${safeDesc}" />`);
+    upsertTag(/<meta property="og:description" content=".*?"\s*\/>/i, `<meta property="og:description" content="${safeDesc}" />`);
+    upsertTag(/<meta name="twitter:description" content=".*?"\s*\/>/i, `<meta name="twitter:description" content="${safeDesc}" />`);
+  }
+  if (seo.canonicalUrl) {
+    const safeUrl = escapeHtmlText(seo.canonicalUrl);
+    upsertTag(/<link rel="canonical" href=".*?"\s*\/>/i, `<link rel="canonical" href="${safeUrl}" />`);
+    upsertTag(/<meta property="og:url" content=".*?"\s*\/>/i, `<meta property="og:url" content="${safeUrl}" />`);
+  }
+  if (seo.ogImage) {
+    const safeImg = escapeHtmlText(seo.ogImage);
+    upsertTag(/<meta property="og:image" content=".*?"\s*\/>/i, `<meta property="og:image" content="${safeImg}" />`);
+    upsertTag(/<meta name="twitter:image" content=".*?"\s*\/>/i, `<meta name="twitter:image" content="${safeImg}" />`);
+  }
+  if (seo.robots) {
+    const safeRobots = escapeHtmlText(seo.robots);
+    upsertTag(/<meta name="robots" content=".*?"\s*\/>/i, `<meta name="robots" content="${safeRobots}" />`);
+    upsertTag(/<meta name="googlebot" content=".*?"\s*\/>/i, `<meta name="googlebot" content="${safeRobots}" />`);
+  }
+  if (seo.jsonLd) {
+    const ldScript = `<script id="__SEO_JSON_LD__" type="application/ld+json">${safeScriptJson(seo.jsonLd)}</script>`;
+    if (/<script id="__SEO_JSON_LD__"[^>]*>[\s\S]*?<\/script>/i.test(out)) {
+      out = out.replace(/<script id="__SEO_JSON_LD__"[^>]*>[\s\S]*?<\/script>/i, ldScript);
+    } else if (out.includes('</head>')) {
+      out = out.replace('</head>', `    ${ldScript}\n  </head>`);
+    }
+  }
+  if (seo.noscriptHtml) {
+    out = out.replace(
+      /<noscript>[\s\S]*?(?:<!--\/#noscript-seo-->|<\/noscript>)/i,
+      `<noscript>${seo.noscriptHtml}</noscript><!--/#noscript-seo-->`
+    );
+  }
+  return out;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil?: (promise: Promise<any>) => void }): Promise<Response> {
     const url = new URL(request.url);
+    const hostSubdomain = extractBusinessSubdomainFromHostname(url.hostname);
     const googleWebClientId =
       (env.GOOGLE_WEB_CLIENT_ID || '').trim().replace(/^['"]|['"]$/g, '') ||
       DEFAULT_GOOGLE_WEB_CLIENT_ID;
@@ -5542,7 +6166,29 @@ export default {
       });
     }
 
-    // 1b. Digital Asset Links for Android Credential Sharing & App Links verification
+    // 1b. Subdomain API isolation: business subdomains only serve public customer/QR/catalog/order/file endpoints.
+    // All merchant logins, sync, integrations, and domain settings remain strictly on https://briivu.com.
+    if (hostSubdomain && url.pathname.startsWith('/api/')) {
+      const p = url.pathname;
+      const isPublicSubdomainApi =
+        p === '/api/health' ||
+        (p.startsWith('/api/qr/') && request.method === 'GET') ||
+        p.startsWith('/api/public/qr-catalog/') ||
+        p === '/api/public/customer-orders' ||
+        p.startsWith('/api/public/customer-orders/') ||
+        (p.startsWith('/api/files/') && (request.method === 'GET' || request.method === 'HEAD'));
+      if (!isPublicSubdomainApi) {
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            error: `Merchant login and account APIs are only available on https://${BRIIVU_ROOT_DOMAIN}.`,
+          }),
+          { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+    }
+
+    // 1c. Digital Asset Links for Android Credential Sharing & App Links verification
     if (
       url.pathname === '/.well-known/assetlinks.json' ||
       url.pathname === '/.well-known/assetlinks'
@@ -5600,18 +6246,61 @@ export default {
       return await handleAfpAdsTxt(request, env, getD1Database(env));
     }
 
-    // 2.0b Public robots.txt and sitemap.xml so search engines can crawl and index all public pages
+    // 2.0b Public robots.txt, sitemaps (root sitemapindex + per-subdomain urlset), and /stores directory
     if (request.method === 'GET' && url.pathname === '/robots.txt') {
+      const db = getD1Database(env);
+      if (hostSubdomain) {
+        const subInfo = db ? await resolveUserBySubdomain(db, hostSubdomain) : null;
+        if (!subInfo) {
+          return new Response('User-agent: *\nDisallow: /\n', {
+            status: 200,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': 'public, max-age=300',
+            },
+          });
+        }
+        const targetSlug = subInfo.primarySubdomain || hostSubdomain;
+        const subOrigin = buildSubdomainOrigin(targetSlug);
+        const body = [
+          'User-agent: *',
+          'Allow: /',
+          'Disallow: /api/',
+          '',
+          'User-agent: Googlebot',
+          'Allow: /',
+          'Disallow: /api/',
+          '',
+          `Sitemap: ${subOrigin}/sitemap.xml`,
+          '',
+        ].join('\n');
+        return new Response(body, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'public, max-age=3600',
+          },
+        });
+      }
+
       const origin =
         /^https:\/\/(briivu\.com|www\.briivu\.com)$/i.test(url.origin)
-          ? 'https://briivu.com'
+          ? `https://${BRIIVU_ROOT_DOMAIN}`
           : url.origin;
       const body = [
         'User-agent: *',
         'Allow: /',
+        'Disallow: /api/',
+        'Disallow: /auth/',
+        'Disallow: /callback',
         '',
         'User-agent: Googlebot',
         'Allow: /',
+        'Disallow: /api/',
+        'Disallow: /auth/',
+        'Disallow: /callback',
         '',
         `Sitemap: ${origin}/sitemap.xml`,
         '',
@@ -5626,13 +6315,14 @@ export default {
       });
     }
 
-    if (request.method === 'GET' && url.pathname === '/sitemap.xml') {
+    if (request.method === 'GET' && url.pathname === '/sitemap-app.xml' && !hostSubdomain) {
       const origin =
         /^https:\/\/(briivu\.com|www\.briivu\.com)$/i.test(url.origin)
-          ? 'https://briivu.com'
+          ? `https://${BRIIVU_ROOT_DOMAIN}`
           : url.origin;
       const urls = [
         { loc: `${origin}/`, changefreq: 'daily', priority: '1.0' },
+        { loc: `${origin}/stores`, changefreq: 'daily', priority: '0.9' },
         { loc: `${origin}/privacypolicy`, changefreq: 'monthly', priority: '0.5' },
         { loc: `${origin}/termsofuse`, changefreq: 'monthly', priority: '0.5' },
       ];
@@ -5641,7 +6331,7 @@ export default {
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
         ...urls.map(
           (u) =>
-            `  <url>\n    <loc>${u.loc}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
+            `  <url>\n    <loc>${escapeXmlText(u.loc)}</loc>\n    <changefreq>${u.changefreq}</changefreq>\n    <priority>${u.priority}</priority>\n  </url>`
         ),
         '</urlset>',
       ].join('\n');
@@ -5651,6 +6341,126 @@ export default {
           ...CORS_HEADERS,
           'Content-Type': 'application/xml; charset=utf-8',
           'Cache-Control': 'public, max-age=3600',
+        },
+      });
+    }
+
+    if (request.method === 'GET' && url.pathname === '/sitemap.xml') {
+      const db = getD1Database(env);
+      if (hostSubdomain) {
+        const subInfo = db ? await resolveUserBySubdomain(db, hostSubdomain) : null;
+        if (!subInfo) {
+          return new Response('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>', {
+            status: 404,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'application/xml; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+        if (!subInfo.isPrimary && subInfo.primarySubdomain && subInfo.primarySubdomain !== hostSubdomain) {
+          return Response.redirect(`${buildSubdomainOrigin(subInfo.primarySubdomain)}/sitemap.xml`, 301);
+        }
+        const entries = await buildSubdomainSitemapUrls(db, subInfo.userEmail, hostSubdomain);
+        const xml = [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+          ...entries.map((u) =>
+            [
+              '  <url>',
+              `    <loc>${escapeXmlText(u.loc)}</loc>`,
+              u.lastmod ? `    <lastmod>${escapeXmlText(u.lastmod)}</lastmod>` : null,
+              `    <changefreq>${u.changefreq}</changefreq>`,
+              `    <priority>${u.priority}</priority>`,
+              '  </url>',
+            ]
+              .filter(Boolean)
+              .join('\n')
+          ),
+          '</urlset>',
+        ].join('\n');
+        return new Response(xml, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/xml; charset=utf-8',
+            'Cache-Control': 'public, max-age=1800',
+          },
+        });
+      }
+
+      const origin =
+        /^https:\/\/(briivu\.com|www\.briivu\.com)$/i.test(url.origin)
+          ? `https://${BRIIVU_ROOT_DOMAIN}`
+          : url.origin;
+      const sitemapRefs: Array<{ loc: string; lastmod?: string | null }> = [
+        { loc: `${origin}/sitemap-app.xml`, lastmod: new Date().toISOString().split('T')[0] },
+      ];
+      if (db) {
+        try {
+          await ensureD1Tables(db);
+          const rowsRes: any = await db
+            .prepare(
+              `SELECT bd.subdomain, bd.updated_at AS domain_updated_at,
+                      u.id AS user_row_id, u.email AS user_row_email, u.subscription_status, u.subscription_tier,
+                      u.subscription_expires_at, u.trial_started_at, u.created_at, u.grace_purged_at
+               FROM business_domains bd
+               LEFT JOIN users u ON LOWER(u.email) = LOWER(bd.user_email)
+               WHERE bd.is_primary = 1
+               ORDER BY bd.updated_at DESC
+               LIMIT 2500`
+            )
+            .all()
+            .catch(() => null);
+          for (const r of (rowsRes?.results || []) as any[]) {
+            const sub = sanitizeSubdomainSlug(r?.subdomain);
+            if (!sub) continue;
+            if (r?.user_row_id && !isSubdomainUserIndexable(r)) continue;
+            sitemapRefs.push({
+              loc: `${buildSubdomainOrigin(sub)}/sitemap.xml`,
+              lastmod: toSitemapLastmod(r?.domain_updated_at),
+            });
+          }
+        } catch {}
+      }
+      const xml = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        ...sitemapRefs.map((s) =>
+          [
+            '  <sitemap>',
+            `    <loc>${escapeXmlText(s.loc)}</loc>`,
+            s.lastmod ? `    <lastmod>${escapeXmlText(s.lastmod)}</lastmod>` : null,
+            '  </sitemap>',
+          ]
+            .filter(Boolean)
+            .join('\n')
+        ),
+        '</sitemapindex>',
+      ].join('\n');
+      return new Response(xml, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Cache-Control': 'public, max-age=1800',
+        },
+      });
+    }
+
+    if (request.method === 'GET' && !hostSubdomain && (url.pathname === '/stores' || url.pathname === '/stores/')) {
+      const origin =
+        /^https:\/\/(briivu\.com|www\.briivu\.com)$/i.test(url.origin)
+          ? `https://${BRIIVU_ROOT_DOMAIN}`
+          : url.origin;
+      const html = await renderPublicStoresDirectoryHtml(getD1Database(env), origin);
+      return new Response(html, {
+        status: 200,
+        headers: {
+          ...CORS_HEADERS,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=900',
         },
       });
     }
@@ -7944,10 +8754,12 @@ export default {
               nowIso
             ).run();
 
+            let assignedDomain: { subdomain: string | null; aliases: string[] } = { subdomain: null, aliases: [] };
             if (businessProfile) {
+              assignedDomain = await resolveOrAutoAssignSubdomain(db, cleanEmail, businessProfile.name);
               await db.prepare(`
-                INSERT INTO business_profile (user_email, name, description, phone, email, address, currency, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO business_profile (user_email, name, description, phone, email, address, currency, subdomain, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_email) DO UPDATE SET
                   name = excluded.name,
                   description = excluded.description,
@@ -7955,6 +8767,7 @@ export default {
                   email = excluded.email,
                   address = excluded.address,
                   currency = excluded.currency,
+                  subdomain = COALESCE(business_profile.subdomain, excluded.subdomain),
                   updated_at = excluded.updated_at
               `).bind(
                 cleanEmail,
@@ -7964,8 +8777,18 @@ export default {
                 businessProfile.email || cleanEmail,
                 businessProfile.address || '',
                 businessProfile.currency || 'UGX',
+                assignedDomain.subdomain || null,
                 nowIso
               ).run();
+            } else {
+              assignedDomain = await getUserDomainState(db, cleanEmail);
+            }
+            if (assignedDomain.subdomain && userPayload.businessProfile) {
+              userPayload.businessProfile = {
+                ...userPayload.businessProfile,
+                subdomain: assignedDomain.subdomain,
+                previousSubdomains: assignedDomain.aliases,
+              };
             }
           } catch (d1Err) {
             console.warn('D1 profile store note:', d1Err);
@@ -7978,6 +8801,8 @@ export default {
             success: true,
             message: 'User profile, email, and data stored successfully in Cloudflare D1',
             user: userPayload,
+            subdomain: userPayload.businessProfile?.subdomain || null,
+            previousSubdomains: userPayload.businessProfile?.previousSubdomains || [],
             timestamp: nowIso,
           }),
           {
@@ -8009,10 +8834,20 @@ export default {
           const uRow: any = await db.prepare('SELECT * FROM users WHERE LOWER(email) = ? OR id = ?').bind(targetEmail, targetEmail).first();
           if (uRow) {
             const userObj = mapDbRowToBrivuUser(uRow);
-            return new Response(JSON.stringify({ ok: true, success: true, user: userObj }), {
-              status: 200,
-              headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
-            });
+            const domainState = await getUserDomainState(db, targetEmail);
+            return new Response(
+              JSON.stringify({
+                ok: true,
+                success: true,
+                user: userObj,
+                subdomain: domainState.subdomain,
+                previousSubdomains: domainState.aliases,
+              }),
+              {
+                status: 200,
+                headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+              }
+            );
           }
         } catch (_) {}
       }
@@ -8021,6 +8856,228 @@ export default {
         JSON.stringify({ ok: false, success: false, message: 'User profile not found in Cloudflare' }),
         { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
       );
+    }
+
+    // 2e-bis. Business Subdomain Management APIs (/api/domains/me, /api/domains/check, /api/domains/claim, /api/domains/release-alias)
+    if (url.pathname.startsWith('/api/domains/')) {
+      const db = getD1Database(env);
+      if (!db) {
+        return new Response(
+          JSON.stringify({ ok: false, error: 'Database not bound on server.' }),
+          { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+      await ensureD1Tables(db);
+      const session = await resolveAuthenticatedSession(request, db, ctx);
+      if (!session) {
+        return new Response(
+          JSON.stringify({ ok: false, expired: true, error: 'Please sign in on Briivu to manage your domain.' }),
+          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+      const ownerEmail = resolveStorageOwnerEmail(session);
+      if (!ownerEmail || !ownerEmail.includes('@') || ownerEmail.startsWith('brivu-usr-')) {
+        return new Response(
+          JSON.stringify({ ok: false, error: 'A signed-in Briivu account is required to manage domains.' }),
+          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.pathname === '/api/domains/me' && request.method === 'GET') {
+        const domainState = await resolveOrAutoAssignSubdomain(db, ownerEmail);
+        const bizRow: any = await db
+          .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+          .bind(ownerEmail)
+          .first()
+          .catch(() => null);
+        const suggestedSlug =
+          domainState.subdomain ||
+          (bizRow?.name ? buildSubdomainCandidatesFromName(bizRow.name, 2)[0] || '' : '');
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            subdomain: domainState.subdomain,
+            domainUrl: domainState.subdomain ? buildSubdomainOrigin(domainState.subdomain) : null,
+            aliases: domainState.aliases,
+            suggestedSlug,
+          }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
+        );
+      }
+
+      if (url.pathname === '/api/domains/check' && request.method === 'GET') {
+        const rawCandidate = url.searchParams.get('subdomain') || '';
+        const check = validateSubdomainCandidate(rawCandidate);
+        if (!check.valid) {
+          return new Response(
+            JSON.stringify({ ok: true, available: false, slug: check.slug, error: check.error }),
+            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const existingRow: any = await db
+          .prepare(`SELECT user_email FROM business_domains WHERE subdomain = ? LIMIT 1`)
+          .bind(check.slug)
+          .first()
+          .catch(() => null);
+        const existingOwner = existingRow?.user_email ? String(existingRow.user_email).toLowerCase().trim() : '';
+        const ownedBySelf = existingOwner === ownerEmail;
+        const available = !existingOwner || ownedBySelf;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            available,
+            ownedBySelf,
+            slug: check.slug,
+            domainUrl: buildSubdomainOrigin(check.slug),
+            error: available ? undefined : `"${check.slug}.${BRIIVU_ROOT_DOMAIN}" is already used by another business.`,
+          }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.pathname === '/api/domains/claim' && request.method === 'POST') {
+        if (session.isWorkerSession && !session.isAssignedAdmin) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Only the business owner or an authorized admin can change the business subdomain.' }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        if (session.isAssignedAdmin && session.businessOwnerEmail) {
+          const adminRes = await resolveAdminAssignmentForOwner(
+            db,
+            session.businessOwnerEmail,
+            session.userEmail,
+            session.workerId
+          );
+          if (!adminRes.found || adminRes.deactivated || !adminRes.permissions?.edit) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'Permission denied: admin Edit permission is required to update domains.' }),
+              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+
+        const body: any = await request.json().catch(() => ({}));
+        const check = validateSubdomainCandidate(body?.subdomain);
+        if (!check.valid) {
+          return new Response(
+            JSON.stringify({ ok: false, error: check.error || 'Invalid subdomain.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const targetSlug = check.slug;
+        const existingRow: any = await db
+          .prepare(`SELECT user_email, is_primary FROM business_domains WHERE subdomain = ? LIMIT 1`)
+          .bind(targetSlug)
+          .first()
+          .catch(() => null);
+        const existingOwner = existingRow?.user_email ? String(existingRow.user_email).toLowerCase().trim() : '';
+        if (existingOwner && existingOwner !== ownerEmail) {
+          return new Response(
+            JSON.stringify({ ok: false, error: `"${targetSlug}.${BRIIVU_ROOT_DOMAIN}" is already taken by another business.` }),
+            { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        // Demote previous primary subdomains to legacy redirect aliases (is_primary = 0) so old printed QR codes keep working
+        await db
+          .prepare(`UPDATE business_domains SET is_primary = 0, updated_at = ? WHERE LOWER(user_email) = ? AND subdomain != ?`)
+          .bind(nowIso, ownerEmail, targetSlug)
+          .run();
+
+        if (existingOwner === ownerEmail) {
+          await db
+            .prepare(`UPDATE business_domains SET is_primary = 1, updated_at = ? WHERE subdomain = ? AND LOWER(user_email) = ?`)
+            .bind(nowIso, targetSlug, ownerEmail)
+            .run();
+        } else {
+          await db
+            .prepare(
+              `INSERT INTO business_domains (subdomain, user_email, is_primary, created_at, updated_at)
+               VALUES (?, ?, 1, ?, ?)
+               ON CONFLICT(subdomain) DO NOTHING`
+            )
+            .bind(targetSlug, ownerEmail, nowIso, nowIso)
+            .run();
+
+          const verifyRow: any = await db
+            .prepare(`SELECT user_email FROM business_domains WHERE subdomain = ? LIMIT 1`)
+            .bind(targetSlug)
+            .first()
+            .catch(() => null);
+          if (!verifyRow || String(verifyRow.user_email || '').toLowerCase().trim() !== ownerEmail) {
+            return new Response(
+              JSON.stringify({ ok: false, error: 'That subdomain was just claimed by someone else. Please pick another.' }),
+              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            );
+          }
+        }
+
+        // Cap legacy redirect aliases at 5 most recent so users cannot hoard arbitrary subdomains
+        try {
+          const aliasRows: any = await db
+            .prepare(
+              `SELECT subdomain FROM business_domains WHERE LOWER(user_email) = ? AND is_primary = 0 ORDER BY updated_at DESC`
+            )
+            .bind(ownerEmail)
+            .all();
+          const aliasList = Array.isArray(aliasRows?.results) ? aliasRows.results : [];
+          if (aliasList.length > 5) {
+            for (const stale of aliasList.slice(5)) {
+              await db
+                .prepare(`DELETE FROM business_domains WHERE subdomain = ? AND LOWER(user_email) = ? AND is_primary = 0`)
+                .bind(stale.subdomain, ownerEmail)
+                .run()
+                .catch(() => {});
+            }
+          }
+        } catch {}
+
+        await db
+          .prepare(`UPDATE business_profile SET subdomain = ?, updated_at = ? WHERE LOWER(user_email) = ?`)
+          .bind(targetSlug, nowIso, ownerEmail)
+          .run()
+          .catch(() => {});
+
+        const updatedState = await getUserDomainState(db, ownerEmail);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            subdomain: updatedState.subdomain || targetSlug,
+            domainUrl: buildSubdomainOrigin(updatedState.subdomain || targetSlug),
+            aliases: updatedState.aliases,
+          }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
+
+      if (url.pathname === '/api/domains/release-alias' && request.method === 'POST') {
+        if (session.isWorkerSession && !session.isAssignedAdmin) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Only the business owner or an authorized admin can manage domains.' }),
+            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        const body: any = await request.json().catch(() => ({}));
+        const targetAlias = sanitizeSubdomainSlug(body?.subdomain);
+        if (!targetAlias) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Subdomain alias is required.' }),
+            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        await db
+          .prepare(`DELETE FROM business_domains WHERE subdomain = ? AND LOWER(user_email) = ? AND is_primary = 0`)
+          .bind(targetAlias, ownerEmail)
+          .run();
+        const updatedState = await getUserDomainState(db, ownerEmail);
+        return new Response(
+          JSON.stringify({ ok: true, aliases: updatedState.aliases }),
+          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        );
+      }
     }
 
     // 2f. List all stored users & emails from Cloudflare (/api/users/all) with trial/grace visibility
@@ -10222,7 +11279,7 @@ export default {
         }
       }
 
-      const userEmail = (
+      let userEmail = (
         url.searchParams.get('email') ||
         url.searchParams.get('u') ||
         url.searchParams.get('user') ||
@@ -10231,6 +11288,19 @@ export default {
         request.headers.get('X-User-Id') ||
         ''
       ).toLowerCase().trim();
+
+      if (hostSubdomain) {
+        const hostDb = getD1Database(env);
+        const subDomainInfo = await resolveUserBySubdomain(hostDb, hostSubdomain);
+        if (!subDomainInfo) {
+          return new Response(
+            JSON.stringify({ ok: false, error: 'Business subdomain not found' }),
+            { status: 404, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          );
+        }
+        // Scope strictly to the subdomain owner to prevent cross-tenant spoofing
+        userEmail = subDomainInfo.userEmail;
+      }
 
       const page = await resolveHostedQrPage(env, pageId, userEmail, {
         skipCache: url.searchParams.has('_t') || url.searchParams.has('verify') || request.headers.get('Cache-Control') === 'no-cache',
@@ -10293,6 +11363,7 @@ export default {
       if (db) {
         await ensureD1Tables(db);
       }
+      const subdomainOwnerInfo = hostSubdomain && db ? await resolveUserBySubdomain(db, hostSubdomain) : null;
       const hospResp = await handleHospitalityApiRequest(request, url, db, ctx, {
         corsHeaders: CORS_HEADERS,
         sha256Hex,
@@ -10308,8 +11379,9 @@ export default {
         getOwnerSubscription: (ownerEmail: string) => buildOwnerSubscriptionPayload(db, ownerEmail),
         sendPushNotifications: (pushParams) => sendFcmPushForRecipients(env, pushParams),
         resolveQrContext: async (pageId, emailHint) => {
-          const resolvedPage = await resolveHostedQrPage(env, pageId, emailHint, { skipCache: true });
-          const resolvedEmail = String(resolvedPage?.userEmail || resolvedPage?.email || emailHint || '')
+          const effectiveEmail = subdomainOwnerInfo?.userEmail || emailHint;
+          const resolvedPage = await resolveHostedQrPage(env, pageId, effectiveEmail, { skipCache: true });
+          const resolvedEmail = String(subdomainOwnerInfo?.userEmail || resolvedPage?.userEmail || resolvedPage?.email || emailHint || '')
             .toLowerCase()
             .trim();
           if (!resolvedPage && !resolvedEmail) return null;
@@ -11799,12 +12871,48 @@ export default {
           }
         }
 
+        let syncDomainState: { subdomain: string | null; aliases: string[] } = { subdomain: null, aliases: [] };
+        if (db) {
+          syncDomainState = await resolveOrAutoAssignSubdomain(db, userEmail, backupData?.profile?.name);
+          if (backupData?.profile) {
+            await db
+              .prepare(
+                `INSERT INTO business_profile (user_email, name, description, phone, email, address, currency, subdomain, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(user_email) DO UPDATE SET
+                   name = COALESCE(NULLIF(excluded.name, ''), business_profile.name),
+                   description = COALESCE(NULLIF(excluded.description, ''), business_profile.description),
+                   phone = COALESCE(NULLIF(excluded.phone, ''), business_profile.phone),
+                   email = COALESCE(NULLIF(excluded.email, ''), business_profile.email),
+                   address = COALESCE(NULLIF(excluded.address, ''), business_profile.address),
+                   currency = COALESCE(NULLIF(excluded.currency, ''), business_profile.currency),
+                   subdomain = COALESCE(business_profile.subdomain, excluded.subdomain),
+                   updated_at = excluded.updated_at`
+              )
+              .bind(
+                userEmail,
+                backupData.profile.name || '',
+                backupData.profile.description || '',
+                backupData.profile.phone || '',
+                backupData.profile.email || userEmail,
+                backupData.profile.address || '',
+                backupData.profile.currency || 'UGX',
+                syncDomainState.subdomain || null,
+                new Date().toISOString()
+              )
+              .run()
+              .catch(() => {});
+          }
+        }
+
         return new Response(
           JSON.stringify({
             ok: true,
             success: true,
             d1Saved: Boolean(db),
             r2Saved: false,
+            subdomain: syncDomainState.subdomain,
+            previousSubdomains: syncDomainState.aliases,
             message: 'All records successfully synchronized to D1 database',
             timestamp: new Date().toISOString(),
           }),
@@ -12617,6 +13725,19 @@ export default {
               ];
             }
 
+          } catch (_) {}
+
+          try {
+            const pullDomainState = await resolveOrAutoAssignSubdomain(
+              db,
+              userEmail,
+              backupData?.profile?.name
+            );
+            if (pullDomainState.subdomain) {
+              if (!backupData.profile) backupData.profile = {};
+              backupData.profile.subdomain = pullDomainState.subdomain;
+              backupData.profile.previousSubdomains = pullDomainState.aliases;
+            }
           } catch (_) {}
         }
 
@@ -13625,17 +14746,28 @@ export default {
         new Promise<null>((resolve) => setTimeout(() => resolve(null), ms)),
       ]);
 
+    const subdomainInfo =
+      hostSubdomain && workerDb
+        ? await withSsrTimeout(resolveUserBySubdomain(workerDb, hostSubdomain), 2000)
+        : null;
+
     // 4b. Google Merchant Center / Search Console HTML File Verification (/googleXXXX.html or /qr/.../googleXXXX.html)
     const googleVerifyFileMatch =
       request.method === 'GET' ? url.pathname.match(/\/(google[a-zA-Z0-9_-]{4,80}\.html)$/i) : null;
     if (googleVerifyFileMatch?.[1] && workerDb) {
       const requestedFile = googleVerifyFileMatch[1].toLowerCase();
       const matchedRow: any = await withSsrTimeout(
-        workerDb
-          .prepare(`SELECT file_name FROM site_verifications WHERE LOWER(file_name) = ? LIMIT 1`)
-          .bind(requestedFile)
-          .first()
-          .catch(() => null),
+        subdomainInfo?.userEmail
+          ? workerDb
+              .prepare(`SELECT file_name FROM site_verifications WHERE LOWER(file_name) = ? AND LOWER(user_email) = ? LIMIT 1`)
+              .bind(requestedFile, subdomainInfo.userEmail)
+              .first()
+              .catch(() => null)
+          : workerDb
+              .prepare(`SELECT file_name FROM site_verifications WHERE LOWER(file_name) = ? LIMIT 1`)
+              .bind(requestedFile)
+              .first()
+              .catch(() => null),
         1500
       );
       if (matchedRow?.file_name) {
@@ -13652,7 +14784,32 @@ export default {
 
     // Detect QR HTML routes upfront so `not_found_handling = "single-page-application"` doesn't short-circuit Step 6 SSR injection
     const isStaticAssetExt = /\.[a-z0-9]{1,8}$/i.test(url.pathname) && !url.pathname.endsWith('.html');
+
+    // Safeguard: If someone visits an unclaimed or legacy-aliased *.briivu.com subdomain for an HTML route:
+    // - Legacy alias (isPrimary === false) -> 301 redirect to current primary subdomain so old QR codes never break.
+    // - Unclaimed subdomain -> Clean 404 storefront page (never expose merchant POS login on arbitrary subdomains).
+    if (hostSubdomain && !isStaticAssetExt && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!subdomainInfo) {
+        return new Response(
+          `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Storefront Not Found | Briivu</title></head><body style="font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;margin:0;"><main style="max-width:440px;width:100%;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:28px;text-align:center;"><h1 style="font-size:20px;margin:0 0 8px;">Storefront not found</h1><p style="font-size:14px;color:#475569;line-height:1.5;margin:0 0 20px;">This Briivu business address is not active yet. Merchants can sign in and configure their domain on Briivu.</p><a href="https://${BRIIVU_ROOT_DOMAIN}" style="display:inline-block;background:#059669;color:#fff;text-decoration:none;font-weight:700;font-size:14px;padding:10px 18px;border-radius:10px;">Go to Briivu</a></main></body></html>`,
+          {
+            status: 404,
+            headers: {
+              ...CORS_HEADERS,
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          }
+        );
+      }
+      if (!subdomainInfo.isPrimary && subdomainInfo.primarySubdomain && subdomainInfo.primarySubdomain !== hostSubdomain) {
+        const redirectTarget = `${buildSubdomainOrigin(subdomainInfo.primarySubdomain)}${url.pathname}${url.search}`;
+        return Response.redirect(redirectTarget, 301);
+      }
+    }
+
     const isQrRoute =
+      Boolean(hostSubdomain && subdomainInfo && !isStaticAssetExt) ||
       url.pathname === '/qr' ||
       url.pathname.startsWith('/qr/') ||
       url.pathname === '/menu' ||
@@ -13673,9 +14830,9 @@ export default {
       url.searchParams.has('stock');
     const normalizedRoutePath = (url.pathname || '').toLowerCase().replace(/\/+$/, '');
     const isLegalHtmlRoute =
-      normalizedRoutePath === '/privacypolicy' || normalizedRoutePath === '/termsofuse';
+      !hostSubdomain && (normalizedRoutePath === '/privacypolicy' || normalizedRoutePath === '/termsofuse');
     const isRootHtmlRoute =
-      request.method === 'GET' && (normalizedRoutePath === '' || normalizedRoutePath === '/index.html');
+      !hostSubdomain && request.method === 'GET' && (normalizedRoutePath === '' || normalizedRoutePath === '/index.html');
 
     let rootVerificationTokens: string[] = [];
     if (isRootHtmlRoute && !isQrRoute && workerDb) {
@@ -13724,56 +14881,47 @@ export default {
       const indexUrl = new URL('/index.html', url.origin);
       const cleanIndexReq = new Request(indexUrl.toString(), { method: 'GET' });
 
-      const safeScriptJson = (val: any): string =>
-        JSON.stringify(val)
-          .replace(/</g, '\\u003c')
-          .replace(/>/g, '\\u003e')
-          .replace(/&/g, '\\u0026')
-          .replace(/\u2028/g, '\\u2028')
-          .replace(/\u2029/g, '\\u2029');
-      const escapeHtmlText = (str: string): string =>
-        String(str || '')
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#39;');
-
-      const emailParam = (
-        url.searchParams.get('email') ||
-        url.searchParams.get('u') ||
-        url.searchParams.get('user') ||
-        url.searchParams.get('user_id') ||
-        request.headers.get('X-User-Email') ||
-        request.headers.get('X-User-Id') ||
-        ''
-      ).toLowerCase().trim();
+      const emailParam = subdomainInfo?.userEmail
+        ? subdomainInfo.userEmail
+        : (
+            url.searchParams.get('email') ||
+            url.searchParams.get('u') ||
+            url.searchParams.get('user') ||
+            url.searchParams.get('user_id') ||
+            request.headers.get('X-User-Email') ||
+            request.headers.get('X-User-Id') ||
+            ''
+          ).toLowerCase().trim();
 
       const tabParam = (url.searchParams.get('tab') || '').toLowerCase().trim();
       let pageIdParam = '';
       if (isQrRoute) {
-        pageIdParam =
-          url.searchParams.get('qr') ||
-          url.searchParams.get('event') ||
-          url.searchParams.get('eventId') ||
-          (url.searchParams.get('events') ? 'events-hub-all' : '') ||
-          url.searchParams.get('website') ||
-          url.searchParams.get('websiteId') ||
-          (url.searchParams.get('websites') ? 'websites-hub-all' : '') ||
-          url.searchParams.get('social') ||
-          url.searchParams.get('socialId') ||
-          (url.searchParams.get('socials') ? 'socials-hub-all' : '') ||
-          '';
-        if (!pageIdParam && url.pathname.includes('/qr/')) {
-          pageIdParam = decodeURIComponent(url.pathname.split('/qr/')[1]?.split('?')[0]?.split('/')[0] || '').trim();
-        }
-        if (!pageIdParam) {
-          if (tabParam === 'stock' || tabParam === 'stock-catalog' || url.searchParams.has('stock')) pageIdParam = 'stock-all';
-          else if (tabParam === 'customer-orders' || url.searchParams.get('order') === '1') pageIdParam = 'customer-orders-all';
-          else if (tabParam === 'websites' || tabParam === 'website') pageIdParam = 'websites-hub-all';
-          else if (tabParam === 'socials' || tabParam === 'social') pageIdParam = 'socials-hub-all';
-          else if (tabParam === 'events' || tabParam === 'event') pageIdParam = 'events-hub-all';
-          else pageIdParam = 'latest';
+        if (hostSubdomain && subdomainInfo) {
+          pageIdParam = resolveSubdomainRoutePageId(url);
+        } else {
+          pageIdParam =
+            url.searchParams.get('qr') ||
+            url.searchParams.get('event') ||
+            url.searchParams.get('eventId') ||
+            (url.searchParams.get('events') ? 'events-hub-all' : '') ||
+            url.searchParams.get('website') ||
+            url.searchParams.get('websiteId') ||
+            (url.searchParams.get('websites') ? 'websites-hub-all' : '') ||
+            url.searchParams.get('social') ||
+            url.searchParams.get('socialId') ||
+            (url.searchParams.get('socials') ? 'socials-hub-all' : '') ||
+            '';
+          if (!pageIdParam && url.pathname.includes('/qr/')) {
+            pageIdParam = decodeURIComponent(url.pathname.split('/qr/')[1]?.split('?')[0]?.split('/')[0] || '').trim();
+          }
+          if (!pageIdParam) {
+            if (tabParam === 'stock' || tabParam === 'stock-catalog' || url.searchParams.has('stock')) pageIdParam = 'stock-all';
+            else if (tabParam === 'customer-orders' || url.searchParams.get('order') === '1') pageIdParam = 'customer-orders-all';
+            else if (tabParam === 'websites' || tabParam === 'website') pageIdParam = 'websites-hub-all';
+            else if (tabParam === 'socials' || tabParam === 'social') pageIdParam = 'socials-hub-all';
+            else if (tabParam === 'events' || tabParam === 'event') pageIdParam = 'events-hub-all';
+            else pageIdParam = 'latest';
+          }
         }
       }
 
@@ -13786,15 +14934,35 @@ export default {
 
       const lowerPath = (url.pathname || '').toLowerCase().replace(/\/+$/, '');
       if (lowerPath === '/privacypolicy') {
-        html = html.replace(/<title>.*?<\/title>/i, '<title>Privacy Policy | Briivu</title>');
-        html = html.replace(/<meta property="og:title" content=".*?"\s*\/>/i, '<meta property="og:title" content="Privacy Policy | Briivu" />');
-        const privacyFallback = `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;"><h1>Briivu Privacy Policy</h1><p>This Privacy Policy explains how Briivu (<a href="https://briivu.com">https://briivu.com</a>) collects, uses, and protects information across its Point of Sale (POS), inventory, receipt &amp; invoice, QR hosting, and optional Google &amp; social media integrations.</p><h2>Google API Services User Data Policy</h2><p>Briivu's use and transfer to any other app of information received from Google APIs (including Gmail, YouTube, Google Drive, Sheets, Ads, Analytics, Maps, and Business Profile) adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p><h2>Data Access, Storage &amp; Revocation</h2><p>We only request the permissions you explicitly authorize, store OAuth tokens securely over HTTPS/TLS, never sell user data, and let you disconnect or revoke access at any time from Briivu Integrations or <a href="https://security.google.com/settings/security/permissions">Google Security Settings</a>.</p><p>Contact &amp; Home: <a href="https://briivu.com">Briivu Home</a> &middot; <a href="https://briivu.com/termsofuse">Terms of Use</a></p></main>`;
-        html = html.replace(/<noscript>[\s\S]*?(?:<!--\/#noscript-seo-->|<\/noscript>)/i, `<noscript>${privacyFallback}</noscript><!--/#noscript-seo-->`);
+        const privacyFallback = `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;"><h1>Briivu Privacy Policy</h1><p>This Privacy Policy explains how Briivu (<a href="https://briivu.com">https://briivu.com</a>) collects, uses, and protects information across its Point of Sale (POS), inventory, receipt &amp; invoice, QR hosting, and optional Google &amp; social media integrations.</p><h2>Google API Services User Data Policy</h2><p>Briivu's use and transfer to any other app of information received from Google APIs (including Gmail, YouTube, Google Drive, Sheets, Ads, Analytics, Maps, and Business Profile) adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p><h2>Data Access, Storage &amp; Revocation</h2><p>We only request the permissions you explicitly authorize, store OAuth tokens securely over HTTPS/TLS, never sell user data, and let you disconnect or revoke access at any time from Briivu Integrations or <a href="https://security.google.com/settings/security/permissions">Google Security Settings</a>.</p><p>Contact &amp; Home: <a href="https://briivu.com">Briivu Home</a> &middot; <a href="https://briivu.com/stores">Business Directory</a> &middot; <a href="https://briivu.com/termsofuse">Terms of Use</a></p></main>`;
+        html = injectSeoMetadataIntoHtml(html, {
+          title: 'Privacy Policy | Briivu',
+          description: 'Read the Briivu Privacy Policy explaining how merchant data, POS records, and Google API permissions are protected.',
+          canonicalUrl: `https://${BRIIVU_ROOT_DOMAIN}/privacypolicy`,
+          robots: 'index, follow',
+          jsonLd: {
+            '@context': 'https://schema.org',
+            '@type': 'WebPage',
+            name: 'Privacy Policy | Briivu',
+            url: `https://${BRIIVU_ROOT_DOMAIN}/privacypolicy`,
+          },
+          noscriptHtml: privacyFallback,
+        });
       } else if (lowerPath === '/termsofuse') {
-        html = html.replace(/<title>.*?<\/title>/i, '<title>Terms of Use | Briivu</title>');
-        html = html.replace(/<meta property="og:title" content=".*?"\s*\/>/i, '<meta property="og:title" content="Terms of Use | Briivu" />');
-        const termsFallback = `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;"><h1>Briivu Terms of Use</h1><p>By accessing or using Briivu (<a href="https://briivu.com">https://briivu.com</a>), including POS, inventory management, invoicing, QR hosting, and optional Google/social integrations, you agree to these Terms of Use and our <a href="https://briivu.com/privacypolicy">Privacy Policy</a>.</p><h2>Authorized Use &amp; Third-Party Services</h2><p>Merchants are responsible for the content and communications they send through authorized integrations such as Gmail and YouTube, and must comply with each platform's applicable terms and policies.</p><p><a href="https://briivu.com">Briivu Home</a> &middot; <a href="https://briivu.com/privacypolicy">Privacy Policy</a></p></main>`;
-        html = html.replace(/<noscript>[\s\S]*?(?:<!--\/#noscript-seo-->|<\/noscript>)/i, `<noscript>${termsFallback}</noscript><!--/#noscript-seo-->`);
+        const termsFallback = `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;"><h1>Briivu Terms of Use</h1><p>By accessing or using Briivu (<a href="https://briivu.com">https://briivu.com</a>), including POS, inventory management, invoicing, QR hosting, and optional Google/social integrations, you agree to these Terms of Use and our <a href="https://briivu.com/privacypolicy">Privacy Policy</a>.</p><h2>Authorized Use &amp; Third-Party Services</h2><p>Merchants are responsible for the content and communications they send through authorized integrations such as Gmail and YouTube, and must comply with each platform's applicable terms and policies.</p><p><a href="https://briivu.com">Briivu Home</a> &middot; <a href="https://briivu.com/stores">Business Directory</a> &middot; <a href="https://briivu.com/privacypolicy">Privacy Policy</a></p></main>`;
+        html = injectSeoMetadataIntoHtml(html, {
+          title: 'Terms of Use | Briivu',
+          description: 'Read the Briivu Terms of Use governing POS, inventory, digital receipts, online storefronts, and integrations.',
+          canonicalUrl: `https://${BRIIVU_ROOT_DOMAIN}/termsofuse`,
+          robots: 'index, follow',
+          jsonLd: {
+            '@context': 'https://schema.org',
+            '@type': 'WebPage',
+            name: 'Terms of Use | Briivu',
+            url: `https://${BRIIVU_ROOT_DOMAIN}/termsofuse`,
+          },
+          noscriptHtml: termsFallback,
+        });
       }
 
       // Inject Google Merchant Center / Search Console <meta name="google-site-verification" ... /> into <head>
@@ -13836,6 +15004,18 @@ export default {
         }
       }
 
+      if (hostSubdomain && subdomainInfo) {
+        const subScript = `<script id="__SUBDOMAIN_CONTEXT__">window.__SUBDOMAIN_OWNER__=${safeScriptJson({
+          subdomain: hostSubdomain,
+          email: subdomainInfo.userEmail,
+        })};</script>`;
+        if (html.includes('</head>')) {
+          html = html.replace('</head>', `${subScript}</head>`);
+        } else {
+          html = `${subScript}${html}`;
+        }
+      }
+
       if (
         isQrRoute &&
         preloadedPage &&
@@ -13848,9 +15028,117 @@ export default {
         } else {
           html = `${scriptTag}${html}`;
         }
-        if (preloadedPage.title) {
-          html = html.replace(/<title>.*?<\/title>/i, `<title>${escapeHtmlText(preloadedPage.title)} | Briivu</title>`);
+
+        let canonicalSub = hostSubdomain || '';
+        if (!canonicalSub && workerDb && resolvedEmail) {
+          const domState = await withSsrTimeout(getUserDomainState(workerDb, resolvedEmail), 600).catch(() => null);
+          if (domState?.subdomain) {
+            canonicalSub = domState.subdomain;
+          }
         }
+        const pageType = String(preloadedPage.pageType || '').toLowerCase();
+        const canonicalOrigin = canonicalSub ? buildSubdomainOrigin(canonicalSub) : `https://${BRIIVU_ROOT_DOMAIN}`;
+        let canonicalPath = lowerPath || '/';
+        if (canonicalSub && (lowerPath.startsWith('/qr') || lowerPath === '' || lowerPath === '/')) {
+          if (pageType === 'stock_catalog') canonicalPath = '/stock';
+          else if (pageType === 'customer_orders') canonicalPath = '/orders';
+          else if (pageType === 'events_hub') canonicalPath = '/events';
+          else if (pageType === 'event' && preloadedPage.id) canonicalPath = `/events/${encodeURIComponent(String(preloadedPage.id))}`;
+          else if (pageType === 'rooms_hub') canonicalPath = '/rooms';
+          else if (pageType === 'room' && preloadedPage.id) canonicalPath = `/rooms/${encodeURIComponent(String(preloadedPage.id))}`;
+          else if (pageType === 'websites_hub') canonicalPath = '/websites';
+          else if (pageType === 'socials_hub') canonicalPath = '/socials';
+          else canonicalPath = '/';
+        } else if (!canonicalSub) {
+          canonicalPath = url.pathname + (url.search || '');
+        }
+        const canonicalUrl = `${canonicalOrigin}${canonicalPath === '/' ? '/' : canonicalPath}`;
+
+        const pageTitleBase = String(preloadedPage.title || 'Business Page').trim();
+        const pageSubtitle =
+          pageType === 'stock_catalog'
+            ? 'Online Stock Store'
+            : pageType === 'customer_orders'
+            ? 'Order Online'
+            : pageType === 'events_hub'
+            ? 'Events & Passes'
+            : pageType === 'rooms_hub'
+            ? 'Rooms & Rates'
+            : pageType === 'websites_hub'
+            ? 'Official Websites'
+            : pageType === 'socials_hub'
+            ? 'Social Channels'
+            : '';
+        const seoTitle = pageSubtitle && !pageTitleBase.toLowerCase().includes(pageSubtitle.toLowerCase())
+          ? `${pageTitleBase} – ${pageSubtitle} | Briivu`
+          : `${pageTitleBase} | Briivu`;
+        const seoDesc =
+          String(preloadedPage.description || preloadedPage.tagline || '').trim() ||
+          `Explore ${pageTitleBase} on Briivu — view products, menus, rooms, events, and contact details online.`;
+        const seoImageRaw = preloadedPage.coverImage || preloadedPage.logo || `https://${BRIIVU_ROOT_DOMAIN}/icon-512.png`;
+        const seoImage = String(seoImageRaw).startsWith('/')
+          ? `https://${BRIIVU_ROOT_DOMAIN}${seoImageRaw}`
+          : String(seoImageRaw);
+        const isExpiredOrEmpty = Boolean(preloadedPage.qrExpired || preloadedPage.graceExpired);
+
+        const seoJsonLd: Record<string, any> =
+          pageType === 'event'
+            ? {
+                '@context': 'https://schema.org',
+                '@type': 'Event',
+                name: pageTitleBase,
+                description: seoDesc,
+                url: canonicalUrl,
+                image: seoImage,
+                ...(preloadedPage.address ? { location: { '@type': 'Place', name: preloadedPage.address } } : {}),
+              }
+            : {
+                '@context': 'https://schema.org',
+                '@type': pageType === 'stock_catalog' ? 'Store' : 'LocalBusiness',
+                name: pageTitleBase,
+                description: seoDesc,
+                url: canonicalUrl,
+                image: seoImage,
+                ...(preloadedPage.address ? { address: preloadedPage.address } : {}),
+                ...(preloadedPage.phone ? { telephone: preloadedPage.phone } : {}),
+              };
+
+        const itemNames: string[] = [];
+        if (Array.isArray(preloadedPage.stockItems)) {
+          for (const st of preloadedPage.stockItems.slice(0, 12)) {
+            if (st?.name) itemNames.push(String(st.name));
+          }
+        } else if (Array.isArray(preloadedPage.menuItems)) {
+          for (const mi of preloadedPage.menuItems.slice(0, 12)) {
+            if (mi?.name) itemNames.push(String(mi.name));
+          }
+        }
+        const subNavHtml = canonicalSub
+          ? `<nav style="margin-top:16px;display:flex;gap:12px;flex-wrap:wrap;font-size:13px;">
+              <a href="${escapeHtmlText(`${canonicalOrigin}/`)}">Home</a>
+              <a href="${escapeHtmlText(`${canonicalOrigin}/stock`)}">Shop Stock</a>
+              <a href="${escapeHtmlText(`${canonicalOrigin}/orders`)}">Order Online</a>
+              <a href="${escapeHtmlText(`${canonicalOrigin}/events`)}">Events</a>
+              <a href="${escapeHtmlText(`${canonicalOrigin}/rooms`)}">Rooms</a>
+            </nav>`
+          : '';
+        const noscriptStoreHtml = `<main style="max-width:760px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
+          <h1>${escapeHtmlText(pageTitleBase)}</h1>
+          <p>${escapeHtmlText(seoDesc)}</p>
+          ${preloadedPage.address ? `<p>Location: ${escapeHtmlText(preloadedPage.address)}</p>` : ''}
+          ${itemNames.length > 0 ? `<ul>${itemNames.map((n) => `<li>${escapeHtmlText(n)}</li>`).join('')}</ul>` : ''}
+          ${subNavHtml}
+        </main>`;
+
+        html = injectSeoMetadataIntoHtml(html, {
+          title: seoTitle,
+          description: seoDesc,
+          canonicalUrl,
+          ogImage: seoImage,
+          robots: isExpiredOrEmpty ? 'noindex, nofollow' : 'index, follow',
+          jsonLd: isExpiredOrEmpty ? undefined : seoJsonLd,
+          noscriptHtml: noscriptStoreHtml,
+        });
       }
 
       const newHeaders = new Headers();

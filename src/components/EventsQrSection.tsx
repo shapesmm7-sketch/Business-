@@ -197,7 +197,7 @@ export const EventsQrSection: React.FC<EventsQrSectionProps> = ({
 
   const eventsHubUrl = useMemo(() => {
     return QRHostingService.getCustomerEventsHubUrl(business.name, business.email);
-  }, [business.name, business.email]);
+  }, [business.name, business.email, business.subdomain]);
 
   const activeUrl = isAllSelected
     ? eventsHubUrl

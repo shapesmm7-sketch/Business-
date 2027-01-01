@@ -19,6 +19,11 @@ import { getLanguageByCode, WORLD_LANGUAGES } from '../data/languages';
 import { LanguageSelectorModal } from './LanguageSelectorModal';
 import { StorageService } from '../services/storage';
 import { t, formatNumber } from '../utils/i18n';
+import {
+  BRIIVU_ROOT_DOMAIN,
+  isMeaningfulBusinessNameForSubdomain,
+  suggestSubdomainFromBusinessName,
+} from '../utils/subdomain';
 
 interface OnboardingPreferencesScreenProps {
   initialProfile: BusinessProfile;
@@ -136,16 +141,23 @@ export const OnboardingPreferencesScreen: React.FC<OnboardingPreferencesScreenPr
     }
     setNameError(null);
 
-    // Save preferences and profile
+    // Save preferences and profile (StorageService auto-assigns draft subdomain once from initial business name)
     if (profile.dialCode) {
       StorageService.setDefaultDialCode(profile.dialCode);
     }
     StorageService.saveProfile(profile);
+    const savedProfile = StorageService.getProfile();
     const settings = StorageService.getSettings();
-    StorageService.saveSettings({ ...settings, currency: profile.currency });
+    StorageService.saveSettings({ ...settings, currency: savedProfile.currency || profile.currency });
     window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
-    onNext(profile);
+    onNext(savedProfile);
   };
+
+  const previewSubdomain =
+    profile.subdomain ||
+    (isMeaningfulBusinessNameForSubdomain(profile.name)
+      ? suggestSubdomainFromBusinessName(profile.name)
+      : '');
 
   return (
     <div className="space-y-5 pb-28 animate-fadeIn max-w-xl mx-auto">
@@ -222,6 +234,20 @@ export const OnboardingPreferencesScreen: React.FC<OnboardingPreferencesScreenPr
             <p className="text-[11px] text-slate-400 pl-1">
               Your business name will appear at the top of all receipts, invoices, and QR pages.
             </p>
+          )}
+          {previewSubdomain && (
+            <div className="mt-1.5 px-3 py-2 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 text-[11px] space-y-0.5">
+              <div className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <Globe className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>Your live pages subdomain:</span>
+              </div>
+              <div className="font-mono font-extrabold text-emerald-700 dark:text-emerald-300 break-all pl-5">
+                https://{previewSubdomain}.{BRIIVU_ROOT_DOMAIN}
+              </div>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 pl-5">
+                You always log in on {BRIIVU_ROOT_DOMAIN}. Rename later won&apos;t break QR links unless you change this in Domains.
+              </p>
+            </div>
           )}
         </div>
 

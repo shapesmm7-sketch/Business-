@@ -115,7 +115,7 @@ export const WebsitesAppsQrSection: React.FC<WebsitesAppsQrSectionProps> = ({
 
   const allHubUrl = useMemo(() => {
     return QRHostingService.getCustomerWebsitesHubUrl(business.name, business.email);
-  }, [business.name, business.email]);
+  }, [business.name, business.email, business.subdomain]);
 
   const activeUrl = isAllSelected ? allHubUrl : (activeItem?.url || '');
   const activeDarkColor = isAllSelected ? allQrColors.darkColor : (activeItem?.darkColor || '#2563eb');

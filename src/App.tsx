@@ -75,9 +75,11 @@ import {
   WorkerPageKey,
 } from './types';
 import { countEnabledWorkerPages, getFirstAllowedWorkerTarget } from './utils/orderHelpers';
+import { BRIIVU_ROOT_DOMAIN, extractBusinessSubdomainFromHostname } from './utils/subdomain';
 
 export function getQrPageIdFromUrl(): string | null {
   if (typeof window === 'undefined') return null;
+  const hostSubdomain = extractBusinessSubdomainFromHostname(window.location.hostname);
 
   // 1. Check query parameters
   const params = new URLSearchParams(window.location.search);
@@ -129,7 +131,29 @@ export function getQrPageIdFromUrl(): string | null {
     }
   }
 
-  // 3. Check for owner email parameter
+  // 3. Check clean paths when running on a business subdomain (e.g. kafe.briivu.com/orders)
+  if (hostSubdomain) {
+    const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+    const lowerPath = cleanPath.toLowerCase();
+    if (lowerPath === '/orders' || lowerPath === '/customer-orders') return 'customer-orders-all';
+    if (lowerPath === '/stock' || lowerPath === '/shop' || lowerPath === '/store') return 'stock-all';
+    if (lowerPath === '/events') return 'events-hub-all';
+    if (lowerPath.startsWith('/events/')) {
+      const evtId = cleanPath.slice('/events/'.length).split('/')[0]?.trim();
+      return evtId ? decodeURIComponent(evtId) : 'events-hub-all';
+    }
+    if (lowerPath === '/websites') return 'websites-hub-all';
+    if (lowerPath === '/socials') return 'socials-hub-all';
+    if (lowerPath === '/rooms') return 'rooms-hub-all';
+    if (lowerPath.startsWith('/rooms/')) {
+      const roomId = cleanPath.slice('/rooms/'.length).split('/')[0]?.trim();
+      return roomId ? decodeURIComponent(roomId) : 'rooms-hub-all';
+    }
+    if (lowerPath === '/menu') return 'latest';
+    return 'latest';
+  }
+
+  // 4. Check for owner email parameter
   if (params.get('email') || params.get('u') || params.get('user')) {
     return 'latest';
   }
@@ -139,6 +163,9 @@ export function getQrPageIdFromUrl(): string | null {
 
 export function isCustomerPathFromUrl(): boolean {
   if (typeof window === 'undefined') return false;
+  if (extractBusinessSubdomainFromHostname(window.location.hostname)) {
+    return true;
+  }
   const params = new URLSearchParams(window.location.search);
   if (
     params.get('qr') ||
@@ -739,7 +766,16 @@ export function App() {
         setIsCustomerViewMode(true);
         setActiveScreen('qr-customer-view');
 
-        const emailFromUrl = (params.get('email') || params.get('u') || params.get('user') || '').toLowerCase().trim();
+        const subdomainOwnerEmail = String((window as any).__SUBDOMAIN_OWNER__?.email || '').toLowerCase().trim();
+        const emailFromUrl = (
+          subdomainOwnerEmail ||
+          params.get('email') ||
+          params.get('u') ||
+          params.get('user') ||
+          ''
+        )
+          .toLowerCase()
+          .trim();
         const fetchId = qrPageId || 'default';
         const normFetchId = fetchId.toLowerCase();
         const isCustomerOrders =
@@ -2221,8 +2257,9 @@ export function App() {
   const handleUpdateBusiness = (updated: BusinessProfile) => {
     const prevCurrency = business.currency;
     StorageService.saveProfile(updated);
-    StorageService.syncBrandColorsToExistingDocuments(updated);
-    setBusiness(updated);
+    const persisted = StorageService.getProfile();
+    StorageService.syncBrandColorsToExistingDocuments(persisted);
+    setBusiness(persisted);
     setSelectedReceipt((prev) => {
       if (!prev) return null;
       const refreshed = StorageService.getReceipts().find((r) => r.id === prev.id);
@@ -2230,16 +2267,22 @@ export function App() {
         refreshed || {
           ...prev,
           accentColor: undefined,
-          businessSnapshot: { ...prev.businessSnapshot, ...updated },
+          businessSnapshot: { ...prev.businessSnapshot, ...persisted },
         }
       );
     });
     refreshData();
 
-    if (prevCurrency !== updated.currency && StorageService.isSubscribed() && StorageService.getAuthenticatedEmail()) {
+    const authUser = StorageService.getAuthUser();
+    const session = StorageService.getAuthSession();
+    if (authUser && session?.sessionToken) {
+      CloudflareService.syncUserProfile(authUser, persisted).catch(() => {});
+    }
+
+    if (prevCurrency !== persisted.currency && StorageService.isSubscribed() && StorageService.getAuthenticatedEmail()) {
       const rooms = StorageService.getRoomsQrItems();
       if (rooms.length > 0) {
-        QRHostingService.syncAllRoomsPages(rooms, updated).catch(() => {});
+        QRHostingService.syncAllRoomsPages(rooms, persisted).catch(() => {});
       } else {
         CloudflareService.syncAllToCloudflare().catch(() => {});
       }
@@ -2873,6 +2916,10 @@ export function App() {
               String(resolvedCustomerPage?.id || '').toLowerCase().startsWith('stock-');
             const handleExitCustomerView = () => {
               if (isCustomerViewMode) {
+                if (typeof window !== 'undefined' && extractBusinessSubdomainFromHostname(window.location.hostname)) {
+                  window.location.href = `https://${BRIIVU_ROOT_DOMAIN}`;
+                  return;
+                }
                 if (typeof window !== 'undefined' && window.history) {
                   window.history.replaceState({}, document.title, window.location.pathname);
                 }

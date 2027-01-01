@@ -486,7 +486,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     const cleanId = activePage.id?.startsWith('business-') ? activePage.id : `business-hub-${cleanBizName}`;
     const tableCtx = tableNumberForPrint.trim() ? { table: tableNumberForPrint.trim() } : undefined;
     return QRHostingService.getCustomerPageUrl(cleanId, qrScope, ownerEmail, tableCtx);
-  }, [activePage, qrScope, ownerEmail, business.name, tableNumberForPrint]);
+  }, [activePage, qrScope, ownerEmail, business.name, business.subdomain, tableNumberForPrint]);
 
   const quickQrCustomerUrl = useMemo(() => {
     if (!activePage) return '';
@@ -494,17 +494,17 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     const cleanId = activePage.id?.startsWith('business-') ? activePage.id : `business-hub-${cleanBizName}`;
     const tableCtx = quickQrTableNumber.trim() ? { table: quickQrTableNumber.trim() } : undefined;
     return QRHostingService.getCustomerPageUrl(cleanId, quickQrScope, ownerEmail, tableCtx);
-  }, [activePage, quickQrScope, ownerEmail, business.name, quickQrTableNumber]);
+  }, [activePage, quickQrScope, ownerEmail, business.name, business.subdomain, quickQrTableNumber]);
 
   const itemQrCustomerUrl = useMemo(() => {
     if (!activePage || !itemQrModalItem) return '';
     return QRHostingService.getCustomerItemUrl(activePage.id, itemQrModalItem.id, ownerEmail);
-  }, [activePage, itemQrModalItem, ownerEmail]);
+  }, [activePage, itemQrModalItem, ownerEmail, business.subdomain]);
 
   const photoQrCustomerUrl = useMemo(() => {
     if (!activePage || !photoQrModalPhoto) return '';
     return QRHostingService.getCustomerPhotoUrl(activePage.id, photoQrModalPhoto.id, ownerEmail);
-  }, [activePage, photoQrModalPhoto, ownerEmail]);
+  }, [activePage, photoQrModalPhoto, ownerEmail, business.subdomain]);
 
   const [isRecoveringCloudPhotos, setIsRecoveringCloudPhotos] = useState<boolean>(false);
 

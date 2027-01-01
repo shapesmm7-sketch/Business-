@@ -69,6 +69,7 @@ import { SocialPlatformIcon } from './SocialPlatformIcon';
 import { EfrisWorkspace } from './EfrisWorkspace';
 import { ConfirmActionModal } from './ConfirmActionModal';
 import { ActionResultOverlay } from './ActionResultOverlay';
+import { QRHostingService } from '../services/qrHostingService';
 
 function formatBytesShort(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';
@@ -992,8 +993,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     if (!prod) return;
     const currency = business.currency || 'UGX';
     const ownerEmail = (business.email || '').trim();
-    const shopUrl = ownerEmail
-      ? `https://briivu.com/qr?email=${encodeURIComponent(ownerEmail)}`
+    const shopUrl = ownerEmail || business.subdomain
+      ? QRHostingService.getStockQrUrl(business.name, ownerEmail)
       : 'https://briivu.com';
     const snippet = `${prod.name} — Now available at ${business.name || 'our store'} for ${currency} ${Number(
       prod.sellingPrice || 0

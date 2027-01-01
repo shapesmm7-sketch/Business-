@@ -139,7 +139,7 @@ export const RoomsQrSection: React.FC<RoomsQrSectionProps> = ({
       ownerEmail || business.email,
       qrLabelForPrint.trim() || undefined
     );
-  }, [business.name, business.email, ownerEmail, qrLabelForPrint]);
+  }, [business.name, business.email, business.subdomain, ownerEmail, qrLabelForPrint]);
 
   const activeUrl = isAllSelected
     ? roomsHubUrl

@@ -1094,6 +1094,16 @@ export const CloudflareService = {
         const result = parsed.data || {};
         const now = new Date().toISOString();
 
+        if (result.subdomain) {
+          StorageService.setAuthoritativeSubdomain(
+            String(result.subdomain),
+            Array.isArray(result.previousSubdomains) ? result.previousSubdomains : undefined
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+          }
+        }
+
         this.saveConfig({
           lastSyncAt: now,
           lastStatus: 'connected',
@@ -2340,6 +2350,17 @@ export const CloudflareService = {
       const parsed = parseWorkerResponse(text);
 
       if (res.ok && parsed.ok) {
+        const returnedSubdomain =
+          parsed.data?.subdomain || parsed.data?.user?.businessProfile?.subdomain;
+        if (returnedSubdomain) {
+          StorageService.setAuthoritativeSubdomain(
+            String(returnedSubdomain),
+            Array.isArray(parsed.data?.previousSubdomains) ? parsed.data.previousSubdomains : undefined
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+          }
+        }
         return {
           success: true,
           message: 'User profile, email & data stored in Cloudflare',
@@ -4520,6 +4541,208 @@ export const CloudflareService = {
         ok: false,
         error: err?.message || 'Unable to verify Pesapal payment right now.',
       };
+    }
+  },
+
+  async fetchMyDomainInfo(): Promise<{
+    ok: boolean;
+    subdomain?: string;
+    domainUrl?: string;
+    aliases?: string[];
+    suggestedSlug?: string;
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+    if (!cleanUrl) return { ok: false, error: 'Server URL not configured.' };
+    try {
+      const headers = this.getAuthHeaders();
+      const userEmail = this.getUserEmail();
+      if (userEmail) {
+        headers['X-User-Email'] = userEmail;
+        headers['X-User-Id'] = userEmail;
+      }
+      const query = userEmail ? `?email=${encodeURIComponent(userEmail)}` : '';
+      const res = await fetch(`${cleanUrl}/api/domains/me${query}`, {
+        method: 'GET',
+        headers,
+        cache: 'no-store',
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, data);
+        return { ok: false, error: data?.error || parsed.error || `HTTP ${res.status}` };
+      }
+      if (data.subdomain) {
+        StorageService.setAuthoritativeSubdomain(
+          String(data.subdomain),
+          Array.isArray(data.aliases) ? data.aliases : undefined
+        );
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+        }
+      }
+      return {
+        ok: true,
+        subdomain: data.subdomain ? String(data.subdomain) : undefined,
+        domainUrl: data.domainUrl ? String(data.domainUrl) : undefined,
+        aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
+        suggestedSlug: data.suggestedSlug ? String(data.suggestedSlug) : undefined,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Unable to load domain details.' };
+    }
+  },
+
+  async checkSubdomainAvailability(subdomain: string): Promise<{
+    ok: boolean;
+    available: boolean;
+    slug: string;
+    domainUrl?: string;
+    ownedBySelf?: boolean;
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+    if (!cleanUrl) return { ok: false, available: false, slug: '', error: 'Server URL not configured.' };
+    try {
+      const headers = this.getAuthHeaders();
+      const userEmail = this.getUserEmail();
+      if (userEmail) {
+        headers['X-User-Email'] = userEmail;
+        headers['X-User-Id'] = userEmail;
+      }
+      const res = await fetch(
+        `${cleanUrl}/api/domains/check?subdomain=${encodeURIComponent(subdomain)}`,
+        { method: 'GET', headers, cache: 'no-store' }
+      );
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok) {
+        return {
+          ok: false,
+          available: false,
+          slug: String(data?.slug || ''),
+          error: data?.error || parsed.error || `HTTP ${res.status}`,
+        };
+      }
+      return {
+        ok: true,
+        available: Boolean(data.available),
+        slug: String(data.slug || ''),
+        domainUrl: data.domainUrl ? String(data.domainUrl) : undefined,
+        ownedBySelf: Boolean(data.ownedBySelf),
+        error: data.error ? String(data.error) : undefined,
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        available: false,
+        slug: '',
+        error: err?.message || 'Could not check subdomain availability.',
+      };
+    }
+  },
+
+  async claimBusinessSubdomain(subdomain: string): Promise<{
+    ok: boolean;
+    subdomain?: string;
+    domainUrl?: string;
+    aliases?: string[];
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+    if (!cleanUrl) return { ok: false, error: 'Server URL not configured.' };
+    try {
+      const headers = this.getAuthHeaders();
+      headers['Content-Type'] = 'application/json';
+      const userEmail = this.getUserEmail();
+      if (userEmail) {
+        headers['X-User-Email'] = userEmail;
+        headers['X-User-Id'] = userEmail;
+      }
+      const res = await fetch(`${cleanUrl}/api/domains/claim`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ subdomain }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, data);
+        return {
+          ok: false,
+          error: data?.error || parsed.error || `Could not save subdomain (HTTP ${res.status}).`,
+        };
+      }
+      if (data.subdomain) {
+        StorageService.setAuthoritativeSubdomain(
+          String(data.subdomain),
+          Array.isArray(data.aliases) ? data.aliases : undefined
+        );
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('brivu_data_refreshed'));
+        }
+      }
+      return {
+        ok: true,
+        subdomain: data.subdomain ? String(data.subdomain) : undefined,
+        domainUrl: data.domainUrl ? String(data.domainUrl) : undefined,
+        aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Unable to update subdomain right now.' };
+    }
+  },
+
+  async releaseSubdomainAlias(subdomain: string): Promise<{
+    ok: boolean;
+    aliases?: string[];
+    error?: string;
+  }> {
+    const config = this.getConfig();
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const cleanUrl = isWorkerHostOrigin(currentOrigin)
+      ? normalizeUrl(currentOrigin)
+      : normalizeUrl(config.workerUrl || DEFAULT_CLOUDFLARE_CONFIG.workerUrl);
+    if (!cleanUrl) return { ok: false, error: 'Server URL not configured.' };
+    try {
+      const headers = this.getAuthHeaders();
+      headers['Content-Type'] = 'application/json';
+      const res = await fetch(`${cleanUrl}/api/domains/release-alias`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ subdomain }),
+      });
+      const parsed = parseWorkerResponse(await res.text().catch(() => ''));
+      const data = parsed.data;
+      if (!res.ok || !parsed.ok || !data?.ok) {
+        return { ok: false, error: data?.error || parsed.error || `HTTP ${res.status}` };
+      }
+      const current = StorageService.getProfile();
+      if (current.subdomain) {
+        StorageService.setAuthoritativeSubdomain(
+          current.subdomain,
+          Array.isArray(data.aliases) ? data.aliases : []
+        );
+      }
+      return {
+        ok: true,
+        aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Could not release legacy alias.' };
     }
   },
 };

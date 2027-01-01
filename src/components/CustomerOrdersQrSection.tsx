@@ -142,7 +142,7 @@ export const CustomerOrdersQrSection: React.FC<CustomerOrdersQrSectionProps> = (
       business.name || activePage?.title,
       ownerEmail || business.email
     );
-  }, [business.name, business.email, activePage?.title, ownerEmail]);
+  }, [business.name, business.email, business.subdomain, activePage?.title, ownerEmail]);
 
   const customerOrdersPage = useMemo(() => {
     const built = QRHostingService.convertCustomerOrdersToHostedPage(business, activePage);
