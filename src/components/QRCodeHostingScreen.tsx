@@ -2640,78 +2640,6 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               <span>Location</span>
             </button>
           </div>
-
-          {/* CATEGORY-SPECIFIC LIVE QR LINKS */}
-          {(business.subdomain || ownerEmail) && (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
-                    Live QR Page Links
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Copy a specific live page link instead of a generic customer link.
-                  </p>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {[
-                  { key: 'biz', label: 'Business Website Page', url: QRHostingService.getCustomerBusinessHubUrl(business.name, ownerEmail) },
-                  { key: 'events', label: 'Live Events Page', url: QRHostingService.getCustomerEventsHubUrl(business.name, ownerEmail) },
-                  { key: 'orders', label: 'Customer Online Orders', url: QRHostingService.getCustomerOrdersUrl(business.name, ownerEmail) },
-                  { key: 'stock', label: 'Stock Live Page', url: QRHostingService.getStockQrUrl(business.name, ownerEmail) },
-                  { key: 'menu-images', label: 'Hotel Menu / Images QR', url: QRHostingService.getCustomerMenuImagesUrl(business.name, ownerEmail) },
-                  ...(typeConfig.showHotelMenu || roomsCount > 0
-                    ? [{ key: 'rooms', label: 'Rooms & Prices', url: QRHostingService.getCustomerRoomsHubUrl(business.name, ownerEmail) }]
-                    : []),
-                  { key: 'websites', label: 'Links/URLs Page', url: QRHostingService.getCustomerWebsitesHubUrl(business.name, ownerEmail) },
-                  { key: 'socials', label: 'Socials Page', url: QRHostingService.getCustomerSocialsHubUrl(business.name, ownerEmail) },
-                ].map((linkItem) => (
-                  <div
-                    key={linkItem.key}
-                    className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
-                        {linkItem.label}
-                      </div>
-                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                        {linkItem.url}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <a
-                        href={linkItem.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 transition"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>Open</span>
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        {copiedLiveLinkKey === linkItem.key ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-600" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -3091,10 +3019,6 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               <div className="space-y-1.5">
                 {[
                   { key: 'tab-biz', label: 'Business Website Page', url: QRHostingService.getCustomerBusinessHubUrl(business.name, ownerEmail) },
-                  { key: 'tab-events', label: 'Live Events Page', url: QRHostingService.getCustomerEventsHubUrl(business.name, ownerEmail) },
-                  { key: 'tab-orders', label: 'Customer Online Orders', url: QRHostingService.getCustomerOrdersUrl(business.name, ownerEmail) },
-                  { key: 'tab-stock', label: 'Stock Live Page', url: QRHostingService.getStockQrUrl(business.name, ownerEmail) },
-                  { key: 'tab-menu-images', label: 'Hotel Menu / Images QR', url: QRHostingService.getCustomerMenuImagesUrl(business.name, ownerEmail) },
                 ].map((linkItem) => (
                   <div
                     key={linkItem.key}

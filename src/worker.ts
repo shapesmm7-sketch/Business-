@@ -4710,6 +4710,7 @@ async function resolveD1BusinessProfile(
   address: string;
   currency: string;
   subdomain: string;
+  updatedAt?: string;
 } | null> {
   const cleanEmail = String(userEmail || '').toLowerCase().trim();
   if (!db || !cleanEmail) return null;
@@ -4717,7 +4718,7 @@ async function resolveD1BusinessProfile(
     const row: any = await runWithMissingTableRetry(db, () =>
       db
         .prepare(
-          `SELECT name, description, phone, email, address, currency, subdomain
+          `SELECT name, description, phone, email, address, currency, subdomain, updated_at
            FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`
         )
         .bind(cleanEmail)
@@ -4732,6 +4733,7 @@ async function resolveD1BusinessProfile(
       address: String(row.address || '').trim(),
       currency: String(row.currency || '').trim(),
       subdomain: sanitizeSubdomainSlug(row.subdomain) || '',
+      updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     };
   } catch {
     return null;
@@ -4817,6 +4819,69 @@ function pickSyncedBusinessTitle(
     return formattedBiz;
   }
   return stored;
+}
+
+function pickAuthoritativeBusinessName(
+  d1BizProfile: { name?: string; subdomain?: string; updatedAt?: string } | null | undefined,
+  backupProfile: { name?: string; updatedAt?: string } | null | undefined,
+  userEmail: string,
+  backupUpdatedAt?: string | null
+): string {
+  const d1Name = String(d1BizProfile?.name || '').trim();
+  const backupName = String(backupProfile?.name || '').trim();
+  if (!d1Name) return backupName;
+  if (!backupName) return d1Name;
+  if (d1Name.toLowerCase() === backupName.toLowerCase()) return d1Name;
+
+  const d1Stale = isStaleOrAutoBusinessTitle(d1Name, { userEmail, subdomain: d1BizProfile?.subdomain });
+  const backupStale = isStaleOrAutoBusinessTitle(backupName, { userEmail, subdomain: d1BizProfile?.subdomain });
+  if (d1Stale && !backupStale) return backupName;
+  if (backupStale && !d1Stale) return d1Name;
+
+  const d1Ts = d1BizProfile?.updatedAt ? new Date(d1BizProfile.updatedAt).getTime() : 0;
+  const bTsRaw = backupUpdatedAt || backupProfile?.updatedAt;
+  const bTs = bTsRaw ? new Date(bTsRaw).getTime() : 0;
+  if (bTs > d1Ts && d1Ts > 0) return backupName;
+  return d1Name;
+}
+
+function applyLiveBusinessNameToPage(
+  page: any,
+  liveBizName: string,
+  userEmail: string,
+  opts?: { subdomain?: string | null; category?: string }
+): any {
+  if (!page || typeof page !== 'object') return page;
+  const cleanName = String(liveBizName || '').trim();
+  if (!cleanName) return page;
+  const pt = String(page.pageType || '').toLowerCase();
+  const cat = opts?.category || '';
+  const isSingle = pt === 'event' || pt === 'room';
+  const isRoomsHub = pt === 'rooms_hub' || cat === 'rooms';
+  const updated = { ...page, businessName: cleanName };
+  if (!isSingle) {
+    updated.title = pickSyncedBusinessTitle(page.title, cleanName, {
+      fallback:
+        cat === 'stock_catalog' || pt === 'stock_catalog'
+          ? 'Online Stock Store'
+          : cat === 'customer_orders' || pt === 'customer_orders'
+          ? 'Customer Orders'
+          : isRoomsHub
+          ? 'Rooms & Prices'
+          : cat === 'events' || pt === 'events_hub'
+          ? 'Our Events'
+          : cat === 'websites' || pt === 'websites_hub'
+          ? 'Links/URLs'
+          : cat === 'socials' || pt === 'socials_hub'
+          ? 'Socials'
+          : 'Briivu Business',
+      userEmail,
+      subdomain: opts?.subdomain,
+      roomsHub: isRoomsHub,
+      alwaysPreferBizName: true,
+    });
+  }
+  return updated;
 }
 
 async function syncBusinessNameAcrossQrPages(
@@ -5054,6 +5119,15 @@ export async function resolveHostedQrPage(
   }
 
   if (directCandidate) {
+    if (db && userEmail) {
+      const d1BizForDirect = await resolveD1BusinessProfile(db, userEmail);
+      if (d1BizForDirect?.name) {
+        directCandidate = applyLiveBusinessNameToPage(directCandidate, d1BizForDirect.name, userEmail, {
+          subdomain: d1BizForDirect.subdomain,
+          category,
+        });
+      }
+    }
     setCachedQuery(cacheKey, directCandidate, 10);
     return directCandidate;
   }
@@ -5092,6 +5166,7 @@ export async function resolveHostedQrPage(
             : null;
 
         if (parsedSingle && hasRealQrPageContent(parsedSingle)) {
+          const d1BizForEvt = await resolveD1BusinessProfile(db, userEmail);
           if (matchedHubEvt) {
             const singleEvt = parsedSingle.eventsQrItems?.[0] || {};
             const singleTs = new Date(parsedSingle.updatedAt || singleEvt.createdAt || 0).getTime();
@@ -5102,18 +5177,28 @@ export async function resolveHostedQrPage(
               (matchedHubEvt.websiteUrl && !singleEvt.websiteUrl)
             );
             if (hubTs >= singleTs || hubHasExtraFields) {
-              const result = buildSingleEventPublicPage(matchedHubEvt, userEmail, parsedHub);
+              const rawResult = buildSingleEventPublicPage(matchedHubEvt, userEmail, parsedHub);
+              const result = d1BizForEvt?.name
+                ? applyLiveBusinessNameToPage(rawResult, d1BizForEvt.name, userEmail, { subdomain: d1BizForEvt.subdomain, category: 'events' })
+                : rawResult;
               setCachedQuery(cacheKey, result, 10);
               return result;
             }
           }
-          const result = sanitizePublicQrPage(parsedSingle);
+          const rawResult = sanitizePublicQrPage(parsedSingle);
+          const result = d1BizForEvt?.name
+            ? applyLiveBusinessNameToPage(rawResult, d1BizForEvt.name, userEmail, { subdomain: d1BizForEvt.subdomain, category: 'events' })
+            : rawResult;
           setCachedQuery(cacheKey, result, 10);
           return result;
         }
 
         if (matchedHubEvt) {
-          const result = buildSingleEventPublicPage(matchedHubEvt, userEmail, parsedHub);
+          const d1BizForEvt = await resolveD1BusinessProfile(db, userEmail);
+          const rawResult = buildSingleEventPublicPage(matchedHubEvt, userEmail, parsedHub);
+          const result = d1BizForEvt?.name
+            ? applyLiveBusinessNameToPage(rawResult, d1BizForEvt.name, userEmail, { subdomain: d1BizForEvt.subdomain, category: 'events' })
+            : rawResult;
           setCachedQuery(cacheKey, result, 10);
           return result;
         }
@@ -5123,9 +5208,12 @@ export async function resolveHostedQrPage(
       if (isSingleRoom) {
         const singleKey = `user_${userEmail}_room_${pageId}`;
         const hubKey = `user_${userEmail}_rooms`;
-        const rowsRes: any = await runWithMissingTableRetry(db, () =>
-          db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?)').bind(singleKey, pageId, hubKey).all()
-        );
+        const [rowsRes, d1BizForRoom]: any[] = await Promise.all([
+          runWithMissingTableRetry(db, () =>
+            db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?)').bind(singleKey, pageId, hubKey).all()
+          ),
+          resolveD1BusinessProfile(db, userEmail),
+        ]);
         const rowsList: any[] = rowsRes?.results || [];
         const singleRow = rowsList.find((r) => r.id === singleKey || r.id === pageId);
         const hubRow = rowsList.find((r) => r.id === hubKey);
@@ -5145,12 +5233,18 @@ export async function resolveHostedQrPage(
             : null;
 
         if (matchedHubRoom) {
-          const result = buildSingleRoomPublicPage(matchedHubRoom, userEmail, parsedHub);
+          const rawResult = buildSingleRoomPublicPage(matchedHubRoom, userEmail, parsedHub);
+          const result = d1BizForRoom?.name
+            ? applyLiveBusinessNameToPage(rawResult, d1BizForRoom.name, userEmail, { subdomain: d1BizForRoom.subdomain, category: 'rooms' })
+            : rawResult;
           setCachedQuery(cacheKey, result, 10);
           return result;
         }
         if (parsedSingle && hasRealQrPageContent(parsedSingle)) {
-          const result = sanitizePublicQrPage(parsedSingle);
+          const rawResult = sanitizePublicQrPage(parsedSingle);
+          const result = d1BizForRoom?.name
+            ? applyLiveBusinessNameToPage(rawResult, d1BizForRoom.name, userEmail, { subdomain: d1BizForRoom.subdomain, category: 'rooms' })
+            : rawResult;
           setCachedQuery(cacheKey, result, 10);
           return result;
         }
@@ -5171,9 +5265,12 @@ export async function resolveHostedQrPage(
         const strippedBizId = pageId.replace(/^business-/, '');
         const specKey1 = `user_${userEmail}_biz_${pageId}`;
         const specKey2 = `user_${userEmail}_biz_${strippedBizId}`;
-        const rowsRes: any = await runWithMissingTableRetry(db, () =>
-          db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?)').bind(specKey1, specKey2, pageId, canonicalId).all()
-        );
+        const [rowsRes, d1BizForSpec]: any[] = await Promise.all([
+          runWithMissingTableRetry(db, () =>
+            db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?)').bind(specKey1, specKey2, pageId, canonicalId).all()
+          ),
+          resolveD1BusinessProfile(db, userEmail),
+        ]);
         const rowsList: any[] = rowsRes?.results || [];
         for (const candidateId of [specKey1, specKey2, pageId, canonicalId]) {
           const matchRow = rowsList.find((r) => r.id === candidateId);
@@ -5181,7 +5278,10 @@ export async function resolveHostedQrPage(
             try {
               const parsed = JSON.parse(matchRow.page_json);
               if (parsed && hasRealQrPageContent(parsed)) {
-                const result = sanitizePublicQrPage(parsed);
+                const rawResult = sanitizePublicQrPage(parsed);
+                const result = d1BizForSpec?.name
+                  ? applyLiveBusinessNameToPage(rawResult, d1BizForSpec.name, userEmail, { subdomain: d1BizForSpec.subdomain, category: 'business' })
+                  : rawResult;
                 setCachedQuery(cacheKey, result, 10);
                 return result;
               }
@@ -5281,21 +5381,23 @@ export async function resolveHostedQrPage(
           if (Array.isArray(prodRes?.results)) d1Products = prodRes.results;
         } catch (_) {}
 
+        let stockBackupUpdatedAt: string | null = null;
         try {
           let bRow: any = await db
-            .prepare('SELECT backup_data FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
             .bind(`user_${userEmail}`, userEmail)
             .first()
             .catch(() => null);
           if (!bRow?.backup_data) {
             bRow = await db
-              .prepare('SELECT backup_data FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+              .prepare('SELECT backup_data, updated_at FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
               .bind(userEmail)
               .first()
               .catch(() => null);
           }
           if (bRow?.backup_data) {
             bData = JSON.parse(bRow.backup_data);
+            stockBackupUpdatedAt = bRow.updated_at ? String(bRow.updated_at) : null;
           }
         } catch (_) {}
 
@@ -5309,7 +5411,7 @@ export async function resolveHostedQrPage(
         }
 
         const profile = bData?.profile || {};
-        const resolvedBizName = String(d1BizProfile?.name || profile.name || '').trim();
+        const resolvedBizName = pickAuthoritativeBusinessName(d1BizProfile, profile, userEmail, stockBackupUpdatedAt);
         // Always prioritize the business owner's current account WhatsApp number first
         const resolvedWa = String(
           profile.whatsapp ||
@@ -5403,7 +5505,7 @@ export async function resolveHostedQrPage(
               .all()
           ).catch(() => null),
           db
-            .prepare('SELECT backup_data FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
             .bind(`user_${userEmail}`, userEmail)
             .first()
             .catch(() => null),
@@ -5447,7 +5549,12 @@ export async function resolveHostedQrPage(
 
         const profile = bData?.profile || {};
         const d1Products = Array.isArray(prodRes?.results) ? prodRes.results : [];
-        const resolvedBizName = String(d1BizProfile?.name || profile.name || '').trim();
+        const resolvedBizName = pickAuthoritativeBusinessName(
+          d1BizProfile,
+          profile,
+          userEmail,
+          backupRow?.updated_at ? String(backupRow.updated_at) : null
+        );
         const stockItems = buildPublicStockProductsFromSources(bData, d1Products, stockParsed?.stockItems);
 
         // Merge business menuItems + customer online booking/ordering items (never duplicate prod- items)
@@ -5543,6 +5650,7 @@ export async function resolveHostedQrPage(
             userEmail,
             pageType: bizParsed?.pageType || 'business_showcase',
             title: syncedTitle,
+            businessName: resolvedBizName || syncedTitle,
             tagline: bizParsed?.tagline || profile.description || '',
             description: bizParsed?.description || profile.description || '',
             logo: profile.logo || bizParsed?.logo || coParsed?.logo || stockParsed?.logo,
@@ -5620,6 +5728,7 @@ export async function resolveHostedQrPage(
         .all()
         .catch(() => null);
       if (emailRowsRes?.results && emailRowsRes.results.length > 0) {
+        const d1BizForScan = await resolveD1BusinessProfile(db, userEmail);
         for (const r of emailRowsRes.results as any[]) {
           if (!r?.page_json) continue;
           try {
@@ -5629,14 +5738,20 @@ export async function resolveHostedQrPage(
             if (isSingleEvent && Array.isArray(parsed.eventsQrItems)) {
               const matchedEvt = matchEventItemById(parsed.eventsQrItems, pageId);
               if (matchedEvt) {
-                const result = buildSingleEventPublicPage(matchedEvt, userEmail, parsed);
+                const rawResult = buildSingleEventPublicPage(matchedEvt, userEmail, parsed);
+                const result = d1BizForScan?.name
+                  ? applyLiveBusinessNameToPage(rawResult, d1BizForScan.name, userEmail, { subdomain: d1BizForScan.subdomain, category: 'events' })
+                  : rawResult;
                 setCachedQuery(cacheKey, result, 10);
                 return result;
               }
             } else if (isSingleRoom && Array.isArray(parsed.roomsQrItems)) {
               const matchedRoom = matchRoomItemById(parsed.roomsQrItems, pageId);
               if (matchedRoom) {
-                const result = buildSingleRoomPublicPage(matchedRoom, userEmail, parsed);
+                const rawResult = buildSingleRoomPublicPage(matchedRoom, userEmail, parsed);
+                const result = d1BizForScan?.name
+                  ? applyLiveBusinessNameToPage(rawResult, d1BizForScan.name, userEmail, { subdomain: d1BizForScan.subdomain, category: 'rooms' })
+                  : rawResult;
                 setCachedQuery(cacheKey, result, 10);
                 return result;
               }
@@ -5648,7 +5763,10 @@ export async function resolveHostedQrPage(
               (category === 'rooms' && !isSingleRoom && (pType === 'rooms_hub' || r.id.includes('rooms'))) ||
               (category === 'business' && pType !== 'customer_orders' && pType !== 'stock_catalog' && !String(parsed.id || '').startsWith('stock-') && !pType.includes('website') && !pType.includes('social') && !pType.includes('event') && !pType.includes('room'))
             ) {
-              const result = sanitizePublicQrPage(category === 'customer_orders' ? { ...parsed, pageType: 'customer_orders' } : parsed);
+              const rawResult = sanitizePublicQrPage(category === 'customer_orders' ? { ...parsed, pageType: 'customer_orders' } : parsed);
+              const result = d1BizForScan?.name
+                ? applyLiveBusinessNameToPage(rawResult, d1BizForScan.name, userEmail, { subdomain: d1BizForScan.subdomain, category })
+                : rawResult;
               setCachedQuery(cacheKey, result, 10);
               return result;
             }
@@ -5661,12 +5779,18 @@ export async function resolveHostedQrPage(
   // 2. Direct fallback lookup in D1 by exact pageId (only if not already checked when userEmail was empty)
   if (db && pageId && userEmail) {
     try {
-      const row: any = await db.prepare('SELECT page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(pageId).first();
+      const [row, d1BizForFallback]: any[] = await Promise.all([
+        db.prepare('SELECT page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(pageId).first(),
+        resolveD1BusinessProfile(db, userEmail),
+      ]);
       if (row?.page_json) {
         try {
           const parsed = JSON.parse(row.page_json);
           if (parsed && hasRealQrPageContent(parsed)) {
-            const result = sanitizePublicQrPage(parsed);
+            const rawResult = sanitizePublicQrPage(parsed);
+            const result = d1BizForFallback?.name
+              ? applyLiveBusinessNameToPage(rawResult, d1BizForFallback.name, userEmail, { subdomain: d1BizForFallback.subdomain, category })
+              : rawResult;
             setCachedQuery(cacheKey, result, 10);
             return result;
           }
@@ -5679,21 +5803,23 @@ export async function resolveHostedQrPage(
   if (userEmail && (db || bucket)) {
     try {
       let bData: any = null;
+      let fallbackBackupUpdatedAt: string | null = null;
       if (db) {
         let bRow: any = await db
-          .prepare('SELECT backup_data FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
+          .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
           .bind(`user_${userEmail}`, userEmail)
           .first()
           .catch(() => null);
         if (!bRow?.backup_data) {
           bRow = await db
-            .prepare('SELECT backup_data FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
             .bind(userEmail)
             .first()
             .catch(() => null);
         }
         if (bRow?.backup_data) {
           bData = JSON.parse(bRow.backup_data);
+          fallbackBackupUpdatedAt = bRow.updated_at ? String(bRow.updated_at) : null;
         }
       }
       if (!bData && bucket) {
@@ -5714,7 +5840,12 @@ export async function resolveHostedQrPage(
         const hostedPages = Array.isArray(bData.qrHostedPages) ? bData.qrHostedPages : [];
         const cleanWa = (profile.whatsapp || profile.phone || '').replace(/[^0-9]/g, '');
         const d1BizForFallback = db ? await resolveD1BusinessProfile(db, userEmail) : null;
-        const resolvedFallbackBizName = String(d1BizForFallback?.name || profile.name || '').trim();
+        const resolvedFallbackBizName = pickAuthoritativeBusinessName(
+          d1BizForFallback,
+          profile,
+          userEmail,
+          fallbackBackupUpdatedAt
+        );
 
         if (category === 'websites') {
           const webHubPage = hostedPages.find((p: any) => p && (p.pageType === 'websites_hub' || String(p.id || '').includes('websites')));
@@ -5957,17 +6088,19 @@ export async function resolveHostedQrPage(
           const mergedCoRooms = topLevelRooms.length > 0 ? topLevelRooms : hubRooms;
           const baseCo = coHosted || bizFallback;
           if (baseCo || mergedCoRooms.length > 0 || resolvedFallbackBizName) {
+            const coFallbackTitle = pickSyncedBusinessTitle(coHosted?.title || bizFallback?.title, resolvedFallbackBizName, {
+              fallback: 'Customer Orders',
+              userEmail,
+              subdomain: d1BizForFallback?.subdomain,
+              alwaysPreferBizName: Boolean(resolvedFallbackBizName),
+            });
             return sanitizePublicQrPage({
               ...(bizFallback || {}),
               ...(coHosted || {}),
               id: coHosted?.id || pageId || `user_${userEmail}_customer_orders`,
               userEmail,
-              title: pickSyncedBusinessTitle(coHosted?.title || bizFallback?.title, resolvedFallbackBizName, {
-                fallback: 'Customer Orders',
-                userEmail,
-                subdomain: d1BizForFallback?.subdomain,
-                alwaysPreferBizName: Boolean(resolvedFallbackBizName),
-              }),
+              title: coFallbackTitle,
+              businessName: resolvedFallbackBizName || coFallbackTitle,
               tagline: coHosted?.tagline || bizFallback?.tagline || profile.tagline || 'Order menu items, rooms & services',
               pageType: 'customer_orders',
               logo: coHosted?.logo || bizFallback?.logo || profile.logo,
@@ -5996,12 +6129,14 @@ export async function resolveHostedQrPage(
           }
           const resolvedWa = String(profile.whatsapp || stockHosted?.whatsapp || d1BizForFallback?.phone || profile.phone || '').replace(/[^0-9]/g, '');
           if (stockItems.length > 0 || stockHosted || resolvedFallbackBizName || userEmail) {
+            const stockFallbackTitle = resolvedFallbackBizName || stockHosted?.title || 'Online Stock Store';
             return sanitizePublicQrPage({
               id: stockHosted?.id || pageId || `user_${userEmail}_stock_catalog`,
               userEmail,
               email: d1BizForFallback?.email || profile.email || stockHosted?.email || userEmail,
               pageType: 'stock_catalog',
-              title: resolvedFallbackBizName || stockHosted?.title || 'Online Stock Store',
+              title: stockFallbackTitle,
+              businessName: resolvedFallbackBizName || stockFallbackTitle,
               tagline: stockHosted?.tagline || 'Browse our products online and order via WhatsApp',
               description: `Shop stock items directly from ${resolvedFallbackBizName || 'our store'}. Add items to cart and send your order to WhatsApp.`,
               accentColor: stockHosted?.accentColor || '#0E6A33',
@@ -6121,16 +6256,18 @@ export async function resolveHostedQrPage(
         const fallbackWebsites = Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : [];
         const fallbackSocials = Array.isArray(bData.socialsQrItems) ? bData.socialsQrItems : [];
 
+        const bizFallbackTitle = pickSyncedBusinessTitle(hostedBiz?.title, resolvedFallbackBizName, {
+          fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
+          userEmail,
+          subdomain: d1BizForFallback?.subdomain,
+          alwaysPreferBizName: Boolean(resolvedFallbackBizName),
+        });
         return sanitizePublicQrPage({
           ...(hostedBiz || {}),
           id: `user_${userEmail}_business`,
           userEmail,
-          title: pickSyncedBusinessTitle(hostedBiz?.title, resolvedFallbackBizName, {
-            fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
-            userEmail,
-            subdomain: d1BizForFallback?.subdomain,
-            alwaysPreferBizName: Boolean(resolvedFallbackBizName),
-          }),
+          title: bizFallbackTitle,
+          businessName: resolvedFallbackBizName || bizFallbackTitle,
           tagline: hostedBiz?.tagline || profile.description || '',
           description: hostedBiz?.description || profile.description || '',
           pageType: hostedBiz?.pageType || 'business_showcase',
@@ -13692,13 +13829,16 @@ export default {
             syncEntitlements.maxMenuImages
           );
 
+          const syncProfileName = String(profile.name || '').trim();
           const bizPage = {
             ...(incomingBizPage || {}),
-            title: pickSyncedBusinessTitle(incomingBizPage?.title, profile.name, {
+            businessName: syncProfileName || incomingBizPage?.businessName || undefined,
+            title: pickSyncedBusinessTitle(incomingBizPage?.title, syncProfileName, {
               fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
               userEmail,
               subdomain: prevSyncBizProfile?.subdomain || profile.subdomain,
               prevBizName: prevSyncBizProfile?.name,
+              alwaysPreferBizName: Boolean(syncProfileName),
             }),
             tagline: incomingBizPage?.tagline || profile.description || 'Welcome to our official business page',
             description: hasIncomingBizPage ? (incomingBizPage?.description ?? '') : (profile.description || ''),
