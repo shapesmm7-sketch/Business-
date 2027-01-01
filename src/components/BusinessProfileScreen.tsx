@@ -815,15 +815,25 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
           </div>
 
           {domainLoadError && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                activeSubdomain
+                  ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                  : 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+              }`}
+            >
               <span className="flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{domainLoadError}</span>
+                <span>
+                  {activeSubdomain
+                    ? 'Could not refresh latest domain settings right now. Your active link is shown below.'
+                    : domainLoadError}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => void loadDomainInfo()}
-                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-700 text-[11px] font-bold cursor-pointer shrink-0"
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-current/25 text-[11px] font-bold cursor-pointer shrink-0"
               >
                 Retry
               </button>

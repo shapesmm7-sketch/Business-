@@ -40,7 +40,7 @@ import {
   AlertCircle,
   FileText,
 } from 'lucide-react';
-import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, RoomQrItem, QRCustomPage, QRStaffMember, QRStaffPlacement } from '../types';
+import { QRCodeHostedPage, QRMenuItem, QRBusinessPhoto, RoomQrItem, QRCustomPage, QRStaffMember, QRStaffPlacement, PublicStockProductVariant, PublicCustomerService } from '../types';
 import { shareContent } from '../services/fileSaver';
 import { QRHostingService } from '../services/qrHostingService';
 import { StorageService } from '../services/storage';
@@ -227,6 +227,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
   const [bookingNights, setBookingNights] = useState<number>(1);
   const [bookingGuestsCount, setBookingGuestsCount] = useState<string>('');
   const [bookingNotes, setBookingNotes] = useState<string>('');
+  const [servicePhotoIdxById, setServicePhotoIdxById] = useState<Record<string, number>>({});
   const [activeCustomPageSlug, setActiveCustomPageSlug] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     const p = (window.location.pathname || '').replace(/\/+$/, '');
@@ -386,10 +387,85 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
         : [];
     const seenNames = new Set<string>();
     const combined: QRMenuItem[] = [];
+    const stockByName = new Map<string, any>();
+    for (const st of effectiveStockItems as any[]) {
+      const sName = String(st?.name || '').trim().toLowerCase();
+      if (sName && !stockByName.has(sName)) {
+        stockByName.set(sName, st);
+      }
+    }
+    const buildStockVariantFields = (st: any) => {
+      const rawVariants: PublicStockProductVariant[] = Array.isArray(st?.variants)
+        ? st.variants
+            .filter((v: any) => v && String(v.name || '').trim().length > 0)
+            .map((v: any, idx: number) => ({
+              id: String(v.id || `${st.id || 'item'}-var-${idx}`),
+              name: String(v.name).trim(),
+              itemId: v.itemId ? String(v.itemId) : undefined,
+              color: v.color ? String(v.color) : undefined,
+              description: v.description ? String(v.description) : undefined,
+              quantity: Number.isFinite(Number(v.quantity ?? v.stockQuantity ?? 0))
+                ? Math.max(0, Number(v.quantity ?? v.stockQuantity ?? 0))
+                : 0,
+              unit: v.unit || st?.unit || undefined,
+              sellingPrice: Number.isFinite(Number(v.sellingPrice ?? v.price ?? st?.sellingPrice ?? 0))
+                ? Math.max(0, Number(v.sellingPrice ?? v.price ?? st?.sellingPrice ?? 0))
+                : 0,
+              offerPercent: Number.isFinite(Number(v.offerPercent ?? st?.offerPercent))
+                ? Number(v.offerPercent ?? st?.offerPercent)
+                : undefined,
+              image: v.image || v.photoUrl || undefined,
+              allowNegativeStock: Boolean(v.allowNegativeStock || st?.allowNegativeStock),
+            }))
+        : [];
+      const qtyRaw = st?.quantity ?? st?.stockQuantity;
+      const qtyNum = qtyRaw !== undefined && qtyRaw !== null && qtyRaw !== '' ? Number(qtyRaw) : NaN;
+      const allowNegative = Boolean(st?.allowNegativeStock);
+      const mainAvailable =
+        st?.isAvailable === false
+          ? false
+          : allowNegative || !Number.isFinite(qtyNum) || qtyNum > 0;
+      const anyVariantAvailable = rawVariants.some(
+        (v) => v.allowNegativeStock || Number(v.quantity || 0) > 0
+      );
+      const isAvailable = rawVariants.length > 0 ? mainAvailable || anyVariantAvailable : mainAvailable;
+      const offerPct = Number(st?.offerPercent || 0);
+      return {
+        rawVariants,
+        qtyNum,
+        allowNegative,
+        mainAvailable,
+        isAvailable,
+        offerPct: Number.isFinite(offerPct) && offerPct > 0 && offerPct < 100 ? offerPct : 0,
+        sizes: Array.isArray(st?.sizes) && st.sizes.length > 0 ? st.sizes.map(String) : undefined,
+        itemId: st?.itemId ? String(st.itemId) : undefined,
+        color: st?.color ? String(st.color) : undefined,
+        unit: st?.unit ? String(st.unit) : undefined,
+      };
+    };
     for (const it of baseItems) {
       if (!it || !it.name) continue;
       const key = it.name.trim().toLowerCase();
       if (!seenNames.has(key)) seenNames.add(key);
+      const matchedStock = stockByName.get(key);
+      if (matchedStock && (!it.variants || it.variants.length === 0)) {
+        const meta = buildStockVariantFields(matchedStock);
+        if (meta.rawVariants.length > 0) {
+          combined.push({
+            ...it,
+            itemId: it.itemId || meta.itemId,
+            color: it.color || meta.color,
+            sizes: it.sizes || meta.sizes,
+            unit: it.unit || meta.unit,
+            stockQuantity: Number.isFinite(meta.qtyNum) ? meta.qtyNum : it.stockQuantity,
+            allowNegativeStock: it.allowNegativeStock ?? meta.allowNegative,
+            offerPercent: it.offerPercent ?? (meta.offerPct || undefined),
+            variants: meta.rawVariants,
+            isAvailable: meta.isAvailable,
+          });
+          continue;
+        }
+      }
       combined.push(it);
     }
     for (const st of effectiveStockItems as any[]) {
@@ -399,15 +475,16 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
       if (seenNames.has(key)) continue;
       seenNames.add(key);
       const price = Number(st?.sellingPrice ?? st?.price ?? 0);
-      const offerPct = Number(st?.offerPercent || 0);
-      const hasOffer = Number.isFinite(offerPct) && offerPct > 0 && offerPct < 100 && price > 0;
-      const promoPrice = hasOffer ? Math.round(price * (1 - offerPct / 100)) : undefined;
-      const qtyNum = Number(st?.stockQuantity);
+      const meta = buildStockVariantFields(st);
+      const hasOffer = meta.offerPct > 0 && price > 0;
+      const promoPrice = hasOffer ? Math.round(price * (1 - meta.offerPct / 100)) : undefined;
       const stockTag =
-        st?.isAvailable === false
+        meta.rawVariants.length > 0
+          ? `${meta.rawVariants.length + 1} options`
+          : !meta.isAvailable
           ? 'Out of stock'
-          : Number.isFinite(qtyNum) && qtyNum > 0
-          ? `${qtyNum} in stock`
+          : Number.isFinite(meta.qtyNum) && meta.qtyNum > 0
+          ? `${meta.qtyNum} in stock`
           : 'In stock';
       combined.push({
         id: `live-stock-${String(st.id || key.replace(/[^a-z0-9]/g, '-'))}`,
@@ -416,11 +493,19 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
         price,
         description: String(st?.description || '').trim() || undefined,
         photoUrl: st?.image || st?.photoUrl || undefined,
-        isAvailable: st?.isAvailable !== false,
+        isAvailable: meta.isAvailable,
         hasPromo: hasOffer,
         promoPrice,
-        promoDescription: hasOffer ? `${offerPct}% off` : undefined,
+        promoDescription: hasOffer ? `${meta.offerPct}% off` : undefined,
+        offerPercent: hasOffer ? meta.offerPct : undefined,
         tags: [stockTag],
+        itemId: meta.itemId,
+        color: meta.color,
+        sizes: meta.sizes,
+        unit: meta.unit,
+        stockQuantity: Number.isFinite(meta.qtyNum) ? meta.qtyNum : undefined,
+        allowNegativeStock: meta.allowNegative,
+        variants: meta.rawVariants.length > 0 ? meta.rawVariants : undefined,
       } as QRMenuItem);
     }
     return combined;
@@ -436,6 +521,51 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     }
     return [];
   }, [page.roomsQrItems, initialQrSnapshot, isMerchantPreview]);
+
+  const isHotelBusinessPage = useMemo(() => {
+    const rawType = String(
+      page.businessType ||
+        initialQrSnapshot?.businessType ||
+        (isMerchantPreview ? StorageService.getProfile().businessType : '') ||
+        ''
+    )
+      .trim()
+      .toLowerCase();
+    return rawType === 'hotels-restaurant';
+  }, [page.businessType, initialQrSnapshot, isMerchantPreview]);
+
+  const effectiveHospitalityServices = useMemo<PublicCustomerService[]>(() => {
+    if (!isHotelBusinessPage) return [];
+    const fromPage = Array.isArray(page.hospitalityServices) ? page.hospitalityServices : [];
+    if (fromPage.length > 0) {
+      return fromPage.filter((s) => s && s.name && s.isAvailable !== false);
+    }
+    const fromInitial = Array.isArray(initialQrSnapshot?.hospitalityServices)
+      ? initialQrSnapshot.hospitalityServices
+      : [];
+    if (fromInitial.length > 0) {
+      return fromInitial.filter((s: PublicCustomerService) => s && s.name && s.isAvailable !== false);
+    }
+    if (isMerchantPreview) {
+      try {
+        return StorageService.getHotelFacilities()
+          .filter((f) => f && f.name && f.isAvailable !== false)
+          .map((f) => ({
+            id: f.id,
+            name: f.name,
+            presetKey: f.presetKey,
+            pricingMethod: f.pricingMethod || 'per_session',
+            price: Number(f.price || 0),
+            additionalFees: f.additionalFees,
+            description: f.description,
+            photos: Array.isArray(f.photos) && f.photos.length > 0 ? f.photos : f.photoUrl ? [f.photoUrl] : undefined,
+            photoUrl: (Array.isArray(f.photos) && f.photos[0]) || f.photoUrl || undefined,
+            isAvailable: f.isAvailable !== false,
+          }));
+      } catch {}
+    }
+    return [];
+  }, [isHotelBusinessPage, page.hospitalityServices, initialQrSnapshot, isMerchantPreview]);
 
   const effectiveBusinessEvents = useMemo(() => {
     if (Array.isArray(page.eventsQrItems) && page.eventsQrItems.length > 0) return page.eventsQrItems;
@@ -542,10 +672,57 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     [trayList]
   );
 
+  const buildVariantCartItem = (baseItem: QRMenuItem, variant: PublicStockProductVariant): QRMenuItem => {
+    const basePrice = Number(variant.sellingPrice ?? baseItem.price ?? 0);
+    const vOfferRaw = Number(variant.offerPercent ?? baseItem.offerPercent ?? 0);
+    const hasOffer = Number.isFinite(vOfferRaw) && vOfferRaw > 0 && vOfferRaw < 100 && basePrice > 0;
+    const promoPrice = hasOffer ? Math.round(basePrice * (1 - vOfferRaw / 100)) : undefined;
+    const allowNeg = Boolean(variant.allowNegativeStock || baseItem.allowNegativeStock);
+    const maxQty = Number(variant.quantity ?? 0);
+    return {
+      id: `${baseItem.id}__var__${variant.id}`,
+      name: `${baseItem.name} (${variant.name})`,
+      category: baseItem.category,
+      description: variant.description || baseItem.description,
+      price: basePrice,
+      photoUrl: variant.image || baseItem.photoUrl,
+      isAvailable: allowNeg || maxQty > 0,
+      hasPromo: hasOffer,
+      promoPrice,
+      promoDescription: hasOffer ? `${vOfferRaw}% off` : undefined,
+      offerPercent: hasOffer ? vOfferRaw : undefined,
+      unit: variant.unit || baseItem.unit,
+      stockQuantity: Number.isFinite(maxQty) ? maxQty : undefined,
+      allowNegativeStock: allowNeg,
+    };
+  };
+
+  const getVariantQtyInTray = (baseItemId: string, variantId: string): number => {
+    return trayItems[`${baseItemId}__var__${variantId}`]?.quantity || 0;
+  };
+
+  const getItemTotalInTray = (item: QRMenuItem): number => {
+    let total = trayItems[item.id]?.quantity || 0;
+    if (Array.isArray(item.variants) && item.variants.length > 0) {
+      for (const v of item.variants) {
+        total += trayItems[`${item.id}__var__${v.id}`]?.quantity || 0;
+      }
+    }
+    return total;
+  };
+
   const handleAddToCart = (item: QRMenuItem) => {
+    const allowNeg = Boolean(item.allowNegativeStock);
+    const hasStockCap = typeof item.stockQuantity === 'number' && Number.isFinite(item.stockQuantity) && !allowNeg;
+    if (hasStockCap && item.stockQuantity! <= 0) {
+      return;
+    }
     setTrayItems((prev) => {
       const existing = prev[item.id];
       if (existing) {
+        if (hasStockCap && existing.quantity >= item.stockQuantity!) {
+          return prev;
+        }
         return {
           ...prev,
           [item.id]: { ...existing, quantity: existing.quantity + 1 },
@@ -3096,6 +3273,11 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
       ? QRHostingService.getStockQrUrl(displayBusinessTitle, page.userEmail || page.email)
       : path === '/orders'
       ? QRHostingService.getCustomerOrdersUrl(displayBusinessTitle, page.userEmail || page.email)
+      : path === '/orders?sub=services'
+      ? (() => {
+          const base = QRHostingService.getCustomerOrdersUrl(displayBusinessTitle, page.userEmail || page.email);
+          return base.includes('?') ? `${base}&sub=services` : `${base}?sub=services`;
+        })()
       : path === '/events'
       ? QRHostingService.getCustomerEventsHubUrl(displayBusinessTitle, page.userEmail || page.email)
       : path === '/rooms'
@@ -3270,6 +3452,11 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
             {effectiveBusinessRooms.length > 0 && (
               <a href="#rooms" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
                 Rooms
+              </a>
+            )}
+            {isHotelBusinessPage && effectiveHospitalityServices.length > 0 && (
+              <a href="#services" className="hover:text-slate-900 dark:hover:text-white transition whitespace-nowrap shrink-0">
+                Services
               </a>
             )}
             {effectiveBusinessEvents.length > 0 && (
@@ -3622,7 +3809,8 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
           ) : (
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 sm:gap-5">
               {filteredItems.map((item) => {
-                const inTray = trayItems[item.id]?.quantity || 0;
+                const hasVariants = Array.isArray(item.variants) && item.variants.length > 0;
+                const inTray = hasVariants ? getItemTotalInTray(item) : (trayItems[item.id]?.quantity || 0);
                 const stockInfo = Array.isArray(item.tags) && item.tags.length > 0 ? item.tags[0] : '';
                 const hasPromo = isItemPromoActive(item) && item.promoPrice !== undefined && item.promoPrice > 0;
 
@@ -3705,7 +3893,23 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                         </div>
 
                         {page.allowWhatsAppOrdering && item.isAvailable !== false && (
-                          inTray > 0 ? (
+                          hasVariants ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedItemModal(item);
+                              }}
+                              className={`w-full py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                                inTray > 0
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-600/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                                  : 'bg-emerald-700 hover:bg-emerald-600 text-white'
+                              }`}
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>{inTray > 0 ? `Choose Options (${inTray})` : 'Choose Options'}</span>
+                            </button>
+                          ) : inTray > 0 ? (
                             <div className="flex items-center justify-between bg-slate-100 dark:bg-slate-800 rounded-lg p-1">
                               <button
                                 type="button"
@@ -3924,6 +4128,170 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                         >
                           {rm.ctaText || 'Book Room'}
                         </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* SECTION 2B: HOTEL / HOSPITALITY SERVICES & FACILITIES (HOTELS-RESTAURANT ONLY) */}
+        {isHotelBusinessPage && effectiveHospitalityServices.length > 0 && (
+          <section id="services" className="scroll-mt-20 space-y-5 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <div className="flex items-end justify-between gap-4 pt-6">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  Services &amp; Facilities
+                </h2>
+                <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                  Explore available guest services including sauna, steam bath, massage, pool, and more.
+                </p>
+              </div>
+              <a
+                href={buildSectionPageUrl('/orders?sub=services')}
+                className="text-xs sm:text-sm font-semibold text-emerald-700 dark:text-emerald-400 hover:underline whitespace-nowrap shrink-0"
+              >
+                Order online
+              </a>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+              {effectiveHospitalityServices.map((srv) => {
+                const srvPhotos =
+                  Array.isArray(srv.photos) && srv.photos.length > 0
+                    ? srv.photos.filter(Boolean)
+                    : srv.photoUrl
+                    ? [srv.photoUrl]
+                    : [];
+                const activeIdx = Math.min(servicePhotoIdxById[srv.id] || 0, Math.max(0, srvPhotos.length - 1));
+                const activePhoto = srvPhotos[activeIdx];
+                const rateUnit =
+                  srv.pricingMethod === 'per_hour'
+                    ? 'Per Hour'
+                    : srv.pricingMethod === 'per_person'
+                    ? 'Per Person'
+                    : 'Per Session';
+                const cleanWa = (page.whatsapp || page.phone || '').replace(/[^0-9]/g, '');
+                const waText = `Hello *${displayBusinessTitle}*,\nI would like to request / book the following service:\n• *${srv.name}* (${effectivePageCurrency} ${Number(srv.price || 0).toLocaleString()} - ${rateUnit})`;
+                const requestHref = cleanWa
+                  ? `https://wa.me/${cleanWa}?text=${encodeURIComponent(waText)}`
+                  : buildSectionPageUrl('/orders?sub=services');
+
+                return (
+                  <article
+                    key={srv.id}
+                    className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col"
+                  >
+                    <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
+                      {activePhoto ? (
+                        <>
+                          <img
+                            src={activePhoto}
+                            alt={srv.name}
+                            onClick={() =>
+                              setLightboxImage({
+                                url: activePhoto,
+                                title: srv.name,
+                                description: srv.description,
+                                category: rateUnit,
+                              })
+                            }
+                            className="w-full h-full object-cover cursor-zoom-in hover:scale-[1.03] transition-transform duration-200"
+                            referrerPolicy="no-referrer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxImage({
+                                url: activePhoto,
+                                title: srv.name,
+                                description: srv.description,
+                                category: rateUnit,
+                              })
+                            }
+                            className="absolute bottom-2 right-2 p-1.5 rounded-lg bg-slate-950/65 hover:bg-slate-950/85 text-white cursor-pointer"
+                            title="Zoom photo"
+                          >
+                            <Maximize2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-slate-300 dark:text-slate-600">
+                          <Sparkles className="w-8 h-8 opacity-70" />
+                        </div>
+                      )}
+                    </div>
+
+                    {srvPhotos.length > 1 && (
+                      <div className="flex items-center gap-1.5 px-3 py-2 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-100 dark:border-slate-800 overflow-x-auto scrollbar-none">
+                        {srvPhotos.map((pUrl, pIdx) => (
+                          <button
+                            key={`${srv.id}_thumb_${pIdx}`}
+                            type="button"
+                            onClick={() =>
+                              setServicePhotoIdxById((prev) => ({ ...prev, [srv.id]: pIdx }))
+                            }
+                            className={`w-10 h-10 rounded-lg overflow-hidden border-2 shrink-0 transition cursor-pointer ${
+                              pIdx === activeIdx
+                                ? 'border-emerald-600 scale-105'
+                                : 'border-transparent opacity-70 hover:opacity-100'
+                            }`}
+                          >
+                            <img
+                              src={pUrl}
+                              alt={`${srv.name} photo ${pIdx + 1}`}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="p-4 flex flex-col justify-between flex-1 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="text-base font-semibold text-slate-900 dark:text-white leading-snug">
+                            {srv.name}
+                          </h3>
+                          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 pt-0.5">
+                            {rateUnit}
+                          </span>
+                        </div>
+                        {srv.description && (
+                          <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2 leading-relaxed">
+                            {srv.description}
+                          </p>
+                        )}
+                        {Array.isArray(srv.additionalFees) && srv.additionalFees.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {srv.additionalFees.map((fee) => (
+                              <span
+                                key={fee.id}
+                                className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums"
+                              >
+                                +{fee.name}: {effectivePageCurrency} {Number(fee.price || 0).toLocaleString()}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                        <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums">
+                          {effectivePageCurrency} {Number(srv.price || 0).toLocaleString()}
+                        </div>
+                        <a
+                          href={requestHref}
+                          target={cleanWa ? '_blank' : undefined}
+                          rel={cleanWa ? 'noreferrer' : undefined}
+                          className="px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-semibold transition cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Request Service</span>
+                        </a>
                       </div>
                     </div>
                   </article>
@@ -4471,6 +4839,11 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                 Rooms
               </a>
             )}
+            {isHotelBusinessPage && effectiveHospitalityServices.length > 0 && (
+              <a href={buildSectionPageUrl('/orders?sub=services')} className="hover:text-slate-900 dark:hover:text-white transition">
+                Services
+              </a>
+            )}
             {effectiveBusinessWebsites.length > 0 && (
               <a href={buildSectionPageUrl('/websites')} className="hover:text-slate-900 dark:hover:text-white transition">
                 Links/URLs
@@ -4670,7 +5043,7 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                     </div>
 
                     <span className="font-bold text-emerald-600 dark:text-emerald-400 w-16 text-right">
-                      {effectivePageCurrency} {(t.quantity * t.item.price).toLocaleString()}
+                      {effectivePageCurrency} {(t.quantity * getItemEffectivePrice(t.item)).toLocaleString()}
                     </span>
                   </div>
                 </div>
@@ -4745,234 +5118,521 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
         </div>
       )}
 
-      {/* MODAL: FULLSCREEN ITEM DETAILS (SHOWS ALL INFORMATION) */}
-      {selectedItemModal && (
-        <div
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
-          onClick={() => setSelectedItemModal(null)}
-        >
+      {/* MODAL: FULLSCREEN ITEM DETAILS (SHOWS ALL INFORMATION & VARIANTS) */}
+      {selectedItemModal && (() => {
+        const modalVariants = Array.isArray(selectedItemModal.variants) ? selectedItemModal.variants : [];
+        const modalHasVariants = modalVariants.length > 0;
+        const mainAvailable =
+          selectedItemModal.isAvailable !== false &&
+          (Boolean(selectedItemModal.allowNegativeStock) ||
+            typeof selectedItemModal.stockQuantity !== 'number' ||
+            selectedItemModal.stockQuantity > 0);
+        const mainHasPromo =
+          isItemPromoActive(selectedItemModal) &&
+          selectedItemModal.promoPrice !== undefined &&
+          selectedItemModal.promoPrice > 0;
+        const mainEffectivePrice = getItemEffectivePrice(selectedItemModal);
+        const mainInTray = trayItems[selectedItemModal.id]?.quantity || 0;
+        const mainMeta = [
+          selectedItemModal.itemId ? `#${selectedItemModal.itemId}` : '',
+          selectedItemModal.color || '',
+          Array.isArray(selectedItemModal.sizes) && selectedItemModal.sizes.length > 0
+            ? selectedItemModal.sizes.join(', ')
+            : '',
+          selectedItemModal.unit || '',
+          !mainAvailable ? 'Out of stock' : '',
+        ].filter(Boolean);
+        const mainThumb = selectedItemModal.photoUrl || modalVariants.find((v) => v.image)?.image;
+
+        return (
           <div
-            className="relative w-full max-w-lg bg-slate-900 text-white rounded-3xl border border-white/10 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+            onClick={() => setSelectedItemModal(null)}
           >
-
-
-            {/* Scrollable Container */}
-            <div className="overflow-y-auto flex-1">
-              {/* Photo Display */}
-              {selectedItemModal.photoUrl ? (
-                <div
-                  className="w-full aspect-[4/3] max-h-[55vh] bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-zoom-in group relative"
-                  onClick={() => {
-                    setLightboxImage({
-                      url: selectedItemModal.photoUrl!,
-                      title: selectedItemModal.name,
-                      description: selectedItemModal.description,
-                      category: selectedItemModal.category,
-                    });
-                  }}
-                  title="Click to view full picture with 2-finger pinch zoom"
-                >
-                  <img
-                    src={selectedItemModal.photoUrl}
-                    alt={selectedItemModal.name}
-                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                    referrerPolicy="no-referrer"
-                  />
-                  {/* Top Badges Overlay inside Modal Photo */}
-                  <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
-                    {isItemPromoActive(selectedItemModal) && (
-                      <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-xs font-bold shadow-md uppercase tracking-wider flex items-center gap-1 backdrop-blur-xs">
-                        <BadgePercent className="w-3.5 h-3.5" />
-                        <span>Promo</span>
-                      </span>
-                    )}
-                    {selectedItemModal.tags && selectedItemModal.tags.length > 0 && selectedItemModal.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600/90 text-white text-xs font-bold shadow-md uppercase tracking-wider flex items-center gap-1 backdrop-blur-xs border border-white/20"
-                      >
-                        <Tag className="w-3.5 h-3.5" />
-                        <span>{tag}</span>
-                      </span>
-                    ))}
-                    {selectedItemModal.isSpecial && (
-                      <span className="px-2.5 py-1 rounded-lg bg-indigo-600/90 text-white text-xs font-bold shadow-md uppercase tracking-wider flex items-center gap-1 backdrop-blur-xs border border-white/20">
-                        <Sparkles className="w-3.5 h-3.5" />
-                        <span>Special</span>
-                      </span>
-                    )}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* All Item Information */}
-              <div className="p-5 sm:p-6 space-y-4">
-                {/* Category & Availability */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-emerald-400 text-xs font-bold uppercase tracking-wider border border-white/10">
-                      {selectedItemModal.category}
-                    </span>
-                    {selectedItemModal.isAvailable !== false ? (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-semibold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                        Available
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-xs font-semibold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-400"></span>
-                        Currently Unavailable
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-col items-end">
-                    {isItemPromoActive(selectedItemModal) &&
-                    selectedItemModal.promoPrice !== undefined &&
-                    selectedItemModal.promoPrice > 0 ? (
-                      <>
-                        <span className="text-xl sm:text-2xl font-black text-amber-400 font-mono leading-tight">
-                          {effectivePageCurrency} {selectedItemModal.promoPrice.toLocaleString()}
+            <div
+              className="relative w-full max-w-lg bg-slate-900 text-white rounded-3xl border border-white/10 shadow-2xl overflow-hidden my-auto max-h-[92vh] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Scrollable Container */}
+              <div className="overflow-y-auto flex-1">
+                {/* Photo Display */}
+                {mainThumb ? (
+                  <div
+                    className="w-full aspect-[4/3] max-h-[50vh] bg-slate-100 dark:bg-slate-800 overflow-hidden cursor-zoom-in group relative"
+                    onClick={() => {
+                      setLightboxImage({
+                        url: mainThumb,
+                        title: selectedItemModal.name,
+                        description: selectedItemModal.description,
+                        category: selectedItemModal.category,
+                      });
+                    }}
+                    title="Click to view full picture with 2-finger pinch zoom"
+                  >
+                    <img
+                      src={mainThumb}
+                      alt={selectedItemModal.name}
+                      className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                      referrerPolicy="no-referrer"
+                    />
+                    {/* Top Badges Overlay inside Modal Photo */}
+                    <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
+                      {isItemPromoActive(selectedItemModal) && (
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-500 text-white text-xs font-bold shadow-md uppercase tracking-wider flex items-center gap-1 backdrop-blur-xs">
+                          <BadgePercent className="w-3.5 h-3.5" />
+                          <span>Promo</span>
                         </span>
-                        <span className="text-xs line-through text-slate-400 font-medium">
-                          {effectivePageCurrency} {selectedItemModal.price.toLocaleString()}
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-xl sm:text-2xl font-black text-emerald-400 font-mono">
-                        {effectivePageCurrency} {selectedItemModal.price.toLocaleString()}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Title */}
-                <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-snug">
-                  {selectedItemModal.name}
-                </h2>
-
-                {/* Promo Banner if Active */}
-                {isItemPromoActive(selectedItemModal) && (
-                  <div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-500/30 flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
-                          <BadgePercent className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <p className="text-xs font-bold text-amber-300">Special Promotion Active</p>
-                          <p className="text-[11px] text-slate-300">
-                            {selectedItemModal.promoStartDate && selectedItemModal.promoEndDate
-                              ? `Valid from ${selectedItemModal.promoStartDate} to ${selectedItemModal.promoEndDate}`
-                              : selectedItemModal.promoEndDate
-                              ? `Ends on ${selectedItemModal.promoEndDate}`
-                              : 'Limited-time special offer'}
-                          </p>
-                        </div>
-                      </div>
-                      {selectedItemModal.promoPrice && selectedItemModal.promoPrice < selectedItemModal.price && (
-                        <span className="shrink-0 text-[11px] font-extrabold text-amber-200 px-2 py-1 rounded-lg bg-amber-500/30 border border-amber-500/40">
-                          SAVE {effectivePageCurrency} {(selectedItemModal.price - selectedItemModal.promoPrice).toLocaleString()}
+                      )}
+                      {!modalHasVariants &&
+                        selectedItemModal.tags &&
+                        selectedItemModal.tags.length > 0 &&
+                        selectedItemModal.tags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600/90 text-white text-xs font-bold shadow-md uppercase tracking-wider flex items-center gap-1 backdrop-blur-xs border border-white/20"
+                          >
+                            <Tag className="w-3.5 h-3.5" />
+                            <span>{tag}</span>
+                          </span>
+                        ))}
+                      {selectedItemModal.isSpecial && (
+                        <span className="px-2.5 py-1 rounded-lg bg-indigo-600/90 text-white text-xs font-bold shadow-md uppercase tracking-wider flex items-center gap-1 backdrop-blur-xs border border-white/20">
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Special</span>
                         </span>
                       )}
                     </div>
-                    {selectedItemModal.promoDescription && (
-                      <div className="pt-2 border-t border-amber-500/20 text-xs text-amber-200/90 font-medium">
-                        "{selectedItemModal.promoDescription}"
-                      </div>
-                    )}
                   </div>
-                )}
+                ) : null}
 
-                {/* Tags */}
-                {selectedItemModal.tags && selectedItemModal.tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {selectedItemModal.tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-white/10 text-slate-200 border border-white/10"
-                      >
-                        {tag === 'Spicy' && <Flame className="w-3 h-3 text-rose-400" />}
-                        {tag === 'Vegetarian' && <Leaf className="w-3 h-3 text-emerald-400" />}
-                        {tag === 'Chef Special' && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
-                        {tag}
+                {/* All Item Information */}
+                <div className="p-5 sm:p-6 space-y-4">
+                  {/* Category & Availability */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-emerald-400 text-xs font-bold uppercase tracking-wider border border-white/10">
+                        {selectedItemModal.category}
                       </span>
-                    ))}
-                  </div>
-                )}
-
-                {/* Full Description */}
-                {selectedItemModal.description && (
-                  <div className="space-y-1 pt-2 border-t border-white/10">
-                    <h4 className="text-[11px] uppercase font-bold text-slate-400 tracking-wider">
-                      Item Description & Ingredients
-                    </h4>
-                    <p className="text-sm text-slate-200 leading-relaxed font-normal">
-                      {selectedItemModal.description}
-                    </p>
-                  </div>
-                )}
-
-                {/* WhatsApp Order Action */}
-                {page.allowWhatsAppOrdering && (
-                  <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-                    <div className="text-xs text-slate-400">
-                      {trayItems[selectedItemModal.id]?.quantity ? (
-                        <span className="text-emerald-400 font-semibold">
-                          In your order ({trayItems[selectedItemModal.id]?.quantity})
+                      {selectedItemModal.isAvailable !== false ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-semibold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+                          Available
                         </span>
                       ) : (
-                        <span>Ready to order?</span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 text-xs font-semibold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400"></span>
+                          Currently Unavailable
+                        </span>
                       )}
                     </div>
 
-                    <div>
-                      {trayItems[selectedItemModal.id]?.quantity ? (
-                        <div className="flex items-center gap-2 bg-white/10 rounded-xl p-1 border border-white/10">
-                          <button
-                            onClick={() => handleRemoveFromCart(selectedItemModal.id)}
-                            className="w-8 h-8 rounded-lg bg-white/20 text-white flex items-center justify-center font-bold hover:bg-white/30 active:scale-95"
-                          >
-                            <Minus className="w-4 h-4" />
-                          </button>
-                          <span className="text-sm font-bold text-emerald-300 px-2 font-mono">
-                            {trayItems[selectedItemModal.id]?.quantity}
+                    {!modalHasVariants && (
+                      <div className="flex flex-col items-end">
+                        {mainHasPromo ? (
+                          <>
+                            <span className="text-xl sm:text-2xl font-black text-amber-400 font-mono leading-tight">
+                              {effectivePageCurrency} {selectedItemModal.promoPrice!.toLocaleString()}
+                            </span>
+                            <span className="text-xs line-through text-slate-400 font-medium">
+                              {effectivePageCurrency} {selectedItemModal.price.toLocaleString()}
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-xl sm:text-2xl font-black text-emerald-400 font-mono">
+                            {effectivePageCurrency} {selectedItemModal.price.toLocaleString()}
                           </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Title */}
+                  <h2 className="text-xl sm:text-2xl font-extrabold text-white leading-snug">
+                    {selectedItemModal.name}
+                  </h2>
+
+                  {/* Promo Banner if Active */}
+                  {isItemPromoActive(selectedItemModal) && !modalHasVariants && (
+                    <div className="p-3 rounded-2xl bg-amber-500/20 border border-amber-500/30 flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5">
+                          <div className="w-8 h-8 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                            <BadgePercent className="w-4 h-4" />
+                          </div>
+                          <div>
+                            <p className="text-xs font-bold text-amber-300">Special Promotion Active</p>
+                            <p className="text-[11px] text-slate-300">
+                              {selectedItemModal.promoStartDate && selectedItemModal.promoEndDate
+                                ? `Valid from ${selectedItemModal.promoStartDate} to ${selectedItemModal.promoEndDate}`
+                                : selectedItemModal.promoEndDate
+                                ? `Ends on ${selectedItemModal.promoEndDate}`
+                                : 'Limited-time special offer'}
+                            </p>
+                          </div>
+                        </div>
+                        {selectedItemModal.promoPrice && selectedItemModal.promoPrice < selectedItemModal.price && (
+                          <span className="shrink-0 text-[11px] font-extrabold text-amber-200 px-2 py-1 rounded-lg bg-amber-500/30 border border-amber-500/40">
+                            SAVE {effectivePageCurrency} {(selectedItemModal.price - selectedItemModal.promoPrice).toLocaleString()}
+                          </span>
+                        )}
+                      </div>
+                      {selectedItemModal.promoDescription && (
+                        <div className="pt-2 border-t border-amber-500/20 text-xs text-amber-200/90 font-medium">
+                          "{selectedItemModal.promoDescription}"
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Tags (when no variants) */}
+                  {!modalHasVariants && selectedItemModal.tags && selectedItemModal.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedItemModal.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-white/10 text-slate-200 border border-white/10"
+                        >
+                          {tag === 'Spicy' && <Flame className="w-3 h-3 text-rose-400" />}
+                          {tag === 'Vegetarian' && <Leaf className="w-3 h-3 text-emerald-400" />}
+                          {tag === 'Chef Special' && <Star className="w-3 h-3 text-amber-400 fill-amber-400" />}
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Full Description */}
+                  {selectedItemModal.description && (
+                    <div className="space-y-1 pt-2 border-t border-white/10">
+                      <h4 className="text-[11px] uppercase font-bold text-slate-400 tracking-wider">
+                        Item Description
+                      </h4>
+                      <p className="text-sm text-slate-200 leading-relaxed font-normal">
+                        {selectedItemModal.description}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Choose Option (Main + Variant cards matching Stock Live Page) */}
+                  {modalHasVariants && (
+                    <div className="space-y-2.5 pt-3 border-t border-white/10">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-sm font-bold text-white">Choose Option</h3>
+                        <span className="text-xs text-slate-400">
+                          {modalVariants.length + 1} options
+                        </span>
+                      </div>
+
+                      {/* MAIN Option Card */}
+                      <div
+                        className={`flex items-center gap-3 p-3 rounded-xl border border-white/15 bg-slate-800/70 ${
+                          !mainAvailable ? 'opacity-65' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (mainThumb) {
+                              setLightboxImage({
+                                url: mainThumb,
+                                title: selectedItemModal.name,
+                                description: selectedItemModal.description,
+                                category: selectedItemModal.category,
+                              });
+                            }
+                          }}
+                          title="Tap to zoom"
+                          className="w-14 h-14 rounded-xl overflow-hidden bg-slate-700 border border-white/10 shrink-0 cursor-zoom-in flex items-center justify-center"
+                        >
+                          {mainThumb ? (
+                            <img
+                              src={mainThumb}
+                              alt={selectedItemModal.name}
+                              className="w-full h-full object-cover"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <ShoppingBag className="w-5 h-5 text-slate-400" />
+                          )}
+                        </button>
+
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <div className="flex items-center flex-wrap gap-1.5">
+                            <span className="text-sm font-bold text-white truncate">
+                              {selectedItemModal.name}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-white text-slate-900 text-[10px] font-bold tracking-wide shrink-0">
+                              MAIN
+                            </span>
+                          </div>
+                          {mainMeta.length > 0 && (
+                            <p className="text-[11px] text-slate-400 truncate">
+                              {mainMeta.join(' · ')}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1.5 shrink-0">
+                          <div className="text-right leading-tight">
+                            {mainHasPromo && (
+                              <div className="text-[10px] text-slate-400 line-through tabular-nums">
+                                {effectivePageCurrency} {selectedItemModal.price.toLocaleString()}
+                              </div>
+                            )}
+                            <div
+                              className={`text-sm font-bold tabular-nums ${
+                                mainHasPromo ? 'text-amber-400' : 'text-emerald-400'
+                              }`}
+                            >
+                              {effectivePageCurrency} {mainEffectivePrice.toLocaleString()}
+                            </div>
+                          </div>
+
+                          {page.allowWhatsAppOrdering && (
+                            !mainAvailable ? (
+                              <span className="text-[11px] font-semibold text-rose-400">Out of stock</span>
+                            ) : mainInTray > 0 ? (
+                              <div className="h-8 rounded-lg border border-emerald-500 bg-emerald-500/15 flex items-center overflow-hidden">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveFromCart(selectedItemModal.id)}
+                                  aria-label={`Remove one ${selectedItemModal.name}`}
+                                  className="w-7 h-full flex items-center justify-center text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+                                <span className="px-2 text-xs font-bold text-white tabular-nums">
+                                  {mainInTray}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddToCart(selectedItemModal)}
+                                  aria-label={`Add one more ${selectedItemModal.name}`}
+                                  className="w-7 h-full flex items-center justify-center text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => handleAddToCart(selectedItemModal)}
+                                className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1 transition active:scale-[0.98] cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Add</span>
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      {/* VARIANT Option Cards */}
+                      {modalVariants.map((variant) => {
+                        const vAvailable = Boolean(
+                          variant.allowNegativeStock || Number(variant.quantity || 0) > 0
+                        );
+                        const vCartItem = buildVariantCartItem(selectedItemModal, variant);
+                        const vHasPromo =
+                          isItemPromoActive(vCartItem) &&
+                          vCartItem.promoPrice !== undefined &&
+                          vCartItem.promoPrice > 0;
+                        const vEffectivePrice = getItemEffectivePrice(vCartItem);
+                        const vInTray = getVariantQtyInTray(selectedItemModal.id, variant.id);
+                        const vThumb = variant.image || selectedItemModal.photoUrl;
+                        const vMeta = [
+                          variant.itemId ? `#${variant.itemId}` : '',
+                          variant.color || '',
+                          variant.unit || '',
+                          !vAvailable ? 'Out of stock' : '',
+                        ].filter(Boolean);
+
+                        return (
+                          <div
+                            key={variant.id}
+                            className={`flex items-center gap-3 p-3 rounded-xl border border-white/15 bg-slate-800/70 ${
+                              !vAvailable ? 'opacity-65' : ''
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (vThumb) {
+                                  setLightboxImage({
+                                    url: vThumb,
+                                    title: `${selectedItemModal.name} (${variant.name})`,
+                                    description: variant.description || selectedItemModal.description,
+                                    category: selectedItemModal.category,
+                                  });
+                                }
+                              }}
+                              title="Tap to zoom"
+                              className="w-14 h-14 rounded-xl overflow-hidden bg-slate-700 border border-white/10 shrink-0 cursor-zoom-in flex items-center justify-center"
+                            >
+                              {vThumb ? (
+                                <img
+                                  src={vThumb}
+                                  alt={variant.name}
+                                  className="w-full h-full object-cover"
+                                  referrerPolicy="no-referrer"
+                                />
+                              ) : (
+                                <ShoppingBag className="w-5 h-5 text-slate-400" />
+                              )}
+                            </button>
+
+                            <div className="flex-1 min-w-0 space-y-0.5">
+                              <div className="flex items-center flex-wrap gap-1.5">
+                                <span className="text-sm font-bold text-white truncate">
+                                  {variant.name}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/20 text-[10px] font-bold tracking-wide shrink-0">
+                                  VARIANT
+                                </span>
+                              </div>
+                              {vMeta.length > 0 && (
+                                <p className="text-[11px] text-slate-400 truncate">
+                                  {vMeta.join(' · ')}
+                                </p>
+                              )}
+                              {variant.description && (
+                                <p className="text-[11px] text-slate-300/90 whitespace-pre-line pt-0.5">
+                                  {variant.description}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1.5 shrink-0">
+                              <div className="text-right leading-tight">
+                                {vHasPromo && (
+                                  <div className="text-[10px] text-slate-400 line-through tabular-nums">
+                                    {effectivePageCurrency} {vCartItem.price.toLocaleString()}
+                                  </div>
+                                )}
+                                <div
+                                  className={`text-sm font-bold tabular-nums ${
+                                    vHasPromo ? 'text-amber-400' : 'text-emerald-400'
+                                  }`}
+                                >
+                                  {effectivePageCurrency} {vEffectivePrice.toLocaleString()}
+                                </div>
+                              </div>
+
+                              {page.allowWhatsAppOrdering && (
+                                !vAvailable ? (
+                                  <span className="text-[11px] font-semibold text-rose-400">Out of stock</span>
+                                ) : vInTray > 0 ? (
+                                  <div className="h-8 rounded-lg border border-emerald-500 bg-emerald-500/15 flex items-center overflow-hidden">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveFromCart(vCartItem.id)}
+                                      aria-label={`Remove one ${variant.name}`}
+                                      className="w-7 h-full flex items-center justify-center text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                                    >
+                                      <Minus className="w-3 h-3" />
+                                    </button>
+                                    <span className="px-2 text-xs font-bold text-white tabular-nums">
+                                      {vInTray}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleAddToCart(vCartItem)}
+                                      aria-label={`Add one more ${variant.name}`}
+                                      className="w-7 h-full flex items-center justify-center text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                                    >
+                                      <Plus className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAddToCart(vCartItem)}
+                                    className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1 transition active:scale-[0.98] cursor-pointer"
+                                  >
+                                    <Plus className="w-3.5 h-3.5" />
+                                    <span>Add</span>
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Single-item WhatsApp Order Action (hidden when product has variants) */}
+                  {page.allowWhatsAppOrdering && !modalHasVariants && (
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+                      <div className="text-xs text-slate-400">
+                        {mainInTray ? (
+                          <span className="text-emerald-400 font-semibold">
+                            In your order ({mainInTray})
+                          </span>
+                        ) : (
+                          <span>Ready to order?</span>
+                        )}
+                      </div>
+
+                      <div>
+                        {mainInTray ? (
+                          <div className="flex items-center gap-2 bg-white/10 rounded-xl p-1 border border-white/10">
+                            <button
+                              onClick={() => handleRemoveFromCart(selectedItemModal.id)}
+                              className="w-8 h-8 rounded-lg bg-white/20 text-white flex items-center justify-center font-bold hover:bg-white/30 active:scale-95"
+                            >
+                              <Minus className="w-4 h-4" />
+                            </button>
+                            <span className="text-sm font-bold text-emerald-300 px-2 font-mono">
+                              {mainInTray}
+                            </span>
+                            <button
+                              onClick={() => handleAddToCart(selectedItemModal)}
+                              className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold hover:bg-emerald-500 active:scale-95"
+                            >
+                              <Plus className="w-4 h-4" />
+                            </button>
+                          </div>
+                        ) : (
                           <button
                             onClick={() => handleAddToCart(selectedItemModal)}
-                            className="w-8 h-8 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-bold hover:bg-emerald-500 active:scale-95"
+                            className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-600/30 active:scale-95 transition"
                           >
                             <Plus className="w-4 h-4" />
+                            <span>Add to Order</span>
                           </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => handleAddToCart(selectedItemModal)}
-                          className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-600/30 active:scale-95 transition"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>Add to Order</span>
-                        </button>
-                      )}
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Bottom Footer */}
+              <div className="p-3 bg-black/40 border-t border-white/10 flex items-center gap-2">
+                <button
+                  onClick={() => setSelectedItemModal(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs transition cursor-pointer"
+                >
+                  Close
+                </button>
+                {page.allowWhatsAppOrdering && modalHasVariants && totalTrayCount > 0 && (
+                  <button
+                    onClick={() => {
+                      setSelectedItemModal(null);
+                      setShowOrderTrayModal(true);
+                    }}
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <ShoppingBag className="w-3.5 h-3.5" />
+                    <span>View Order ({totalTrayCount})</span>
+                  </button>
                 )}
               </div>
             </div>
-
-            {/* Bottom Close Button */}
-            <div className="p-3 bg-black/40 border-t border-white/10 flex items-center justify-end">
-              <button
-                onClick={() => setSelectedItemModal(null)}
-                className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold text-xs transition"
-              >
-                Close
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: FULL-RESOLUTION ORIGINAL IMAGE LIGHTBOX (FOR ITEMS & PHOTOS WITH 2-FINGER PINCH ZOOM) */}
       {(lightboxImage || selectedPhoto) && (() => {

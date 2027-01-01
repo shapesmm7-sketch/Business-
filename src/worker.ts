@@ -3816,6 +3816,57 @@ function normalizePublicOfferPercent(raw: any): number | undefined {
   return Math.min(99, Math.round(n * 100) / 100);
 }
 
+function sanitizePublicHospitalityServices(rawItems: any): any[] {
+  if (!Array.isArray(rawItems)) return [];
+  return rawItems
+    .filter(
+      (f: any) =>
+        f &&
+        typeof f.name === 'string' &&
+        f.name.trim().length > 0 &&
+        f.isAvailable !== false
+    )
+    .slice(0, 60)
+    .map((f: any, idx: number) => {
+      const photosList: string[] = [];
+      if (Array.isArray(f.photos)) {
+        for (const rawUrl of f.photos) {
+          const safe = sanitizeSafeStockImageUrl(rawUrl);
+          if (safe && !photosList.includes(safe)) photosList.push(safe);
+        }
+      }
+      const primarySafe = sanitizeSafeStockImageUrl(f.photoUrl);
+      if (primarySafe && !photosList.includes(primarySafe)) photosList.unshift(primarySafe);
+      const allowedMethods = new Set(['per_person', 'per_hour', 'per_session']);
+      const method = allowedMethods.has(String(f.pricingMethod || ''))
+        ? String(f.pricingMethod)
+        : 'per_session';
+      const priceNum = Number(f.price);
+      const cleanFees = Array.isArray(f.additionalFees)
+        ? f.additionalFees
+            .filter((fee: any) => fee && typeof fee.name === 'string' && fee.name.trim().length > 0)
+            .slice(0, 20)
+            .map((fee: any, feeIdx: number) => ({
+              id: String(fee.id || `fee-${idx}-${feeIdx}`),
+              name: String(fee.name).trim().slice(0, 80),
+              price: Number.isFinite(Number(fee.price)) ? Math.max(0, Number(fee.price)) : 0,
+            }))
+        : undefined;
+      return {
+        id: String(f.id || `srv-${idx}`),
+        name: String(f.name).trim().slice(0, 120),
+        presetKey: f.presetKey ? String(f.presetKey).slice(0, 60) : undefined,
+        pricingMethod: method,
+        price: Number.isFinite(priceNum) ? Math.max(0, priceNum) : 0,
+        additionalFees: cleanFees && cleanFees.length > 0 ? cleanFees : undefined,
+        description: f.description ? String(f.description).trim().slice(0, 600) : undefined,
+        photos: photosList.length > 0 ? photosList : undefined,
+        photoUrl: photosList[0] || primarySafe || undefined,
+        isAvailable: true,
+      };
+    });
+}
+
 export function sanitizePublicStockItems(rawItems: any): any[] {
   if (!Array.isArray(rawItems)) return [];
   return rawItems
@@ -4330,6 +4381,11 @@ export function sanitizePublicQrPage(rawPage: any): any {
     socialsQrItems: isStockCatalogType ? [] : (Array.isArray(rawPage.socialsQrItems) ? rawPage.socialsQrItems : []),
     eventsQrItems: isStockCatalogType ? [] : rawEvents,
     roomsQrItems: isStockCatalogType ? [] : rawRooms,
+    businessType: rawPage.businessType ? String(rawPage.businessType).trim().slice(0, 60) : undefined,
+    hospitalityServices:
+      isStockCatalogType || String(rawPage.businessType || '').trim().toLowerCase() !== 'hotels-restaurant'
+        ? []
+        : sanitizePublicHospitalityServices(rawPage.hospitalityServices),
     customPages: isStockCatalogType
       ? []
       : (Array.isArray(rawPage.customPages)
@@ -4710,6 +4766,7 @@ async function resolveD1BusinessProfile(
   address: string;
   currency: string;
   subdomain: string;
+  businessType?: string;
   updatedAt?: string;
 } | null> {
   const cleanEmail = String(userEmail || '').toLowerCase().trim();
@@ -4718,7 +4775,7 @@ async function resolveD1BusinessProfile(
     const row: any = await runWithMissingTableRetry(db, () =>
       db
         .prepare(
-          `SELECT name, description, phone, email, address, currency, subdomain, updated_at
+          `SELECT name, description, phone, email, address, currency, subdomain, business_type, updated_at
            FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`
         )
         .bind(cleanEmail)
@@ -4733,6 +4790,7 @@ async function resolveD1BusinessProfile(
       address: String(row.address || '').trim(),
       currency: String(row.currency || '').trim(),
       subdomain: sanitizeSubdomainSlug(row.subdomain) || '',
+      businessType: row.business_type ? String(row.business_type).trim() : undefined,
       updatedAt: row.updated_at ? String(row.updated_at) : undefined,
     };
   } catch {
@@ -5384,10 +5442,17 @@ export async function resolveHostedQrPage(
         let stockBackupUpdatedAt: string | null = null;
         try {
           let bRow: any = await db
-            .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
-            .bind(`user_${userEmail}`, userEmail)
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? LIMIT 1')
+            .bind(`user_${userEmail}`)
             .first()
             .catch(() => null);
+          if (!bRow?.backup_data) {
+            bRow = await db
+              .prepare('SELECT backup_data, updated_at FROM backups WHERE user_email = ? LIMIT 1')
+              .bind(userEmail)
+              .first()
+              .catch(() => null);
+          }
           if (!bRow?.backup_data) {
             bRow = await db
               .prepare('SELECT backup_data, updated_at FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
@@ -5490,7 +5555,7 @@ export async function resolveHostedQrPage(
         const websitesKey = `user_${userEmail}_websites`;
         const socialsKey = `user_${userEmail}_socials`;
 
-        const [rowsRes, d1BizProfile, prodRes, backupRow]: any[] = await Promise.all([
+        const [rowsRes, d1BizProfile, prodRes, backupRow, d1Facilities]: any[] = await Promise.all([
           runWithMissingTableRetry(db, () =>
             db
               .prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?, ?, ?, ?)')
@@ -5505,11 +5570,21 @@ export async function resolveHostedQrPage(
               .all()
           ).catch(() => null),
           db
-            .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? OR LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
-            .bind(`user_${userEmail}`, userEmail)
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? LIMIT 1')
+            .bind(`user_${userEmail}`)
             .first()
             .catch(() => null),
+          loadFacilitiesFromD1(db, userEmail).catch(() => []),
         ]);
+
+        let resolvedBackupRow: any = backupRow;
+        if (!resolvedBackupRow?.backup_data) {
+          resolvedBackupRow = await db
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE user_email = ? ORDER BY updated_at DESC LIMIT 1')
+            .bind(userEmail)
+            .first()
+            .catch(() => null);
+        }
 
         let bizParsed: any = null;
         let stockParsed: any = null;
@@ -5533,9 +5608,9 @@ export async function resolveHostedQrPage(
         }
 
         let bData: any = null;
-        if (backupRow?.backup_data) {
+        if (resolvedBackupRow?.backup_data) {
           try {
-            bData = JSON.parse(backupRow.backup_data);
+            bData = JSON.parse(resolvedBackupRow.backup_data);
           } catch (_) {}
         }
         if (!bData && bucket) {
@@ -5553,7 +5628,7 @@ export async function resolveHostedQrPage(
           d1BizProfile,
           profile,
           userEmail,
-          backupRow?.updated_at ? String(backupRow.updated_at) : null
+          resolvedBackupRow?.updated_at ? String(resolvedBackupRow.updated_at) : null
         );
         const stockItems = buildPublicStockProductsFromSources(bData, d1Products, stockParsed?.stockItems);
 
@@ -5607,6 +5682,29 @@ export async function resolveHostedQrPage(
             ? bData.socialsQrItems
             : [];
 
+        // Hotel / Hospitality Services (strictly for hotels-restaurant business pages)
+        const resolvedBizType = String(
+          d1BizProfile?.businessType || profile?.businessType || bizParsed?.businessType || ''
+        ).trim();
+        const isHotelBiz = resolvedBizType.toLowerCase() === 'hotels-restaurant';
+        const deletedFacSet = new Set<string>(
+          Array.isArray(bData?.deletedFacilityIds)
+            ? bData.deletedFacilityIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+            : []
+        );
+        const hospitalityServicesMap = new Map<string, any>();
+        if (isHotelBiz) {
+          for (const fac of [...(Array.isArray(d1Facilities) ? d1Facilities : []), ...(Array.isArray(bData?.hotelFacilities) ? bData.hotelFacilities : [])]) {
+            if (!fac || !fac.id || !fac.name) continue;
+            const fid = String(fac.id).trim().toLowerCase();
+            if (deletedFacSet.has(fid)) continue;
+            if (!hospitalityServicesMap.has(fid)) {
+              hospitalityServicesMap.set(fid, fac);
+            }
+          }
+        }
+        const hospitalityServices = isHotelBiz ? Array.from(hospitalityServicesMap.values()) : [];
+
         // Keep business page photos strictly to photos explicitly added inside the Business Page
         const bizPhotos = Array.isArray(bizParsed?.photos) ? bizParsed.photos : [];
         const bizCustomPages = Array.isArray(bizParsed?.customPages) ? bizParsed.customPages : [];
@@ -5617,6 +5715,7 @@ export async function resolveHostedQrPage(
           stockItems.length > 0 ||
           mergedMenuItems.length > 0 ||
           roomsQrItems.length > 0 ||
+          hospitalityServices.length > 0 ||
           eventsQrItems.length > 0 ||
           websitesQrItems.length > 0 ||
           socialsQrItems.length > 0 ||
@@ -5649,6 +5748,7 @@ export async function resolveHostedQrPage(
             id: bizParsed?.id || `user_${userEmail}_business`,
             userEmail,
             pageType: bizParsed?.pageType || 'business_showcase',
+            businessType: resolvedBizType || undefined,
             title: syncedTitle,
             businessName: resolvedBizName || syncedTitle,
             tagline: bizParsed?.tagline || profile.description || '',
@@ -5668,6 +5768,7 @@ export async function resolveHostedQrPage(
             menuItems: mergedMenuItems,
             stockItems,
             roomsQrItems,
+            hospitalityServices,
             eventsQrItems,
             websitesQrItems,
             socialsQrItems,
@@ -5806,10 +5907,17 @@ export async function resolveHostedQrPage(
       let fallbackBackupUpdatedAt: string | null = null;
       if (db) {
         let bRow: any = await db
-          .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? OR user_email = ? LIMIT 1')
-          .bind(`user_${userEmail}`, userEmail)
+          .prepare('SELECT backup_data, updated_at FROM backups WHERE id = ? LIMIT 1')
+          .bind(`user_${userEmail}`)
           .first()
           .catch(() => null);
+        if (!bRow?.backup_data) {
+          bRow = await db
+            .prepare('SELECT backup_data, updated_at FROM backups WHERE user_email = ? LIMIT 1')
+            .bind(userEmail)
+            .first()
+            .catch(() => null);
+        }
         if (!bRow?.backup_data) {
           bRow = await db
             .prepare('SELECT backup_data, updated_at FROM backups WHERE LOWER(user_email) = ? ORDER BY updated_at DESC LIMIT 1')
@@ -6255,6 +6363,20 @@ export async function resolveHostedQrPage(
         const fallbackRooms = Array.isArray(bData.roomsQrItems) ? bData.roomsQrItems : [];
         const fallbackWebsites = Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : [];
         const fallbackSocials = Array.isArray(bData.socialsQrItems) ? bData.socialsQrItems : [];
+        const resolvedFallbackBizType = String(
+          d1BizForFallback?.businessType || profile?.businessType || hostedBiz?.businessType || ''
+        ).trim();
+        const isFallbackHotelBiz = resolvedFallbackBizType.toLowerCase() === 'hotels-restaurant';
+        const deletedFacFallbackSet = new Set<string>(
+          Array.isArray(bData.deletedFacilityIds)
+            ? bData.deletedFacilityIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+            : []
+        );
+        const fallbackHospitalityServices = isFallbackHotelBiz && Array.isArray(bData.hotelFacilities)
+          ? bData.hotelFacilities.filter(
+              (f: any) => f && f.id && !deletedFacFallbackSet.has(String(f.id).trim().toLowerCase())
+            )
+          : [];
 
         const bizFallbackTitle = pickSyncedBusinessTitle(hostedBiz?.title, resolvedFallbackBizName, {
           fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
@@ -6266,6 +6388,7 @@ export async function resolveHostedQrPage(
           ...(hostedBiz || {}),
           id: `user_${userEmail}_business`,
           userEmail,
+          businessType: resolvedFallbackBizType || undefined,
           title: bizFallbackTitle,
           businessName: resolvedFallbackBizName || bizFallbackTitle,
           tagline: hostedBiz?.tagline || profile.description || '',
@@ -6290,6 +6413,7 @@ export async function resolveHostedQrPage(
           stockItems: fallbackStockItems,
           eventsQrItems: fallbackEvents,
           roomsQrItems: fallbackRooms,
+          hospitalityServices: fallbackHospitalityServices,
           websitesQrItems: fallbackWebsites,
           socialsQrItems: fallbackSocials,
           customPages: Array.isArray(hostedBiz?.customPages) ? hostedBiz.customPages : [],
@@ -6331,23 +6455,36 @@ async function getUserDomainState(
   const cleanEmail = String(userEmail || '').toLowerCase().trim();
   if (!db || !cleanEmail) return { subdomain: null, aliases: [] };
   try {
-    const rowsRes: any = await runWithMissingTableRetry(db, () =>
+    const fetchDomainRows = (useLower: boolean) =>
       db
         .prepare(
-          `SELECT subdomain, is_primary FROM business_domains WHERE LOWER(user_email) = ? ORDER BY is_primary DESC, updated_at DESC`
+          useLower
+            ? `SELECT subdomain, is_primary FROM business_domains WHERE LOWER(user_email) = ? ORDER BY is_primary DESC, updated_at DESC`
+            : `SELECT subdomain, is_primary FROM business_domains WHERE user_email = ? ORDER BY is_primary DESC, updated_at DESC`
         )
         .bind(cleanEmail)
-        .all()
-    );
-    const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+        .all();
+    let rowsRes: any = await runWithMissingTableRetry(db, () => fetchDomainRows(false));
+    let rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+    if (rows.length === 0) {
+      rowsRes = await fetchDomainRows(true).catch(() => ({ results: [] }));
+      rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+    }
     const primaryRow = rows.find((r: any) => Number(r?.is_primary) === 1) || rows[0];
     let primarySub = primaryRow?.subdomain ? sanitizeSubdomainSlug(primaryRow.subdomain) : null;
     if (!primarySub) {
-      const bizRow: any = await db
-        .prepare(`SELECT subdomain FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+      let bizRow: any = await db
+        .prepare(`SELECT subdomain FROM business_profile WHERE user_email = ? LIMIT 1`)
         .bind(cleanEmail)
         .first()
         .catch(() => null);
+      if (!bizRow) {
+        bizRow = await db
+          .prepare(`SELECT subdomain FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+          .bind(cleanEmail)
+          .first()
+          .catch(() => null);
+      }
       const fallbackSub = sanitizeSubdomainSlug(bizRow?.subdomain);
       if (fallbackSub) {
         const nowIso = new Date().toISOString();
@@ -6612,8 +6749,10 @@ const ALLOWED_SEARCH_VISIBILITY_KEYS = new Set([
   'socials',
 ]);
 
+let domainVisibilityTableReady = false;
+
 async function ensureDomainVisibilityTable(db: any): Promise<void> {
-  if (!db) return;
+  if (!db || domainVisibilityTableReady) return;
   try {
     await db
       .prepare(
@@ -6624,6 +6763,7 @@ async function ensureDomainVisibilityTable(db: any): Promise<void> {
         )`
       )
       .run();
+    domainVisibilityTableReady = true;
   } catch {}
 }
 
@@ -6643,15 +6783,18 @@ async function getHiddenSearchPages(db: any, ownerEmail: string): Promise<string
   const cleanEmail = String(ownerEmail || '').toLowerCase().trim();
   if (!db || !cleanEmail) return [];
   try {
-    await ensureDomainVisibilityTable(db);
     const row: any = await db
-      .prepare(`SELECT hidden_pages_json FROM business_domain_visibility WHERE LOWER(user_email) = ? LIMIT 1`)
+      .prepare(`SELECT hidden_pages_json FROM business_domain_visibility WHERE user_email = ? LIMIT 1`)
       .bind(cleanEmail)
       .first();
     if (!row?.hidden_pages_json) return [];
     const parsed = JSON.parse(String(row.hidden_pages_json));
     return sanitizeHiddenSearchPageKeys(parsed);
-  } catch {
+  } catch (err: any) {
+    const msg = String(err?.message || '').toLowerCase();
+    if (msg.includes('no such table')) {
+      await ensureDomainVisibilityTable(db);
+    }
     return [];
   }
 }
@@ -9863,12 +10006,11 @@ export default {
       if (url.pathname === '/api/domains/me' && request.method === 'GET') {
         const [domainState, bizRow, hiddenFromSearchPages] = await Promise.all([
           resolveOrAutoAssignSubdomain(db, ownerEmail),
-          runWithMissingTableRetry(db, () =>
-            db
-              .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
-              .bind(ownerEmail)
-              .first()
-          ).catch(() => null),
+          db
+            .prepare(`SELECT name FROM business_profile WHERE user_email = ? LIMIT 1`)
+            .bind(ownerEmail)
+            .first()
+            .catch(() => null),
           getHiddenSearchPages(db, ownerEmail),
         ]);
         const suggestedSlug =
@@ -15970,7 +16112,7 @@ export default {
 
       const [indexResponse, preloadedPage] = await Promise.all([
         env.ASSETS.fetch(cleanIndexReq),
-        isQrRoute ? withSsrTimeout(resolveHostedQrPage(env, pageIdParam, emailParam), 2500) : Promise.resolve(null),
+        isQrRoute ? withSsrTimeout(resolveHostedQrPage(env, pageIdParam, emailParam), 5000) : Promise.resolve(null),
       ]);
 
       let html = await indexResponse.text();
@@ -16073,11 +16215,16 @@ export default {
         }
 
         let canonicalSub = hostSubdomain || '';
-        if (!canonicalSub && workerDb && resolvedEmail) {
-          const domState = await withSsrTimeout(getUserDomainState(workerDb, resolvedEmail), 600).catch(() => null);
-          if (domState?.subdomain) {
-            canonicalSub = domState.subdomain;
-          }
+        const [domState, hiddenSearchKeys] = await Promise.all([
+          !canonicalSub && workerDb && resolvedEmail
+            ? withSsrTimeout(getUserDomainState(workerDb, resolvedEmail), 600).catch(() => null)
+            : Promise.resolve(null),
+          workerDb && resolvedEmail
+            ? withSsrTimeout(getHiddenSearchPages(workerDb, resolvedEmail), 600).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        if (domState?.subdomain) {
+          canonicalSub = domState.subdomain;
         }
         const pageType = String(preloadedPage.pageType || '').toLowerCase();
         const isMenuImagesView = lowerPath === '/menu-images' || lowerPath === '/menu' || tabParam === 'menu-images';
@@ -16181,12 +16328,8 @@ export default {
           ${subNavHtml}
         </main>`;
 
-        const hiddenSearchKeys =
-          workerDb && resolvedEmail
-            ? await withSsrTimeout(getHiddenSearchPages(workerDb, resolvedEmail), 500).catch(() => [])
-            : [];
         const isHiddenFromSearch = isPageHiddenFromSearch(
-          new Set(hiddenSearchKeys),
+          new Set(hiddenSearchKeys || []),
           canonicalPath,
           pageType
         );

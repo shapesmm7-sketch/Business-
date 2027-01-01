@@ -2107,6 +2107,14 @@ export interface QRMenuItem {
   itemType?: string;
   phone?: string;
   phoneAction?: 'whatsapp' | 'tel';
+  itemId?: string;
+  color?: string;
+  sizes?: string[];
+  unit?: string;
+  stockQuantity?: number;
+  allowNegativeStock?: boolean;
+  offerPercent?: number;
+  variants?: PublicStockProductVariant[];
 }
 
 export interface QRBusinessPhoto {
@@ -2235,6 +2243,8 @@ export interface QRCodeHostedPage {
   eventsQrItems?: EventQrItem[];
   roomsQrItems?: RoomQrItem[];
   stockItems?: PublicStockProduct[];
+  businessType?: BusinessTypeId | string;
+  hospitalityServices?: PublicCustomerService[];
   customPages?: QRCustomPage[];
   staffMembers?: QRStaffMember[];
   staffSectionTitle?: string;

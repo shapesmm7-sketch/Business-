@@ -1855,7 +1855,7 @@ export const CloudflareService = {
    * Fetches a specific hosted QR page directly from Cloudflare, scoped by pageId and optional owner email.
    * Uses a fast AbortController timeout and simple GET headers to prevent CORS preflight stalls or multi-minute hangs.
    */
-  async getHostedQrPage(pageId: string, emailOverride?: string, timeoutMs = 4000): Promise<any | null> {
+  async getHostedQrPage(pageId: string, emailOverride?: string, timeoutMs = 6000): Promise<any | null> {
     const config = this.getConfig();
     const currentOrigin = typeof window !== 'undefined' && window.location ? window.location.origin : '';
     const effectiveWorkerUrl = isWorkerHostOrigin(currentOrigin)
@@ -1864,44 +1864,49 @@ export const CloudflareService = {
 
     if (!effectiveWorkerUrl) return null;
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    const user = StorageService.getAuthUser();
+    const profile = StorageService.getProfile();
+    const brivuId = StorageService.getBrivuUserId();
+    const userEmail = (
+      emailOverride ||
+      user?.email ||
+      profile?.email ||
+      (brivuId && brivuId.includes('@') ? brivuId : '') ||
+      ''
+    ).toLowerCase().trim();
 
-    try {
-      const user = StorageService.getAuthUser();
-      const profile = StorageService.getProfile();
-      const brivuId = StorageService.getBrivuUserId();
-      const userEmail = (
-        emailOverride ||
-        user?.email ||
-        profile?.email ||
-        (brivuId && brivuId.includes('@') ? brivuId : '') ||
-        ''
-      ).toLowerCase().trim();
+    const separator = userEmail ? '&' : '?';
+    const emailParam = userEmail ? `?email=${encodeURIComponent(userEmail)}&user_id=${encodeURIComponent(userEmail)}` : '';
+    const baseTargetUrl = `${normalizeUrl(effectiveWorkerUrl)}/api/qr/${encodeURIComponent(pageId)}${emailParam}${separator}_t=`;
 
-      const separator = userEmail ? '&' : '?';
-      const emailParam = userEmail ? `?email=${encodeURIComponent(userEmail)}&user_id=${encodeURIComponent(userEmail)}` : '';
-      const targetUrl = `${normalizeUrl(effectiveWorkerUrl)}/api/qr/${encodeURIComponent(pageId)}${emailParam}${separator}_t=${Date.now()}`;
-
-      const res = await fetch(targetUrl, {
-        method: 'GET',
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-
-      if (!res.ok) return null;
-      const raw = await res.text().catch(() => '');
-      const parsed = parseWorkerResponse(raw);
-      if (parsed.ok && parsed.data?.page) {
-        return parsed.data.page;
+    const attemptFetch = async (attemptTimeoutMs: number): Promise<any | null> => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), attemptTimeoutMs);
+      try {
+        const res = await fetch(`${baseTargetUrl}${Date.now()}`, {
+          method: 'GET',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) return null;
+        const raw = await res.text().catch(() => '');
+        const parsed = parseWorkerResponse(raw);
+        if (parsed.ok && parsed.data?.page) {
+          return parsed.data.page;
+        }
+        return null;
+      } catch (err) {
+        console.warn('Failed to fetch hosted QR page from Cloudflare:', err);
+        return null;
+      } finally {
+        clearTimeout(timeoutId);
       }
-      return null;
-    } catch (err) {
-      console.warn('Failed to fetch hosted QR page from Cloudflare:', err);
-      return null;
-    } finally {
-      clearTimeout(timeoutId);
-    }
+    };
+
+    const first = await attemptFetch(timeoutMs);
+    if (first) return first;
+    await new Promise((r) => setTimeout(r, 250));
+    return await attemptFetch(Math.max(timeoutMs, 5000));
   },
 
   /**
@@ -4604,7 +4609,7 @@ export const CloudflareService = {
       const res = await this._fetchDomainWithTimeout(
         `${cleanUrl}/api/domains/me${query}`,
         { method: 'GET', headers },
-        10000
+        15000
       );
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       const data = parsed.data;

@@ -960,8 +960,8 @@ export function App() {
           };
 
           // Fast watchdog: guarantees Loading... finishes quickly even on slow/stalled mobile networks
-          // When SSR already injected verified server data, cap blocking wait at 1.2s; otherwise cap at 4.0s
-          const maxWaitMs = hasValidInitialSsr ? 1200 : 4000;
+          // When SSR already injected verified server data, cap blocking wait at 1.5s; otherwise give live fetch + retry 8.0s
+          const maxWaitMs = hasValidInitialSsr ? 1500 : 8000;
           const watchdogTimer = setTimeout(() => {
             if (cancelled || resolved) return;
             if (hasValidInitialSsr) {
@@ -974,7 +974,7 @@ export function App() {
             }
           }, maxWaitMs);
 
-          CloudflareService.getHostedQrPage(fetchId, emailFromUrl, 3500)
+          CloudflareService.getHostedQrPage(fetchId, emailFromUrl, 6000)
             .then(async (remotePage) => {
               if (cancelled) return;
               clearTimeout(watchdogTimer);
