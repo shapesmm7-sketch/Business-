@@ -379,6 +379,7 @@ export const WebsitesAppsQrSection: React.FC<WebsitesAppsQrSectionProps> = ({
     }
     if (!itemToDelete) return;
     const id = itemToDelete.id;
+    StorageService.addDeletedWebsiteId(id);
     const remaining = items.filter((i) => i.id !== id);
     shouldPersistRef.current = true;
     setItems(remaining);

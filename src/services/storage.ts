@@ -205,6 +205,7 @@ const STORAGE_KEYS = {
   DELETED_RECEIPTS: 'quickreceipt_deleted_receipt_ids_v1',
   DELETED_PRODUCTS: 'brivu_deleted_products_v1',
   DELETED_EVENTS_QR: 'quickreceipt_deleted_events_qr_v1',
+  DELETED_WEBSITES_QR: 'quickreceipt_deleted_websites_qr_v1',
   DELETED_ROOMS: 'brivu_deleted_rooms_v1',
   DELETED_QR_ASSETS: 'quickreceipt_deleted_qr_assets_v1',
   INITIAL_PROFILE_SETUP_DONE: 'quickreceipt_initial_profile_setup_done_v1',
@@ -336,6 +337,7 @@ const BRANCH_SCOPED_STORAGE_KEYS = new Set<string>([
   STORAGE_KEYS.EVENTS_QR,
   STORAGE_KEYS.ROOMS_QR,
   STORAGE_KEYS.DELETED_EVENTS_QR,
+  STORAGE_KEYS.DELETED_WEBSITES_QR,
   STORAGE_KEYS.DELETED_ROOMS,
   STORAGE_KEYS.DELETED_PRODUCTS,
   STORAGE_KEYS.DELETED_RECEIPTS,
@@ -2165,6 +2167,7 @@ export const StorageService = {
       schoolTermArchives: this.getSchoolTermArchives(),
       qrHostedPages: this.getAllHostedPagesForSync(),
       websitesQrItems: this.getWebsitesQrItems(),
+      deletedWebsiteIds: this.getDeletedWebsiteIds(),
       socialsQrItems: this.getSocialsQrItems(),
       eventsQrItems: this.getEventsQrItems(),
       deletedEventIds: this.getDeletedEventIds(),
@@ -3153,15 +3156,39 @@ export const StorageService = {
         }
       }
 
-      const incomingWebItems = [
+      if (Array.isArray((backupData as any).deletedWebsiteIds) && (backupData as any).deletedWebsiteIds.length > 0) {
+        const mergedDeletedWebs = Array.from(
+          new Set([
+            ...(replaceExisting ? [] : this.getDeletedWebsiteIds().map((s) => String(s).trim().toLowerCase())),
+            ...(backupData as any).deletedWebsiteIds.map((s: any) => String(s || '').trim().toLowerCase()),
+          ].filter(Boolean))
+        ).slice(-500);
+        writeToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, mergedDeletedWebs);
+      } else if (replaceExisting) {
+        writeToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, []);
+      }
+
+      const deletedWebsiteIdSet = new Set(
+        this.getDeletedWebsiteIds().map((s) => String(s).trim().toLowerCase())
+      );
+      const rawIncomingWebItems = [
         ...(Array.isArray(backupData.websitesQrItems) ? backupData.websitesQrItems : []),
         ...extractedWebFromPages,
       ];
+      const incomingWebItems = rawIncomingWebItems.filter(
+        (w: any) => w && w.id && !deletedWebsiteIdSet.has(String(w.id).trim().toLowerCase())
+      );
       if (incomingWebItems.length > 0) {
-        writeToStorage(
-          STORAGE_KEYS.WEBSITES_QR,
-          mergeByIdPreservingLocalNonMatching(this.getWebsitesQrItems(), incomingWebItems, replaceExisting)
-        );
+        const mergedWebs = mergeByIdPreservingLocalNonMatching(this.getWebsitesQrItems(), incomingWebItems, replaceExisting)
+          .filter((w: any) => w && w.id && !deletedWebsiteIdSet.has(String(w.id).trim().toLowerCase()));
+        writeToStorage(STORAGE_KEYS.WEBSITES_QR, mergedWebs);
+      } else if (deletedWebsiteIdSet.size > 0 || (replaceExisting && Array.isArray(backupData.websitesQrItems))) {
+        const filteredLocalWebs = replaceExisting
+          ? []
+          : this.getWebsitesQrItems().filter(
+              (w: any) => w && w.id && !deletedWebsiteIdSet.has(String(w.id).trim().toLowerCase())
+            );
+        writeToStorage(STORAGE_KEYS.WEBSITES_QR, filteredLocalWebs);
       }
 
       const incomingSocItems = [
@@ -8337,11 +8364,36 @@ export const StorageService = {
   },
 
   // --- WEBSITES / APPS QR ITEMS ---
+  getDeletedWebsiteIds(): string[] {
+    const raw = readFromStorage<string[]>(STORAGE_KEYS.DELETED_WEBSITES_QR, []);
+    return Array.isArray(raw) ? raw : [];
+  },
+
+  addDeletedWebsiteId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const current = this.getDeletedWebsiteIds().map((x) => String(x).trim().toLowerCase());
+    if (!current.includes(clean)) {
+      current.push(clean);
+      writeToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, current.slice(-500));
+    }
+  },
+
+  removeDeletedWebsiteId(id: string): void {
+    const clean = String(id || '').trim().toLowerCase();
+    if (!clean) return;
+    const next = this.getDeletedWebsiteIds().filter((x) => String(x).trim().toLowerCase() !== clean);
+    writeToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, next);
+  },
+
   getWebsitesQrItems(): WebsiteAppQrItem[] {
     const raw = readFromStorage<WebsiteAppQrItem[]>(STORAGE_KEYS.WEBSITES_QR, []);
+    const deletedSet = new Set(this.getDeletedWebsiteIds().map((x) => String(x).trim().toLowerCase()));
     return (raw || []).filter(
       (item) =>
         item &&
+        item.id &&
+        !deletedSet.has(String(item.id).trim().toLowerCase()) &&
         item.id !== 'web-default-1' &&
         !item.id.includes('default') &&
         !item.id.includes('sample') &&
@@ -8350,6 +8402,13 @@ export const StorageService = {
   },
 
   saveWebsitesQrItems(items: WebsiteAppQrItem[]): boolean {
+    if (Array.isArray(items) && items.length > 0) {
+      const activeIds = new Set(items.map((it) => String(it?.id || '').trim().toLowerCase()).filter(Boolean));
+      const remainingDeleted = this.getDeletedWebsiteIds().filter(
+        (id) => !activeIds.has(String(id).trim().toLowerCase())
+      );
+      writeToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, remainingDeleted);
+    }
     const success = writeToStorage(STORAGE_KEYS.WEBSITES_QR, items);
     if (success) {
       try {
@@ -9322,8 +9381,21 @@ export const StorageService = {
       writeRawToStorage(STORAGE_KEYS.ROOMS_QR, pagesData.roomsQrItems);
       updated = true;
     }
+    if (Array.isArray(pagesData.deletedWebsiteIds)) {
+      const mergedDelWeb = Array.from(
+        new Set([
+          ...this.getDeletedWebsiteIds().map((x) => String(x).trim().toLowerCase()),
+          ...pagesData.deletedWebsiteIds.map((x: any) => String(x || '').trim().toLowerCase()),
+        ].filter(Boolean))
+      ).slice(-500);
+      writeRawToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, mergedDelWeb);
+    }
     if (Array.isArray(pagesData.websitesQrItems)) {
-      writeRawToStorage(STORAGE_KEYS.WEBSITES_QR, pagesData.websitesQrItems);
+      const delWebSet = new Set(this.getDeletedWebsiteIds().map((x) => String(x).trim().toLowerCase()));
+      writeRawToStorage(
+        STORAGE_KEYS.WEBSITES_QR,
+        pagesData.websitesQrItems.filter((w: any) => w && w.id && !delWebSet.has(String(w.id).trim().toLowerCase()))
+      );
       updated = true;
     }
     if (Array.isArray(pagesData.socialsQrItems)) {
@@ -9501,6 +9573,7 @@ export const StorageService = {
       payload.eventsQrItems = readFromStorage(STORAGE_KEYS.EVENTS_QR, []);
       payload.roomsQrItems = readFromStorage(STORAGE_KEYS.ROOMS_QR, []);
       payload.websitesQrItems = readFromStorage(STORAGE_KEYS.WEBSITES_QR, []);
+      payload.deletedWebsiteIds = readFromStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, []);
       payload.socialsQrItems = readFromStorage(STORAGE_KEYS.SOCIALS_QR, []);
     }
     if (this.getActiveAdminAccess().isAssignedAdmin) {
@@ -11608,6 +11681,7 @@ export const StorageService = {
     writeToStorage(STORAGE_KEYS.DELETED_RECEIPTS, []);
     writeToStorage(STORAGE_KEYS.DELETED_PRODUCTS, []);
     writeToStorage(STORAGE_KEYS.DELETED_EVENTS_QR, []);
+    writeToStorage(STORAGE_KEYS.DELETED_WEBSITES_QR, []);
     writeToStorage(STORAGE_KEYS.DELETED_ROOMS, []);
     writeToStorage(STORAGE_KEYS.GUEST_VISITS, []);
     writeToStorage(STORAGE_KEYS.GUEST_ROOM_ASSIGNMENTS, []);

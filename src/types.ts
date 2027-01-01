@@ -1932,6 +1932,7 @@ export interface AppBackupData {
   schoolTermArchives?: SchoolTermArchive[];
   qrHostedPages?: QRCodeHostedPage[];
   websitesQrItems?: WebsiteAppQrItem[];
+  deletedWebsiteIds?: string[];
   socialsQrItems?: SocialQrItem[];
   eventsQrItems?: EventQrItem[];
   deletedEventIds?: string[];

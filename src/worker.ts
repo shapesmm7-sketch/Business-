@@ -2008,6 +2008,7 @@ export function hasRealUserContent(data: any): boolean {
   if (Array.isArray(backup.websitesQrItems) && backup.websitesQrItems.length > 0) return true;
   if (Array.isArray(backup.socialsQrItems) && backup.socialsQrItems.length > 0) return true;
   if (Array.isArray(backup.deletedEventIds) && backup.deletedEventIds.length > 0) return true;
+  if (Array.isArray(backup.deletedWebsiteIds) && backup.deletedWebsiteIds.length > 0) return true;
   if (Array.isArray(backup.deletedRoomIds) && backup.deletedRoomIds.length > 0) return true;
   if (Array.isArray(backup.deletedOrderIds) && backup.deletedOrderIds.length > 0) return true;
   if (Array.isArray(backup.deletedProductIds) && backup.deletedProductIds.length > 0) return true;
@@ -4703,7 +4704,12 @@ export async function saveCanonicalQrPage(
         if (!pageToSave.whatsapp && existingParsed?.whatsapp) pageToSave.whatsapp = existingParsed.whatsapp;
         if (!pageToSave.address && existingParsed?.address) pageToSave.address = existingParsed.address;
         if (!pageToSave.announcement && existingParsed?.announcement) pageToSave.announcement = existingParsed.announcement;
-        if (Array.isArray(existingParsed?.websitesQrItems) && existingParsed.websitesQrItems.length > 0 && (!Array.isArray(pageToSave.websitesQrItems) || pageToSave.websitesQrItems.length === 0)) {
+        if (
+          category !== 'websites' &&
+          Array.isArray(existingParsed?.websitesQrItems) &&
+          existingParsed.websitesQrItems.length > 0 &&
+          (!Array.isArray(pageToSave.websitesQrItems) || pageToSave.websitesQrItems.length === 0)
+        ) {
           pageToSave.websitesQrItems = existingParsed.websitesQrItems;
         }
         if (Array.isArray(existingParsed?.socialsQrItems) && existingParsed.socialsQrItems.length > 0 && (!Array.isArray(pageToSave.socialsQrItems) || pageToSave.socialsQrItems.length === 0)) {
@@ -5668,12 +5674,19 @@ export async function resolveHostedQrPage(
             ? bData.roomsQrItems
             : [];
 
-        const websitesQrItems =
-          Array.isArray(websitesParsed?.websitesQrItems) && websitesParsed.websitesQrItems.length > 0
-            ? websitesParsed.websitesQrItems
-            : Array.isArray(bData?.websitesQrItems)
-            ? bData.websitesQrItems
-            : [];
+        const deletedWebSetBiz = new Set<string>(
+          Array.isArray(bData?.deletedWebsiteIds)
+            ? bData.deletedWebsiteIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+            : []
+        );
+        const rawBizWebsites = Array.isArray(bData?.websitesQrItems)
+          ? bData.websitesQrItems
+          : Array.isArray(websitesParsed?.websitesQrItems)
+          ? websitesParsed.websitesQrItems
+          : [];
+        const websitesQrItems = rawBizWebsites.filter(
+          (w: any) => w && w.id && !deletedWebSetBiz.has(String(w.id).trim().toLowerCase())
+        );
 
         const socialsQrItems =
           Array.isArray(socialsParsed?.socialsQrItems) && socialsParsed.socialsQrItems.length > 0
@@ -5957,9 +5970,17 @@ export async function resolveHostedQrPage(
 
         if (category === 'websites') {
           const webHubPage = hostedPages.find((p: any) => p && (p.pageType === 'websites_hub' || String(p.id || '').includes('websites')));
-          const webItems = Array.isArray(bData.websitesQrItems) && bData.websitesQrItems.length > 0
+          const delWebSetFallback = new Set<string>(
+            Array.isArray(bData.deletedWebsiteIds)
+              ? bData.deletedWebsiteIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+              : []
+          );
+          const rawWebItems = Array.isArray(bData.websitesQrItems)
             ? bData.websitesQrItems
             : (Array.isArray(webHubPage?.websitesQrItems) ? webHubPage.websitesQrItems : []);
+          const webItems = rawWebItems.filter(
+            (w: any) => w && w.id && !delWebSetFallback.has(String(w.id).trim().toLowerCase())
+          );
           if (webItems.length > 0 || (webHubPage && hasRealQrPageContent(webHubPage))) {
             return sanitizePublicQrPage({
               ...(webHubPage || {}),
@@ -6361,7 +6382,14 @@ export async function resolveHostedQrPage(
           (e: any) => e && (!e.id || !deletedEvtSetFallback.has(String(e.id).trim()))
         );
         const fallbackRooms = Array.isArray(bData.roomsQrItems) ? bData.roomsQrItems : [];
-        const fallbackWebsites = Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : [];
+        const deletedWebFallbackBizSet = new Set<string>(
+          Array.isArray(bData.deletedWebsiteIds)
+            ? bData.deletedWebsiteIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+            : []
+        );
+        const fallbackWebsites = (Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : []).filter(
+          (w: any) => w && w.id && !deletedWebFallbackBizSet.has(String(w.id).trim().toLowerCase())
+        );
         const fallbackSocials = Array.isArray(bData.socialsQrItems) ? bData.socialsQrItems : [];
         const resolvedFallbackBizType = String(
           d1BizForFallback?.businessType || profile?.businessType || hostedBiz?.businessType || ''
@@ -12197,7 +12225,12 @@ export default {
                   : []),
             customSocialLinks: Array.isArray(pageToSanitize.customSocialLinks) && pageToSanitize.customSocialLinks.length > 0 ? pageToSanitize.customSocialLinks : existingParsedPage.customSocialLinks,
             socialLinks: { ...(existingParsedPage.socialLinks || {}), ...(pageToSanitize.socialLinks || {}) },
-            websitesQrItems: Array.isArray(pageToSanitize.websitesQrItems) && pageToSanitize.websitesQrItems.length > 0 ? pageToSanitize.websitesQrItems : (existingParsedPage.websitesQrItems || []),
+            websitesQrItems:
+              category === 'websites'
+                ? (Array.isArray(pageToSanitize.websitesQrItems) ? pageToSanitize.websitesQrItems : [])
+                : (Array.isArray(pageToSanitize.websitesQrItems) && pageToSanitize.websitesQrItems.length > 0
+                    ? pageToSanitize.websitesQrItems
+                    : (existingParsedPage.websitesQrItems || [])),
             socialsQrItems: Array.isArray(pageToSanitize.socialsQrItems) && pageToSanitize.socialsQrItems.length > 0 ? pageToSanitize.socialsQrItems : (existingParsedPage.socialsQrItems || []),
             eventsQrItems: Array.isArray(pageToSanitize.eventsQrItems) && pageToSanitize.eventsQrItems.length > 0 ? pageToSanitize.eventsQrItems : (existingParsedPage.eventsQrItems || []),
             roomsQrItems: Array.isArray(pageToSanitize.roomsQrItems) && pageToSanitize.roomsQrItems.length > 0 ? pageToSanitize.roomsQrItems : (existingParsedPage.roomsQrItems || []),
@@ -12942,6 +12975,7 @@ export default {
           const mergedDeletedFacilityUsageIds = mergeTombstoneArrays('deletedFacilityUsageIds');
           const mergedDeletedRoomIds = mergeTombstoneArrays('deletedRoomIds');
           const mergedDeletedEventIds = mergeTombstoneArrays('deletedEventIds');
+          const mergedDeletedWebsiteIds = mergeTombstoneArrays('deletedWebsiteIds');
           const mergedDeletedAdminMemberIds = mergeTombstoneArrays('deletedAdminMemberIds');
           const mergedDeletedAdminRoleIds = mergeTombstoneArrays('deletedAdminRoleIds');
 
@@ -13006,6 +13040,7 @@ export default {
           const deletedFacilityUsageSet = toLowerSet(mergedDeletedFacilityUsageIds);
           const deletedRoomSet = toLowerSet(mergedDeletedRoomIds);
           const deletedEventSetLower = toLowerSet(mergedDeletedEventIds);
+          const deletedWebsiteSetLower = toLowerSet(mergedDeletedWebsiteIds);
           const deletedAdminMemberSet = toLowerSet(mergedDeletedAdminMemberIds);
           const deletedAdminRoleSet = toLowerSet(mergedDeletedAdminRoleIds);
 
@@ -13018,8 +13053,15 @@ export default {
           backupData.deletedFacilityUsageIds = mergedDeletedFacilityUsageIds;
           backupData.deletedRoomIds = mergedDeletedRoomIds;
           backupData.deletedEventIds = mergedDeletedEventIds;
+          backupData.deletedWebsiteIds = mergedDeletedWebsiteIds;
           backupData.deletedAdminMemberIds = mergedDeletedAdminMemberIds;
           backupData.deletedAdminRoleIds = mergedDeletedAdminRoleIds;
+
+          if (Array.isArray(backupData.websitesQrItems) && deletedWebsiteSetLower.size > 0) {
+            backupData.websitesQrItems = backupData.websitesQrItems.filter(
+              (w: any) => w && w.id && !deletedWebsiteSetLower.has(String(w.id).trim().toLowerCase())
+            );
+          }
 
           if (Array.isArray(backupData.adminMembers) && deletedAdminMemberSet.size > 0) {
             backupData.adminMembers = backupData.adminMembers.filter(
@@ -13688,10 +13730,14 @@ export default {
           const incomingPages = Array.isArray(backupData.qrHostedPages) ? backupData.qrHostedPages : [];
 
           const incomingWebHub = incomingPages.find((p: any) => p && (p.pageType === 'websites_hub' || String(p.id || '').includes('websites-hub')));
-          const syncWebItems = Array.isArray(backupData.websitesQrItems) && backupData.websitesQrItems.length > 0
+          const hasAuthoritativeWebArray = Array.isArray(backupData.websitesQrItems);
+          const rawSyncWebItems = hasAuthoritativeWebArray
             ? backupData.websitesQrItems
             : (Array.isArray(incomingWebHub?.websitesQrItems) ? incomingWebHub.websitesQrItems : []);
-          if (syncWebItems.length > 0) {
+          const syncWebItems = rawSyncWebItems.filter(
+            (w: any) => w && w.id && !deletedWebsiteSetLower.has(String(w.id).trim().toLowerCase())
+          );
+          if (syncWebItems.length > 0 || hasAuthoritativeWebArray || deletedWebsiteSetLower.size > 0) {
             const webPage = {
               ...(incomingWebHub || {}),
               title: incomingWebHub?.title || 'Our Sites',
@@ -13720,7 +13766,7 @@ export default {
                 phoneAction: w.phoneAction,
               })),
             };
-            await saveCanonicalQrPage(db, userEmail, 'websites', webPage, { preserveExistingIfEmpty: true });
+            await saveCanonicalQrPage(db, userEmail, 'websites', webPage, { preserveExistingIfEmpty: false });
           }
 
           const incomingSocHub = incomingPages.find((p: any) => p && (p.pageType === 'socials_hub' || String(p.id || '').includes('socials-hub')));
@@ -14275,7 +14321,9 @@ export default {
                 menuItems: hasStrictlyNewerBiz
                   ? (Array.isArray(newer.menuItems) ? newer.menuItems : [])
                   : pickNonEmptyArr(newer.menuItems, older.menuItems),
-                websitesQrItems: pickNonEmptyArr(newer.websitesQrItems, older.websitesQrItems),
+                websitesQrItems: hasStrictlyNewerBiz
+                  ? (Array.isArray(newer.websitesQrItems) ? newer.websitesQrItems : [])
+                  : pickNonEmptyArr(newer.websitesQrItems, older.websitesQrItems),
                 socialsQrItems: pickNonEmptyArr(newer.socialsQrItems, older.socialsQrItems),
                 eventsQrItems: pickNonEmptyArr(newer.eventsQrItems, older.eventsQrItems),
                 roomsQrItems: pickNonEmptyArr(newer.roomsQrItems, older.roomsQrItems),
@@ -14362,6 +14410,11 @@ export default {
                 pageMap.set(p.id, prev ? mergeQrPagesPreservingRich(prev, p) : p);
               }
             }
+            const deletedWebSetPull = new Set<string>(
+              Array.isArray(backupData.deletedWebsiteIds)
+                ? backupData.deletedWebsiteIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+                : []
+            );
             const combinedQrPages = Array.from(pageMap.values()).map((p: any) => {
               let nextP = p;
               if (p && (p.pageType === 'events_hub' || String(p.id || '').includes('events-hub')) && Array.isArray(p.eventsQrItems)) {
@@ -14378,26 +14431,39 @@ export default {
                   ),
                 };
               }
+              if (nextP && Array.isArray(nextP.websitesQrItems) && deletedWebSetPull.size > 0) {
+                nextP = {
+                  ...nextP,
+                  websitesQrItems: nextP.websitesQrItems.filter(
+                    (w: any) => w && w.id && !deletedWebSetPull.has(String(w.id).trim().toLowerCase())
+                  ),
+                };
+              }
               return nextP;
             });
             if (combinedQrPages.length > 0) {
               backupData.qrHostedPages = combinedQrPages;
             }
-
-            // A2. Ensure top-level websitesQrItems, socialsQrItems, eventsQrItems are reconstructed from qr_pages hubs if backupData lacks them
+            // A2. Ensure top-level websitesQrItems, socialsQrItems, eventsQrItems are reconstructed from qr_pages hubs if backupData lacks them (respecting tombstones)
             const webHubs = combinedQrPages.filter((p: any) => p && (p.pageType === 'websites_hub' || String(p.id || '').includes('websites')));
             const mergedWebMap = new Map<string, any>();
             for (const w of (Array.isArray(backupData.websitesQrItems) ? backupData.websitesQrItems : [])) {
-              if (w?.id) mergedWebMap.set(w.id, w);
+              if (w?.id && !deletedWebSetPull.has(String(w.id).trim().toLowerCase())) {
+                mergedWebMap.set(w.id, w);
+              }
             }
-            for (const hub of webHubs) {
-              if (Array.isArray(hub.websitesQrItems)) {
-                for (const w of hub.websitesQrItems) {
-                  if (w?.id && !mergedWebMap.has(w.id)) mergedWebMap.set(w.id, w);
+            if (!Array.isArray(backupData.websitesQrItems)) {
+              for (const hub of webHubs) {
+                if (Array.isArray(hub.websitesQrItems)) {
+                  for (const w of hub.websitesQrItems) {
+                    if (w?.id && !deletedWebSetPull.has(String(w.id).trim().toLowerCase()) && !mergedWebMap.has(w.id)) {
+                      mergedWebMap.set(w.id, w);
+                    }
+                  }
                 }
               }
             }
-            if (mergedWebMap.size > 0) {
+            if (mergedWebMap.size > 0 || Array.isArray(backupData.websitesQrItems) || deletedWebSetPull.size > 0) {
               backupData.websitesQrItems = Array.from(mergedWebMap.values());
             }
 

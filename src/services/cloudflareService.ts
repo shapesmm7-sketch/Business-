@@ -347,6 +347,7 @@ function sanitizeBackupForD1Sync(data: AppBackupData): AppBackupData {
     })),
     deletedRoomIds: Array.isArray((data as any).deletedRoomIds) ? (data as any).deletedRoomIds : [],
     websitesQrItems: data.websitesQrItems || [],
+    deletedWebsiteIds: Array.isArray((data as any).deletedWebsiteIds) ? (data as any).deletedWebsiteIds : [],
     socialsQrItems: data.socialsQrItems || [],
   };
 }
@@ -1386,6 +1387,7 @@ export const CloudflareService = {
         adminMembers: Array.isArray((rawBackupData as any).adminMembers) ? (rawBackupData as any).adminMembers : undefined,
         qrHostedPages: blockExpiredQrRestore ? undefined : rawBackupData.qrHostedPages,
         websitesQrItems: blockExpiredQrRestore ? undefined : rawBackupData.websitesQrItems,
+        deletedWebsiteIds: blockExpiredQrRestore ? undefined : (rawBackupData as any).deletedWebsiteIds,
         socialsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.socialsQrItems,
         eventsQrItems: blockExpiredQrRestore ? undefined : rawBackupData.eventsQrItems,
         deletedEventIds: blockExpiredQrRestore ? undefined : (rawBackupData as any).deletedEventIds,

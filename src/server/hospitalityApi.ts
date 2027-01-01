@@ -7024,6 +7024,7 @@ export async function handleHospitalityApiRequest(
     const delFacUsageSet = toDelSet(backup.deletedFacilityUsageIds);
     const delRoomSet = toDelSet(backup.deletedRoomIds);
     const delEvtSet = toDelSet(backup.deletedEventIds);
+    const delWebSet = toDelSet(backup.deletedWebsiteIds);
 
     if (allowed.stock || allowed.sales || allowed.receipts || allowed.report) {
       pagesData.deletedProductIds = Array.from(delProdSet);
@@ -7132,6 +7133,7 @@ export async function handleHospitalityApiRequest(
     if (allowed.qrHosting) {
       pagesData.deletedRoomIds = Array.from(delRoomSet);
       pagesData.deletedEventIds = Array.from(delEvtSet);
+      pagesData.deletedWebsiteIds = Array.from(delWebSet);
       pagesData.qrHostedPages = Array.isArray(backup.qrHostedPages) ? backup.qrHostedPages : [];
       pagesData.eventsQrItems = (Array.isArray(backup.eventsQrItems) ? backup.eventsQrItems : []).filter(
         (e: any) => e?.id && !delEvtSet.has(String(e.id).trim().toLowerCase())
@@ -7139,7 +7141,9 @@ export async function handleHospitalityApiRequest(
       pagesData.roomsQrItems = (Array.isArray(backup.roomsQrItems) ? backup.roomsQrItems : []).filter(
         (r: any) => r?.id && !delRoomSet.has(String(r.id).trim().toLowerCase())
       );
-      pagesData.websitesQrItems = Array.isArray(backup.websitesQrItems) ? backup.websitesQrItems : [];
+      pagesData.websitesQrItems = (Array.isArray(backup.websitesQrItems) ? backup.websitesQrItems : []).filter(
+        (w: any) => w?.id && !delWebSet.has(String(w.id).trim().toLowerCase())
+      );
       pagesData.socialsQrItems = Array.isArray(backup.socialsQrItems) ? backup.socialsQrItems : [];
     }
 
@@ -7533,6 +7537,9 @@ export async function handleHospitalityApiRequest(
       if (Array.isArray(incoming.deletedEventIds) && qrRules.allowDelete) {
         backup.deletedEventIds = mergeTombstones(backup.deletedEventIds, incoming.deletedEventIds);
       }
+      if (Array.isArray(incoming.deletedWebsiteIds) && qrRules.allowDelete) {
+        backup.deletedWebsiteIds = mergeTombstones(backup.deletedWebsiteIds, incoming.deletedWebsiteIds);
+      }
       if (Array.isArray(incoming.qrHostedPages)) {
         backup.qrHostedPages = reconcileAuthorizedArray(backup.qrHostedPages, incoming.qrHostedPages, qrRules);
       }
@@ -7543,7 +7550,11 @@ export async function handleHospitalityApiRequest(
         backup.roomsQrItems = reconcileAuthorizedArray(backup.roomsQrItems, incoming.roomsQrItems, qrRules);
       }
       if (Array.isArray(incoming.websitesQrItems)) {
-        backup.websitesQrItems = reconcileAuthorizedArray(backup.websitesQrItems, incoming.websitesQrItems, qrRules);
+        const mergedWebDelSet = new Set(
+          (Array.isArray(backup.deletedWebsiteIds) ? backup.deletedWebsiteIds : []).map((x: any) => String(x || '').trim().toLowerCase())
+        );
+        backup.websitesQrItems = reconcileAuthorizedArray(backup.websitesQrItems, incoming.websitesQrItems, qrRules)
+          .filter((w: any) => w?.id && !mergedWebDelSet.has(String(w.id).trim().toLowerCase()));
       }
       if (Array.isArray(incoming.socialsQrItems)) {
         backup.socialsQrItems = reconcileAuthorizedArray(backup.socialsQrItems, incoming.socialsQrItems, qrRules);

@@ -995,10 +995,18 @@ export function App() {
                     const profile = bData.profile || { name: 'Business', currency: 'UGX', phone: '', address: '' };
                     const hostedPages = Array.isArray(bData.qrHostedPages) ? bData.qrHostedPages : [];
                     if (isWebsites) {
-                      let websites = Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : [];
+                      const delWebSet = new Set(
+                        Array.isArray((bData as any).deletedWebsiteIds)
+                          ? (bData as any).deletedWebsiteIds.map((id: any) => String(id || '').trim().toLowerCase()).filter(Boolean)
+                          : []
+                      );
+                      let websites = (Array.isArray(bData.websitesQrItems) ? bData.websitesQrItems : [])
+                        .filter((w: any) => w?.id && !delWebSet.has(String(w.id).trim().toLowerCase()));
                       if (websites.length === 0) {
                         const hub = hostedPages.find((p: any) => Array.isArray(p?.websitesQrItems) && p.websitesQrItems.length > 0);
-                        if (hub) websites = hub.websitesQrItems;
+                        if (hub) {
+                          websites = hub.websitesQrItems.filter((w: any) => w?.id && !delWebSet.has(String(w.id).trim().toLowerCase()));
+                        }
                       }
                       if (websites.length > 0) {
                         finishWithPage(QRHostingService.convertWebsitesHubToHostedPage(websites, profile));
