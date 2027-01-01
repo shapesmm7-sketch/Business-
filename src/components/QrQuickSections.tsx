@@ -2479,19 +2479,48 @@ export const QrQuickSections: React.FC<QrQuickSectionsProps> = ({
         </div>
 
         {/* Helpful status / direct image link preview below the real QR box */}
-        {mode === 'menu' && hasHostedMenuImage && (
-          <div className="max-w-xs mx-auto text-[11px] text-slate-500 dark:text-slate-400 truncate px-2">
-            Opens directly:{' '}
-            <a
-              href={qrPayload}
-              target="_blank"
-              rel="noreferrer"
-              className="text-amber-600 dark:text-amber-400 font-semibold underline"
-            >
-              {qrPayload}
-            </a>
-          </div>
-        )}
+        {mode === 'menu' && (() => {
+          const menuImagesPageUrl = QRHostingService.getCustomerMenuImagesUrl(business.name, _ownerEmail);
+          return (
+            <div className="max-w-sm mx-auto space-y-2 px-2">
+              {hasHostedMenuImage && (
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  Opens directly:{' '}
+                  <a
+                    href={qrPayload}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-amber-600 dark:text-amber-400 font-semibold underline"
+                  >
+                    {qrPayload}
+                  </a>
+                </div>
+              )}
+              <div className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-left">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                    {isHotelMenuMode ? 'Hotel Menu / Images Live Page' : 'Menu / Images Live Page'}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {menuImagesPageUrl}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(menuImagesPageUrl).then(() => {
+                      showToast('Menu / Images page link copied');
+                    }).catch(() => {});
+                  }}
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[10px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>Copy</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {mode === 'menu' && !hasHostedMenuImage && (
           <div className="max-w-xs mx-auto flex flex-col items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300 px-2">

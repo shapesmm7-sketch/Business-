@@ -928,6 +928,117 @@ export const StorageService = {
 
     const success = writeToStorage(STORAGE_KEYS.PROFILE, cleanProfile);
     if (success) {
+      const nextName = (cleanProfile.name || '').trim();
+      const prevName = (existingProfile?.name || '').trim();
+      if (nextName) {
+        try {
+          const rawPages = readFromStorage<QRCodeHostedPage[]>(STORAGE_KEYS.QR_HOSTED_PAGES, []);
+          if (Array.isArray(rawPages) && rawPages.length > 0) {
+            const subSlug = sanitizeSubdomainSlug(cleanProfile.subdomain || existingProfile?.subdomain || '');
+            const authEmail = (cleanProfile.email || existingProfile?.email || '').toLowerCase().trim();
+            const emailLocal = authEmail.includes('@') ? authEmail.split('@')[0].trim() : '';
+            const norm = (v?: string) => (v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+            const nextNorm = norm(nextName);
+            const staleTitles = new Set<string>(
+              [
+                '',
+                'mybusiness',
+                'briivubusiness',
+                'brivubusiness',
+                'businesspage',
+                'customerorders',
+                'stockcatalog',
+                'onlinestore',
+                'storefront',
+                'ourbusiness',
+                'welcome',
+                norm(prevName),
+                norm(subSlug),
+                norm(emailLocal),
+              ].filter(Boolean)
+            );
+            const shouldReplaceTitle = (title?: string): boolean => {
+              const raw = (title || '').trim();
+              if (!raw) return true;
+              const n = norm(raw);
+              if (!n) return true;
+              if (n === nextNorm) return false;
+              if (raw.endsWith("'s Business")) return true;
+              return staleTitles.has(n);
+            };
+            const isAutoOrdersDesc = (desc?: string): boolean => {
+              const d = (desc || '').trim();
+              return !d || /^live self-ordering catalog for /i.test(d);
+            };
+            const isAutoStockDesc = (desc?: string): boolean => {
+              const d = (desc || '').trim();
+              return !d || /^browse live stock products from /i.test(d) || /^online store for /i.test(d);
+            };
+
+            let changed = false;
+            const nextPages = rawPages.map((p) => {
+              if (!p || typeof p !== 'object') return p;
+              const pid = String(p.id || '').toLowerCase();
+              const pType = String(p.pageType || '').toLowerCase();
+              const isOrders = pType === 'customer_orders' || pid.startsWith('customer-orders');
+              const isStock = pType === 'stock_catalog' || pid.startsWith('stock-');
+              const isRoomsHub = pType === 'rooms_hub' || pid.startsWith('rooms-hub');
+              const isBiz =
+                !isOrders &&
+                !isStock &&
+                !isRoomsHub &&
+                pType !== 'event' &&
+                pType !== 'events_hub' &&
+                pType !== 'room' &&
+                pType !== 'websites_hub' &&
+                pType !== 'socials_hub' &&
+                !pid.startsWith('event-') &&
+                !pid.startsWith('events-hub') &&
+                !pid.startsWith('room-') &&
+                !pid.startsWith('websites-hub') &&
+                !pid.startsWith('socials-hub');
+
+              if (!isBiz && !isOrders && !isStock && !isRoomsHub) return p;
+
+              const updated = { ...p };
+              let pageChanged = false;
+
+              if (shouldReplaceTitle(p.title)) {
+                updated.title = isRoomsHub ? `${nextName} - Rooms & Prices` : nextName;
+                pageChanged = true;
+              }
+              if (isOrders && isAutoOrdersDesc(p.description)) {
+                const nextOrdersDesc = `Live self-ordering catalog for ${nextName}.`;
+                if (p.description !== nextOrdersDesc) {
+                  updated.description = nextOrdersDesc;
+                  pageChanged = true;
+                }
+              }
+              if (isStock && isAutoStockDesc(p.description)) {
+                const nextStockDesc = `Browse live stock products from ${nextName}.`;
+                if (p.description !== nextStockDesc) {
+                  updated.description = nextStockDesc;
+                  pageChanged = true;
+                }
+              }
+
+              if (pageChanged) {
+                changed = true;
+                updated.updatedAt = new Date().toISOString();
+                return updated;
+              }
+              return p;
+            });
+
+            if (changed) {
+              writeToStorage(STORAGE_KEYS.QR_HOSTED_PAGES, nextPages);
+            }
+          }
+        } catch {
+          // ignore local QR title sync errors
+        }
+      }
+
       // Auto-upload compressed logo to Cloudflare R2 (overwritten in place as logo.webp)
       if (cleanProfile.logo && cleanProfile.logo.startsWith('data:image/')) {
         import('../utils/imageCompressor')

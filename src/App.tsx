@@ -149,7 +149,7 @@ export function getQrPageIdFromUrl(): string | null {
       const roomId = cleanPath.slice('/rooms/'.length).split('/')[0]?.trim();
       return roomId ? decodeURIComponent(roomId) : 'rooms-hub-all';
     }
-    if (lowerPath === '/menu') return 'latest';
+    if (lowerPath === '/menu-images' || lowerPath === '/menu') return 'latest';
     return 'latest';
   }
 
@@ -205,6 +205,7 @@ export function hasMeaningfulQrData(p: any): boolean {
   if (Array.isArray(p.eventsQrItems) && p.eventsQrItems.length > 0) return true;
   if (Array.isArray(p.roomsQrItems) && p.roomsQrItems.length > 0) return true;
   if (Array.isArray(p.menuItems) && p.menuItems.length > 0) return true;
+  if (Array.isArray(p.menuImages) && p.menuImages.length > 0) return true;
   if (Array.isArray(p.stockItems) && p.stockItems.length > 0) return true;
   if (Array.isArray(p.photos) && p.photos.length > 0) return true;
   if (Array.isArray(p.customSocialLinks) && p.customSocialLinks.length > 0) return true;
@@ -606,6 +607,8 @@ export function App() {
   });
   const [customerInitialTab, setCustomerInitialTab] = useState<'menu' | 'photos' | 'about' | 'menu-images'>(() => {
     if (typeof window !== 'undefined') {
+      const cleanPath = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+      if (cleanPath === '/menu-images' || cleanPath === '/menu') return 'menu-images';
       const params = new URLSearchParams(window.location.search);
       if (params.get('photo') || params.get('photoId')) return 'photos';
       if (params.get('item') || params.get('itemId')) return 'menu';
@@ -749,6 +752,8 @@ export function App() {
         } else if (itemIdParam) {
           setCustomerInitialItemId(itemIdParam);
           setCustomerInitialTab('menu');
+        } else if (tabParam === 'menu-images' || (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') === '/menu-images' || (window.location.pathname || '').toLowerCase().replace(/\/+$/, '') === '/menu') {
+          setCustomerInitialTab('menu-images');
         } else if (tabParam === 'photos' || tabParam === 'gallery') {
           setCustomerInitialTab('photos');
         } else if (tabParam === 'about' || tabParam === 'info') {

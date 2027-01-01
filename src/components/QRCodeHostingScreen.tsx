@@ -227,6 +227,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
   const [qrScope, setQrScope] = useState<QRScope>('all');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isCopied, setIsCopied] = useState<boolean>(false);
+  const [copiedLiveLinkKey, setCopiedLiveLinkKey] = useState<string | null>(null);
   const [isSaved, setIsSaved] = useState<boolean>(false);
   const [isUploadingToCloudflare, setIsUploadingToCloudflare] = useState<boolean>(false);
   const [isQrCloudSyncing, setIsQrCloudSyncing] = useState<boolean>(false);
@@ -999,6 +1000,31 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
     setIsSaved(true);
     setTimeout(() => setIsSaved(false), 2000);
     showToast('Cover banner deleted');
+  };
+
+  const handleCopySpecificUrl = async (key: string, url: string) => {
+    if (!url) return;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopiedLiveLinkKey(key);
+      showToast('QR link copied');
+      setTimeout(() => {
+        setCopiedLiveLinkKey((prev) => (prev === key ? null : prev));
+      }, 2000);
+    } catch {
+      showToast('Could not copy link');
+    }
   };
 
   const handleCopyLink = async () => {
@@ -2470,7 +2496,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           {/* SMALL COMPACT BUTTONS MATCHING HOME STOCK & SALES CARDS */}
           <div
             className={`grid gap-2.5 sm:gap-3 pt-0.5 ${
-              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-2 sm:grid-cols-4'
+              typeConfig.showHotelMenu ? 'grid-cols-3 sm:grid-cols-6' : 'grid-cols-2 sm:grid-cols-5'
             }`}
           >
             <button
@@ -2521,79 +2547,62 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               </span>
             </button>
 
-            {typeConfig.showHotelMenu ? (
-              <>
-                <button
-                  id="btn-text-qr-rooms"
-                  type="button"
-                  onClick={() => setQrCategory('rooms')}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="hotel-rooms"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="Rooms"
-                  />
-                  <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    Rooms{roomsCount > 0 ? ` (${roomsCount})` : ''}
-                  </span>
-                </button>
-
-                <button
-                  id="btn-text-qr-menu"
-                  type="button"
-                  onClick={() => setQrCategory('menu')}
-                  className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <CategoryPhotoIcon
-                    kind="menu-photos"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="Menu"
-                  />
-                  <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    Menu{countMenuImagePhotos(activePage?.menuImages) > 0 ? ` (${countMenuImagePhotos(activePage?.menuImages)})` : ''}
-                  </span>
-                </button>
-
-                <button
-                  id="btn-text-qr-customer-orders-shortcut"
-                  type="button"
-                  onClick={() => setQrCategory('customer-orders')}
-                  className="relative group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  {!entitlements.canUseCustomerOrders && (
-                    <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-300/70 text-amber-800 dark:text-amber-300 text-[9px] font-black uppercase">
-                      <Lock className="w-2.5 h-2.5" />
-                      Enterprise
-                    </span>
-                  )}
-                  <CategoryPhotoIcon
-                    kind="orders"
-                    className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                    alt="Customer Orders"
-                  />
-                  <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                    Customer Orders
-                  </span>
-                </button>
-              </>
-            ) : (
+            {typeConfig.showHotelMenu && (
               <button
-                id="btn-text-qr-image"
+                id="btn-text-qr-rooms"
                 type="button"
-                onClick={() => setQrCategory('menu')}
+                onClick={() => setQrCategory('rooms')}
                 className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
               >
                 <CategoryPhotoIcon
-                  kind="image-qr"
+                  kind="hotel-rooms"
                   className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
-                  alt="Image"
+                  alt="Rooms"
                 />
                 <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
-                  Image{countMenuImagePhotos(activePage?.menuImages) > 0 ? ` (${countMenuImagePhotos(activePage?.menuImages)})` : ''}
+                  Rooms{roomsCount > 0 ? ` (${roomsCount})` : ''}
                 </span>
               </button>
             )}
+
+            <button
+              id={typeConfig.showHotelMenu ? 'btn-text-qr-menu' : 'btn-text-qr-image'}
+              type="button"
+              onClick={() => setQrCategory('menu')}
+              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              <CategoryPhotoIcon
+                kind={typeConfig.showHotelMenu ? 'menu-photos' : 'image-qr'}
+                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                alt={typeConfig.showHotelMenu ? 'Menu' : 'Menu / Images'}
+              />
+              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                {typeConfig.showHotelMenu ? 'Menu' : 'Menu / Images'}
+                {countMenuImagePhotos(activePage?.menuImages) > 0 ? ` (${countMenuImagePhotos(activePage?.menuImages)})` : ''}
+              </span>
+            </button>
+
+            <button
+              id="btn-text-qr-customer-orders-shortcut"
+              type="button"
+              onClick={() => setQrCategory('customer-orders')}
+              className="relative group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl px-2 py-2.5 min-h-[104px] flex flex-col items-center justify-center gap-1.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:border-emerald-300 dark:hover:border-emerald-700 hover:bg-emerald-50/30 dark:hover:bg-slate-800/80 active:scale-[0.98] transition-all cursor-pointer"
+            >
+              {!entitlements.canUseCustomerOrders && (
+                <span className="absolute top-1.5 right-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-950/70 border border-amber-300/70 text-amber-800 dark:text-amber-300 text-[9px] font-black uppercase">
+                  <Lock className="w-2.5 h-2.5" />
+                  Enterprise
+                </span>
+              )}
+              <CategoryPhotoIcon
+                kind="orders"
+                className="w-[72px] h-[54px] sm:w-[80px] sm:h-[60px] group-hover:scale-105 transition-transform"
+                alt="Customer Orders"
+              />
+              <span className="text-[12px] sm:text-[13px] font-bold text-slate-900 dark:text-slate-100 text-center leading-tight truncate max-w-full px-0.5">
+                Customer Orders
+              </span>
+            </button>
           </div>
 
           {/* BOTTOM TEXT-ICON LINKS: WIFI, EMAIL & CONTACTS, LOCATION */}
@@ -2628,6 +2637,67 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               <span>Location</span>
             </button>
           </div>
+
+          {/* CATEGORY-SPECIFIC LIVE QR LINKS */}
+          {(business.subdomain || ownerEmail) && (
+            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 space-y-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                    Live QR Page Links
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Copy a specific live page link instead of a generic customer link.
+                  </p>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {[
+                  { key: 'biz', label: 'Business Website Page', url: QRHostingService.getCustomerBusinessHubUrl(business.name, ownerEmail) },
+                  { key: 'events', label: 'Live Events Page', url: QRHostingService.getCustomerEventsHubUrl(business.name, ownerEmail) },
+                  { key: 'orders', label: 'Customer Online Orders', url: QRHostingService.getCustomerOrdersUrl(business.name, ownerEmail) },
+                  { key: 'stock', label: 'Stock Live Page', url: QRHostingService.getStockQrUrl(business.name, ownerEmail) },
+                  { key: 'menu-images', label: 'Hotel Menu / Images QR', url: QRHostingService.getCustomerMenuImagesUrl(business.name, ownerEmail) },
+                  ...(typeConfig.showHotelMenu || roomsCount > 0
+                    ? [{ key: 'rooms', label: 'Rooms & Prices', url: QRHostingService.getCustomerRoomsHubUrl(business.name, ownerEmail) }]
+                    : []),
+                  { key: 'websites', label: 'Websites & Links Page', url: QRHostingService.getCustomerWebsitesHubUrl(business.name, ownerEmail) },
+                  { key: 'socials', label: 'Socials Page', url: QRHostingService.getCustomerSocialsHubUrl(business.name, ownerEmail) },
+                ].map((linkItem) => (
+                  <div
+                    key={linkItem.key}
+                    className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-slate-800 dark:text-slate-100 truncate">
+                        {linkItem.label}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {linkItem.url}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedLiveLinkKey === linkItem.key ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2886,10 +2956,10 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 border border-slate-200 dark:border-slate-800 shadow-xs text-center">
             <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100/80 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold mb-2">
               <QrCode className="w-3.5 h-3.5" />
-              <span>{t('all_in_one_qr', business?.language)}</span>
+              <span>Business Website QR</span>
             </div>
             <h2 className="text-base font-black text-slate-900 dark:text-slate-100 tracking-tight">
-              {t('scannable_customer_qr', business?.language)}
+              Business Website QR Code
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               {t('point_camera_sub', business?.language)}
@@ -2961,7 +3031,7 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
               )}
             </div>
 
-            {/* Dedicated QR Code & Box Editor / Customer Orders Buttons Near QR Code */}
+            {/* Dedicated QR Code & Box Editor */}
             <div className="mt-3.5 flex items-center justify-center gap-2 flex-wrap">
               {canEditQr && (
                 <button
@@ -2973,33 +3043,44 @@ export const QRCodeHostingScreen: React.FC<QRCodeHostingScreenProps> = ({
                   <span>{t('qr_box_editor', business?.language) || 'QR Code & Box Editor'}</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => {
-                  if (activePage) {
-                    CloudflareService.saveSingleQrPage(activePage, ownerEmail, { immediate: true }).catch(() => {});
-                  }
-                  onOpenCustomerView(activePage, 'menu');
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition active:scale-95 shadow-xs cursor-pointer"
-              >
-                <Utensils className="w-3.5 h-3.5" />
-                <span>Customer Orders</span>
-              </button>
             </div>
 
-            {/* Direct URL Box */}
-            <div className="mt-4 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs max-w-md mx-auto">
-              <span className="font-mono text-slate-600 dark:text-slate-300 truncate max-w-[280px]">
-                {customerPageUrl}
-              </span>
-              <button
-                onClick={handleCopyLink}
-                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shrink-0 flex items-center gap-1 transition"
-              >
-                {isCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                <span>{isCopied ? (t('copied_badge', business?.language) || 'Copied') : (t('copy', business?.language) || 'Copy')}</span>
-              </button>
+            {/* Category-Specific Live QR Links */}
+            <div className="mt-4 space-y-2 text-left max-w-md mx-auto">
+              <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300 px-0.5">
+                Copy Specific Live QR Link
+              </div>
+              <div className="space-y-1.5">
+                {[
+                  { key: 'tab-biz', label: 'Business Website Page', url: QRHostingService.getCustomerBusinessHubUrl(business.name, ownerEmail) },
+                  { key: 'tab-events', label: 'Live Events Page', url: QRHostingService.getCustomerEventsHubUrl(business.name, ownerEmail) },
+                  { key: 'tab-orders', label: 'Customer Online Orders', url: QRHostingService.getCustomerOrdersUrl(business.name, ownerEmail) },
+                  { key: 'tab-stock', label: 'Stock Live Page', url: QRHostingService.getStockQrUrl(business.name, ownerEmail) },
+                  { key: 'tab-menu-images', label: 'Hotel Menu / Images QR', url: QRHostingService.getCustomerMenuImagesUrl(business.name, ownerEmail) },
+                ].map((linkItem) => (
+                  <div
+                    key={linkItem.key}
+                    className="px-2.5 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold text-slate-700 dark:text-slate-200 truncate">
+                        {linkItem.label}
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {linkItem.url}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySpecificUrl(linkItem.key, linkItem.url)}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] shrink-0 flex items-center gap-1 transition cursor-pointer"
+                    >
+                      {copiedLiveLinkKey === linkItem.key ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedLiveLinkKey === linkItem.key ? (t('copied_badge', business?.language) || 'Copied') : (t('copy', business?.language) || 'Copy')}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
             </div>
 
             {/* Action Buttons: Download PNG, Share, Customer Preview */}

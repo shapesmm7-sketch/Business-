@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Sparkles,
   ChevronDown,
+  ChevronRight,
   Search,
   X,
   AlertCircle,
@@ -104,6 +105,9 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
   const [isBusinessTypeModalOpen, setIsBusinessTypeModalOpen] = useState(false);
 
   // Domains & Subdomain management state
+  const [isDomainsPageOpen, setIsDomainsPageOpen] = useState<boolean>(false);
+  const [isLoadingDomainInfo, setIsLoadingDomainInfo] = useState<boolean>(false);
+  const [domainLoadError, setDomainLoadError] = useState<string | null>(null);
   const [domainInput, setDomainInput] = useState<string>(() =>
     sanitizeSubdomainSlug(initialProfile.subdomain || '') ||
     (isMeaningfulBusinessNameForSubdomain(initialProfile.name)
@@ -127,15 +131,20 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
   const [copiedDomainKey, setCopiedDomainKey] = useState<string | null>(null);
   const [releasingAlias, setReleasingAlias] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadDomainInfo = async () => {
     if (isInitialOnboarding) return;
-    let active = true;
     const authEmail = StorageService.getAuthenticatedEmail() || StorageService.getAuthUser()?.email;
     const session = StorageService.getAuthSession();
     if (!authEmail && !session?.sessionToken) return;
 
-    CloudflareService.fetchMyDomainInfo().then((res) => {
-      if (!active || !res.ok) return;
+    setIsLoadingDomainInfo(true);
+    setDomainLoadError(null);
+    try {
+      const res = await CloudflareService.fetchMyDomainInfo();
+      if (!res.ok) {
+        setDomainLoadError(res.error || 'Could not load domain details.');
+        return;
+      }
       const resolvedSub = sanitizeSubdomainSlug(res.subdomain || '');
       const resolvedAliases = Array.isArray(res.aliases) ? res.aliases : [];
       if (resolvedSub || resolvedAliases.length > 0) {
@@ -151,11 +160,16 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
       } else if (res.suggestedSlug) {
         setDomainInput((prev) => prev || res.suggestedSlug || '');
       }
-    }).catch(() => {});
+    } catch {
+      setDomainLoadError('Could not load domain details.');
+    } finally {
+      setIsLoadingDomainInfo(false);
+    }
+  };
 
-    return () => {
-      active = false;
-    };
+  useEffect(() => {
+    void loadDomainInfo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isInitialOnboarding]);
 
   const copyDomainText = async (key: string, value: string) => {
@@ -647,6 +661,392 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
       setIsSaving(false);
     }
   };
+
+  if (isDomainsPageOpen && !isInitialOnboarding) {
+    const activeSubdomain = sanitizeSubdomainSlug(profile.subdomain || '');
+    const activeOrigin = activeSubdomain ? buildSubdomainOrigin(activeSubdomain) : '';
+    const suggestedFromCurrentName = isMeaningfulBusinessNameForSubdomain(profile.name)
+      ? suggestSubdomainFromBusinessName(profile.name)
+      : '';
+    const localCheck = validateSubdomainCandidate(domainInput);
+    const aliases = (profile.previousSubdomains || []).filter((a) => a && a !== activeSubdomain);
+    const livePageShortcuts = activeOrigin
+      ? [
+          { key: 'hub', label: 'Business Website Page', url: activeOrigin },
+          { key: 'events', label: 'Live Events Page', url: `${activeOrigin}/events` },
+          { key: 'orders', label: 'Customer Online Orders', url: `${activeOrigin}/orders` },
+          { key: 'stock', label: 'Stock Live Page', url: `${activeOrigin}/stock` },
+          { key: 'menu-images', label: 'Hotel Menu / Images QR', url: `${activeOrigin}/menu-images` },
+          { key: 'rooms', label: 'Rooms & Prices', url: `${activeOrigin}/rooms` },
+          { key: 'websites', label: 'Websites & Links Page', url: `${activeOrigin}/websites` },
+          { key: 'socials', label: 'Socials Page', url: `${activeOrigin}/socials` },
+        ]
+      : [];
+
+    return (
+      <div id="page-profile-domains" className="space-y-4 pb-28 animate-fadeIn max-w-4xl mx-auto">
+        <div className="flex items-center justify-between">
+          <button
+            type="button"
+            id="btn-domains-page-back"
+            onClick={() => setIsDomainsPageOpen(false)}
+            className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white p-1 rounded-lg cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{t('back', profile.language) || 'Back'}</span>
+          </button>
+
+          <h1 className="text-base font-bold text-slate-900 dark:text-white truncate">
+            Domains
+          </h1>
+
+          <button
+            type="button"
+            id="btn-domains-page-refresh"
+            disabled={isLoadingDomainInfo}
+            onClick={() => void loadDomainInfo()}
+            className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDomainInfo ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <section
+          id="section-profile-domains"
+          className="bg-white dark:bg-slate-800/90 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Link2 className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                  <span>Business Subdomain</span>
+                  {activeSubdomain && (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+                      Active
+                    </span>
+                  )}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Your QR codes, online store, customer orders, and live event pages use your subdomain. Merchant login always stays on{' '}
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{BRIIVU_ROOT_DOMAIN}</span>.
+                </p>
+              </div>
+            </div>
+
+            {activeSubdomain && !isEditingDomain && (
+              <button
+                type="button"
+                id="btn-domain-edit-toggle"
+                onClick={() => {
+                  setDomainInput(activeSubdomain);
+                  setIsEditingDomain(true);
+                  setConfirmDomainChange(false);
+                  setDomainAvailability(null);
+                  setDomainFeedback(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-bold transition cursor-pointer"
+              >
+                Change Subdomain
+              </button>
+            )}
+          </div>
+
+          {domainLoadError && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-center justify-between gap-2">
+              <span className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{domainLoadError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadDomainInfo()}
+                className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-700 text-[11px] font-bold cursor-pointer shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {domainFeedback && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                domainFeedback.type === 'success'
+                  ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                  : domainFeedback.type === 'error'
+                  ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                  : 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
+              }`}
+            >
+              {domainFeedback.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              )}
+              <span>{domainFeedback.text}</span>
+            </div>
+          )}
+
+          {/* Current Active Subdomain Card */}
+          {activeOrigin ? (
+            <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  Current Live Storefront Domain
+                </div>
+                <div className="text-xs sm:text-sm font-mono font-extrabold text-slate-900 dark:text-white truncate mt-0.5">
+                  {activeOrigin}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={activeOrigin}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+                >
+                  <span>Visit</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200">
+              No subdomain is assigned yet. Choose your subdomain below or save your Business Name to automatically claim one.
+            </div>
+          )}
+
+          {/* Manual Subdomain Editor */}
+          {isEditingDomain && (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="input-profile-subdomain" className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {activeSubdomain ? 'Set New Subdomain' : 'Choose Your Subdomain'}
+                </label>
+                {suggestedFromCurrentName && sanitizeSubdomainSlug(domainInput) !== suggestedFromCurrentName && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDomainInput(suggestedFromCurrentName);
+                      setConfirmDomainChange(false);
+                      setDomainAvailability(null);
+                    }}
+                    className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Use current name: {suggestedFromCurrentName}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex-1 flex items-center rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 focus-within:ring-2 focus-within:ring-emerald-500 overflow-hidden">
+                  <input
+                    id="input-profile-subdomain"
+                    type="text"
+                    value={domainInput}
+                    onChange={(e) => {
+                      const raw = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '');
+                      setDomainInput(raw);
+                      setConfirmDomainChange(false);
+                      setDomainAvailability(null);
+                    }}
+                    placeholder="your-business-name"
+                    className="flex-1 min-w-0 px-3 py-2 bg-transparent text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-hidden"
+                  />
+                  <span className="px-3 py-2 bg-slate-100 dark:bg-slate-800 border-l border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-500 dark:text-slate-400 shrink-0">
+                    .{BRIIVU_ROOT_DOMAIN}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  id="btn-check-subdomain"
+                  disabled={!localCheck.valid || isCheckingDomain}
+                  onClick={() => void handleCheckDomainAvailability()}
+                  className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingDomain ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingDomain ? 'Checking...' : 'Check'}</span>
+                </button>
+              </div>
+
+              {!localCheck.valid && domainInput.trim().length > 0 && (
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{localCheck.error}</span>
+                </p>
+              )}
+
+              {domainAvailability && domainAvailability.slug === localCheck.slug && (
+                <p
+                  className={`text-[11px] font-bold flex items-center gap-1.5 ${
+                    domainAvailability.available
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {domainAvailability.available ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {domainAvailability.ownedBySelf
+                          ? `${domainAvailability.slug}.${BRIIVU_ROOT_DOMAIN} already belongs to your account.`
+                          : `${domainAvailability.slug}.${BRIIVU_ROOT_DOMAIN} is available!`}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{domainAvailability.error || `${domainAvailability.slug}.${BRIIVU_ROOT_DOMAIN} is already taken.`}</span>
+                    </>
+                  )}
+                </p>
+              )}
+
+              {/* Confirmation banner before switching an existing subdomain */}
+              {confirmDomainChange && activeSubdomain && (
+                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/70 space-y-2 text-xs">
+                  <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>Confirm Subdomain Update</span>
+                  </div>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    Switch your live address from <span className="font-mono font-bold">{activeSubdomain}.{BRIIVU_ROOT_DOMAIN}</span> to{' '}
+                    <span className="font-mono font-bold">{localCheck.slug}.{BRIIVU_ROOT_DOMAIN}</span>? Your old subdomain stays saved as a redirect so previously printed QR codes keep opening your new page.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      id="btn-confirm-subdomain-change"
+                      disabled={isClaimingDomain}
+                      onClick={() => void handleClaimOrUpdateSubdomain(true)}
+                      className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      {isClaimingDomain ? 'Updating...' : 'Confirm Change'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDomainChange(false)}
+                      className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {!confirmDomainChange && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="btn-save-subdomain"
+                    disabled={!localCheck.valid || isClaimingDomain}
+                    onClick={() => void handleClaimOrUpdateSubdomain(false)}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
+                  >
+                    {isClaimingDomain
+                      ? 'Saving...'
+                      : activeSubdomain
+                      ? 'Update Subdomain'
+                      : 'Activate Subdomain'}
+                  </button>
+                  {activeSubdomain && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsEditingDomain(false);
+                        setDomainInput(activeSubdomain);
+                        setConfirmDomainChange(false);
+                        setDomainAvailability(null);
+                      }}
+                      className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Quick Copy Live Page Links */}
+          {livePageShortcuts.length > 0 && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-700/60 space-y-2">
+              <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                Live Storefront &amp; QR Page Links (Using Your Subdomain)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {livePageShortcuts.map((item) => (
+                  <div
+                    key={item.key}
+                    className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
+                        {item.label}
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {item.url}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void copyDomainText(item.key, item.url)}
+                      className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {copiedDomainKey === item.key ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Legacy Redirect Aliases */}
+          {aliases.length > 0 && activeSubdomain && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-700/60 space-y-2">
+              <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                Previous Subdomains Redirecting Automatically (301)
+              </div>
+              <div className="space-y-1.5">
+                {aliases.map((alias) => (
+                  <div
+                    key={alias}
+                    className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 truncate font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                      {alias}.{BRIIVU_ROOT_DOMAIN} <span className="text-slate-400">→</span> {activeSubdomain}.{BRIIVU_ROOT_DOMAIN}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={releasingAlias === alias}
+                      onClick={() => void handleReleaseLegacyAlias(alias)}
+                      className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {releasingAlias === alias ? 'Removing...' : 'Release'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 pb-28 animate-fadeIn max-w-7xl mx-auto">
@@ -1247,359 +1647,41 @@ export const BusinessProfileScreen: React.FC<BusinessProfileScreenProps> = ({
         )}
       </div>
 
-      {/* Domains Section (Subdomain for live pages; login remains on briivu.com) */}
+      {/* Compact Domains Link (opens full Domains page on click) */}
       {!isInitialOnboarding && (() => {
         const activeSubdomain = sanitizeSubdomainSlug(profile.subdomain || '');
-        const activeOrigin = activeSubdomain ? buildSubdomainOrigin(activeSubdomain) : '';
-        const suggestedFromCurrentName = isMeaningfulBusinessNameForSubdomain(profile.name)
-          ? suggestSubdomainFromBusinessName(profile.name)
-          : '';
-        const localCheck = validateSubdomainCandidate(domainInput);
-        const aliases = (profile.previousSubdomains || []).filter((a) => a && a !== activeSubdomain);
-        const livePageShortcuts = activeOrigin
-          ? [
-              { key: 'hub', label: 'Business / QR Page', url: activeOrigin },
-              { key: 'stock', label: 'Stock Online Store', url: `${activeOrigin}/stock` },
-              { key: 'orders', label: 'Customer Online Orders', url: `${activeOrigin}/orders` },
-              { key: 'events', label: 'Live Events Page', url: `${activeOrigin}/events` },
-              { key: 'websites', label: 'Websites & Links Page', url: `${activeOrigin}/websites` },
-            ]
-          : [];
-
         return (
-          <section
-            id="section-profile-domains"
-            className="bg-white dark:bg-slate-800/90 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-xs space-y-4"
+          <button
+            type="button"
+            id="btn-open-domains-page"
+            onClick={() => {
+              setIsDomainsPageOpen(true);
+              if (typeof window !== 'undefined') {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
+              if (!activeSubdomain) {
+                void loadDomainInfo();
+              }
+            }}
+            className="w-full bg-white dark:bg-slate-800/90 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-2xl px-4 py-3.5 border border-slate-200/80 dark:border-slate-800 shadow-xs flex items-center justify-between gap-3 text-left transition cursor-pointer"
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div className="flex items-start gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <Link2 className="w-4 h-4" />
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
-                    <span>Domains</span>
-                    {activeSubdomain && (
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                        Active
-                      </span>
-                    )}
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Your QR codes, online store, customer orders, and live event pages use your subdomain. Merchant login always stays on <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{BRIIVU_ROOT_DOMAIN}</span>.
-                  </p>
-                </div>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                <Link2 className="w-4 h-4" />
               </div>
-
-              {activeSubdomain && !isEditingDomain && (
-                <button
-                  type="button"
-                  id="btn-domain-edit-toggle"
-                  onClick={() => {
-                    setDomainInput(activeSubdomain);
-                    setIsEditingDomain(true);
-                    setConfirmDomainChange(false);
-                    setDomainAvailability(null);
-                    setDomainFeedback(null);
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 text-xs font-bold transition cursor-pointer"
-                >
-                  Change Subdomain
-                </button>
-              )}
+              <span className="text-sm font-extrabold text-slate-900 dark:text-white">
+                Domains
+              </span>
             </div>
-
-            {domainFeedback && (
-              <div
-                className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
-                  domainFeedback.type === 'success'
-                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
-                    : domainFeedback.type === 'error'
-                    ? 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
-                    : 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200'
-                }`}
-              >
-                {domainFeedback.type === 'error' ? (
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                )}
-                <span>{domainFeedback.text}</span>
-              </div>
-            )}
-
-            {/* Current Active Subdomain Card */}
-            {activeOrigin ? (
-              <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                    Current Live Storefront Domain
-                  </div>
-                  <div className="text-xs sm:text-sm font-mono font-extrabold text-slate-900 dark:text-white truncate mt-0.5">
-                    {activeOrigin}
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    id="btn-copy-primary-domain"
-                    onClick={() => void copyDomainText('primary', activeOrigin)}
-                    className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    {copiedDomainKey === 'primary' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy Link</span>
-                      </>
-                    )}
-                  </button>
-                  <a
-                    href={activeOrigin}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
-                  >
-                    <span>Visit</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                </div>
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200">
-                No subdomain is assigned yet. Choose your subdomain below or save your Business Name to automatically claim one.
-              </div>
-            )}
-
-            {/* Manual Subdomain Editor */}
-            {isEditingDomain && (
-              <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="input-profile-subdomain" className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                    {activeSubdomain ? 'Set New Subdomain' : 'Choose Your Subdomain'}
-                  </label>
-                  {suggestedFromCurrentName && sanitizeSubdomainSlug(domainInput) !== suggestedFromCurrentName && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDomainInput(suggestedFromCurrentName);
-                        setConfirmDomainChange(false);
-                        setDomainAvailability(null);
-                      }}
-                      className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-                    >
-                      Use current name: {suggestedFromCurrentName}
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <div className="flex-1 flex items-center rounded-xl bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 focus-within:ring-2 focus-within:ring-emerald-500 overflow-hidden">
-                    <input
-                      id="input-profile-subdomain"
-                      type="text"
-                      value={domainInput}
-                      onChange={(e) => {
-                        const raw = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '');
-                        setDomainInput(raw);
-                        setConfirmDomainChange(false);
-                        setDomainAvailability(null);
-                      }}
-                      placeholder="your-business-name"
-                      className="flex-1 min-w-0 px-3 py-2 bg-transparent text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-hidden"
-                    />
-                    <span className="px-3 py-2 bg-slate-100 dark:bg-slate-800 border-l border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-500 dark:text-slate-400 shrink-0">
-                      .{BRIIVU_ROOT_DOMAIN}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    id="btn-check-subdomain"
-                    disabled={!localCheck.valid || isCheckingDomain}
-                    onClick={() => void handleCheckDomainAvailability()}
-                    className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition shrink-0 cursor-pointer"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingDomain ? 'animate-spin' : ''}`} />
-                    <span>{isCheckingDomain ? 'Checking...' : 'Check'}</span>
-                  </button>
-                </div>
-
-                {!localCheck.valid && domainInput.trim().length > 0 && (
-                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400 flex items-center gap-1.5">
-                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                    <span>{localCheck.error}</span>
-                  </p>
-                )}
-
-                {domainAvailability && domainAvailability.slug === localCheck.slug && (
-                  <p
-                    className={`text-[11px] font-bold flex items-center gap-1.5 ${
-                      domainAvailability.available
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {domainAvailability.available ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {domainAvailability.ownedBySelf
-                            ? `${domainAvailability.slug}.${BRIIVU_ROOT_DOMAIN} already belongs to your account.`
-                            : `${domainAvailability.slug}.${BRIIVU_ROOT_DOMAIN} is available!`}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{domainAvailability.error || `${domainAvailability.slug}.${BRIIVU_ROOT_DOMAIN} is already taken.`}</span>
-                      </>
-                    )}
-                  </p>
-                )}
-
-                {/* Confirmation banner before switching an existing subdomain */}
-                {confirmDomainChange && activeSubdomain && (
-                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700/70 space-y-2 text-xs">
-                    <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                      <span>Confirm Subdomain Update</span>
-                    </div>
-                    <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                      Switch your live address from <span className="font-mono font-bold">{activeSubdomain}.{BRIIVU_ROOT_DOMAIN}</span> to{' '}
-                      <span className="font-mono font-bold">{localCheck.slug}.{BRIIVU_ROOT_DOMAIN}</span>? Your old subdomain stays saved as a redirect so previously printed QR codes keep opening your new page.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        id="btn-confirm-subdomain-change"
-                        disabled={isClaimingDomain}
-                        onClick={() => void handleClaimOrUpdateSubdomain(true)}
-                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
-                      >
-                        {isClaimingDomain ? 'Updating...' : 'Confirm Change'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDomainChange(false)}
-                        className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {!confirmDomainChange && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      id="btn-save-subdomain"
-                      disabled={!localCheck.valid || isClaimingDomain}
-                      onClick={() => void handleClaimOrUpdateSubdomain(false)}
-                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition cursor-pointer"
-                    >
-                      {isClaimingDomain
-                        ? 'Saving...'
-                        : activeSubdomain
-                        ? 'Update Subdomain'
-                        : 'Activate Subdomain'}
-                    </button>
-                    {activeSubdomain && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsEditingDomain(false);
-                          setDomainInput(activeSubdomain);
-                          setConfirmDomainChange(false);
-                          setDomainAvailability(null);
-                        }}
-                        className="px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Quick Copy Live Page Links */}
-            {livePageShortcuts.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/60 space-y-2">
-                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  Live Storefront &amp; QR Page Links (Using Your Subdomain)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {livePageShortcuts.map((item) => (
-                    <div
-                      key={item.key}
-                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200 truncate">
-                          {item.label}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                          {item.url}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void copyDomainText(item.key, item.url)}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1 shrink-0 cursor-pointer"
-                      >
-                        {copiedDomainKey === item.key ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-600" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Legacy Redirect Aliases */}
-            {aliases.length > 0 && activeSubdomain && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-700/60 space-y-2">
-                <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                  Previous Subdomains Redirecting Automatically (301)
-                </div>
-                <div className="space-y-1.5">
-                  {aliases.map((alias) => (
-                    <div
-                      key={alias}
-                      className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <div className="min-w-0 truncate font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                        {alias}.{BRIIVU_ROOT_DOMAIN} <span className="text-slate-400">→</span> {activeSubdomain}.{BRIIVU_ROOT_DOMAIN}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={releasingAlias === alias}
-                        onClick={() => void handleReleaseLegacyAlias(alias)}
-                        className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline shrink-0 cursor-pointer disabled:opacity-50"
-                      >
-                        {releasingAlias === alias ? 'Removing...' : 'Release'}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </section>
+            <div className="flex items-center gap-2 min-w-0 shrink-0">
+              {activeSubdomain && (
+                <span className="text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-400 truncate max-w-[170px] sm:max-w-[260px]">
+                  {activeSubdomain}.{BRIIVU_ROOT_DOMAIN}
+                </span>
+              )}
+              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+            </div>
+          </button>
         );
       })()}
 

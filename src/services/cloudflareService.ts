@@ -4544,6 +4544,40 @@ export const CloudflareService = {
     }
   },
 
+  async _fetchDomainWithTimeout(
+    fullUrl: string,
+    init: RequestInit,
+    timeoutMs = 10000
+  ): Promise<Response> {
+    const attemptFetch = async (attemptUrl: string): Promise<Response> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(attemptUrl, {
+          ...init,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    try {
+      return await attemptFetch(fullUrl);
+    } catch (firstErr: any) {
+      const msg = String(firstErr?.message || '');
+      const isTransient =
+        firstErr?.name === 'AbortError' ||
+        /failed to fetch|network|load failed|abort|timeout/i.test(msg);
+      if (!isTransient || String(init.method || 'GET').toUpperCase() !== 'GET') {
+        throw firstErr;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+      const sep = fullUrl.includes('?') ? '&' : '?';
+      return await attemptFetch(`${fullUrl}${sep}_r=${Date.now()}`);
+    }
+  },
+
   async fetchMyDomainInfo(): Promise<{
     ok: boolean;
     subdomain?: string;
@@ -4566,11 +4600,11 @@ export const CloudflareService = {
         headers['X-User-Id'] = userEmail;
       }
       const query = userEmail ? `?email=${encodeURIComponent(userEmail)}` : '';
-      const res = await fetch(`${cleanUrl}/api/domains/me${query}`, {
-        method: 'GET',
-        headers,
-        cache: 'no-store',
-      });
+      const res = await this._fetchDomainWithTimeout(
+        `${cleanUrl}/api/domains/me${query}`,
+        { method: 'GET', headers },
+        10000
+      );
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       const data = parsed.data;
       if (!res.ok || !parsed.ok || !data?.ok) {
@@ -4594,7 +4628,13 @@ export const CloudflareService = {
         suggestedSlug: data.suggestedSlug ? String(data.suggestedSlug) : undefined,
       };
     } catch (err: any) {
-      return { ok: false, error: err?.message || 'Unable to load domain details.' };
+      const isTimeout = err?.name === 'AbortError';
+      return {
+        ok: false,
+        error: isTimeout
+          ? 'Connection timed out while loading domain details. Please check your internet and try again.'
+          : err?.message || 'Unable to load domain details.',
+      };
     }
   },
 
@@ -4619,13 +4659,15 @@ export const CloudflareService = {
         headers['X-User-Email'] = userEmail;
         headers['X-User-Id'] = userEmail;
       }
-      const res = await fetch(
+      const res = await this._fetchDomainWithTimeout(
         `${cleanUrl}/api/domains/check?subdomain=${encodeURIComponent(subdomain)}`,
-        { method: 'GET', headers, cache: 'no-store' }
+        { method: 'GET', headers },
+        10000
       );
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       const data = parsed.data;
       if (!res.ok || !parsed.ok || !data?.ok) {
+        emitSessionExpiredIfUnauthorized(res.status, data);
         return {
           ok: false,
           available: false,
@@ -4642,11 +4684,16 @@ export const CloudflareService = {
         error: data.error ? String(data.error) : undefined,
       };
     } catch (err: any) {
+      const isTimeout = err?.name === 'AbortError';
       return {
         ok: false,
         available: false,
         slug: '',
-        error: err?.message || 'Could not check subdomain availability.',
+        error: isTimeout
+          ? 'Availability check timed out. Please check your internet connection and tap Check again.'
+          : err?.message === 'Failed to fetch'
+          ? 'Network request failed. Please check your connection or refresh the app and try again.'
+          : err?.message || 'Could not check subdomain availability.',
       };
     }
   },
@@ -4672,11 +4719,15 @@ export const CloudflareService = {
         headers['X-User-Email'] = userEmail;
         headers['X-User-Id'] = userEmail;
       }
-      const res = await fetch(`${cleanUrl}/api/domains/claim`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ subdomain }),
-      });
+      const res = await this._fetchDomainWithTimeout(
+        `${cleanUrl}/api/domains/claim`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ subdomain }),
+        },
+        12000
+      );
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       const data = parsed.data;
       if (!res.ok || !parsed.ok || !data?.ok) {
@@ -4702,7 +4753,15 @@ export const CloudflareService = {
         aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
       };
     } catch (err: any) {
-      return { ok: false, error: err?.message || 'Unable to update subdomain right now.' };
+      const isTimeout = err?.name === 'AbortError';
+      return {
+        ok: false,
+        error: isTimeout
+          ? 'Saving subdomain timed out. Please check your connection and try again.'
+          : err?.message === 'Failed to fetch'
+          ? 'Network request failed. Please check your connection or refresh the app and try again.'
+          : err?.message || 'Unable to update subdomain right now.',
+      };
     }
   },
 
@@ -4720,11 +4779,15 @@ export const CloudflareService = {
     try {
       const headers = this.getAuthHeaders();
       headers['Content-Type'] = 'application/json';
-      const res = await fetch(`${cleanUrl}/api/domains/release-alias`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ subdomain }),
-      });
+      const res = await this._fetchDomainWithTimeout(
+        `${cleanUrl}/api/domains/release-alias`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ subdomain }),
+        },
+        10000
+      );
       const parsed = parseWorkerResponse(await res.text().catch(() => ''));
       const data = parsed.data;
       if (!res.ok || !parsed.ok || !data?.ok) {
@@ -4742,7 +4805,13 @@ export const CloudflareService = {
         aliases: Array.isArray(data.aliases) ? data.aliases.map(String) : [],
       };
     } catch (err: any) {
-      return { ok: false, error: err?.message || 'Could not release legacy alias.' };
+      const isTimeout = err?.name === 'AbortError';
+      return {
+        ok: false,
+        error: isTimeout
+          ? 'Request timed out. Please try again.'
+          : err?.message || 'Could not release legacy alias.',
+      };
     }
   },
 };

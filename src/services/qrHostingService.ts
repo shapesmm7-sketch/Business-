@@ -196,6 +196,11 @@ export class QRHostingService {
     if (usesSubdomain) {
       const lowerId = cleanId.toLowerCase();
       if (lowerId === 'business-latest' || lowerId === 'business-default' || lowerId.startsWith('business-hub-')) {
+        if (targetTab === 'menu-images') {
+          const restParts = queryParts.filter((part) => part !== 'tab=menu-images');
+          const restQuery = restParts.length > 0 ? `?${restParts.join('&')}` : '';
+          return `${base}/menu-images${restQuery}`;
+        }
         return `${base}${queryString}`;
       }
       if (lowerId.startsWith('customer-orders')) {
@@ -414,6 +419,21 @@ export class QRHostingService {
     }
     const query = params.length > 0 ? `?${params.join('&')}` : '';
     return `${base}/qr/${encodeURIComponent(pageId)}${query}`;
+  }
+
+  /**
+   * Generates direct URL for the Hotel Menu / Images live QR page
+   */
+  static getCustomerMenuImagesUrl(businessName?: string, emailOverride?: string): string {
+    const { base, usesSubdomain } = this.getPublicSubdomainBaseUrl();
+    if (usesSubdomain) {
+      return `${base}/menu-images`;
+    }
+    const cleanName = (businessName || 'briivu').toLowerCase().replace(/[^a-z0-9]/g, '') || 'all';
+    const hubId = `business-hub-${cleanName}`;
+    const email = this.resolveOwnerEmail(emailOverride);
+    const emailParam = email ? `&email=${encodeURIComponent(email)}` : '';
+    return `${base}/qr/${encodeURIComponent(hubId)}?tab=menu-images${emailParam}`;
   }
 
   /**
@@ -1188,9 +1208,12 @@ export class QRHostingService {
     return {
       ...(basePage || {}),
       id: pageId,
-      title: basePage?.title || business.name || 'Customer Orders',
+      title: business.name?.trim() || basePage?.title || 'Customer Orders',
       tagline: basePage?.tagline || 'Browse menu, book rooms & request services',
-      description: basePage?.description || `Live self-ordering catalog for ${business.name || 'our business'}.`,
+      description:
+        !basePage?.description || /^live self-ordering catalog for /i.test(basePage.description.trim())
+          ? `Live self-ordering catalog for ${business.name?.trim() || 'our business'}.`
+          : basePage.description,
       pageType: 'customer_orders',
       accentColor: basePage?.accentColor || '#059669',
       theme: basePage?.theme || 'emerald',

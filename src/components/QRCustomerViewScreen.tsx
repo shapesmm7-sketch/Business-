@@ -103,17 +103,20 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
     if (initialPhotoId) return 'photos';
     if (initialItemId) return 'menu';
     if (typeof window !== 'undefined') {
+      const cleanPath = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+      if (cleanPath === '/menu-images' || cleanPath === '/menu') return 'menu-images';
       const params = new URLSearchParams(window.location.search);
       const photoIdParam = params.get('photo') || params.get('photoId');
       if (photoIdParam) return 'photos';
       const itemIdParam = params.get('item') || params.get('itemId');
       if (itemIdParam) return 'menu';
       const tabParam = params.get('tab');
+      if (tabParam === 'menu-images') return 'menu-images';
       if (tabParam === 'photos' || tabParam === 'gallery') return 'photos';
       if (tabParam === 'about' || tabParam === 'info') return 'about';
       if (tabParam === 'menu' || tabParam === 'items') return 'menu';
     }
-    if (initialTab && initialTab !== 'menu-images') return initialTab;
+    if (initialTab) return initialTab;
     return 'menu';
   });
 
@@ -160,8 +163,13 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
         targetItemId = itemIdParam;
         targetTab = 'menu';
       }
+      const cleanPath = (window.location.pathname || '').toLowerCase().replace(/\/+$/, '');
+      if (!photoIdParam && !itemIdParam && (cleanPath === '/menu-images' || cleanPath === '/menu')) {
+        targetTab = 'menu-images';
+      }
       if (!photoIdParam && !itemIdParam && tabParam) {
-        if (tabParam === 'photos' || tabParam === 'gallery') targetTab = 'photos';
+        if (tabParam === 'menu-images') targetTab = 'menu-images';
+        else if (tabParam === 'photos' || tabParam === 'gallery') targetTab = 'photos';
         else if (tabParam === 'about' || tabParam === 'info') targetTab = 'about';
         else if (tabParam === 'menu' || tabParam === 'items') targetTab = 'menu';
       }
@@ -530,6 +538,8 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
       page.pageType === 'menu' ||
       page.pageType === 'business_showcase' ||
       page.pageType === 'business' ||
+      pathname === '/menu-images' ||
+      pathname === '/menu' ||
       pathname.includes('/qr/qr-') ||
       pathname.includes('/qr/business-') ||
       searchParams.get('tab') === 'menu' ||
@@ -3098,6 +3108,23 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
               </span>
             </button>
 
+            {((Array.isArray(page.menuImages) && page.menuImages.length > 0) || activeTab === 'menu-images') && (
+              <button
+                onClick={() => setActiveTab('menu-images')}
+                className={`py-3 text-xs sm:text-sm font-bold flex items-center gap-1.5 border-b-2 transition ${
+                  activeTab === 'menu-images'
+                    ? 'border-emerald-600 text-emerald-600 dark:text-emerald-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                }`}
+              >
+                <Camera className="w-4 h-4" />
+                <span>Menu / Images</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-mono">
+                  {Array.isArray(page.menuImages) ? page.menuImages.length : 0}
+                </span>
+              </button>
+            )}
+
             <button
               onClick={() => setActiveTab('about')}
               className={`py-3 text-xs sm:text-sm font-bold flex items-center gap-1.5 border-b-2 transition ${
@@ -3336,6 +3363,87 @@ export const QRCustomerViewScreen: React.FC<QRCustomerViewScreenProps> = ({
                             </div>
                           )}
                         </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2B: HOTEL MENU / IMAGES */}
+        {activeTab === 'menu-images' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider">Menu / Images</h2>
+              <span className="text-xs text-slate-400">
+                {Array.isArray(page.menuImages) ? page.menuImages.length : 0} Uploaded
+              </span>
+            </div>
+
+            {!Array.isArray(page.menuImages) || page.menuImages.length === 0 ? (
+              <div className="text-center py-12 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-6">
+                <Camera className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">No menu or images uploaded yet</p>
+                <p className="text-xs text-slate-400 mt-0.5">The business owner can add menu photos in the QR Hosting editor</p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {page.menuImages.map((img, idx) => {
+                  const multiUrls =
+                    Array.isArray(img.pageUrls) && img.pageUrls.length > 0
+                      ? img.pageUrls
+                      : img.url
+                      ? [img.url]
+                      : [];
+                  return (
+                    <div
+                      key={img.id || `menu-img-${idx}`}
+                      className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs"
+                    >
+                      {img.title && (
+                        <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                          <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {img.title}
+                          </h3>
+                          {multiUrls.length > 1 && (
+                            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 shrink-0">
+                              {multiUrls.length} pages
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {multiUrls.map((src, pageIdx) => (
+                          <button
+                            key={`${img.id || idx}-p-${pageIdx}`}
+                            type="button"
+                            onClick={() =>
+                              setLightboxImage({
+                                url: src,
+                                title:
+                                  multiUrls.length > 1
+                                    ? `${img.title || 'Menu'} - Page ${pageIdx + 1}`
+                                    : img.title || page.title || 'Menu Image',
+                                description: img.description || img.caption,
+                              })
+                            }
+                            className="block w-full bg-slate-100 dark:bg-slate-950 relative group cursor-pointer"
+                            title="Tap to zoom"
+                          >
+                            <img
+                              src={src}
+                              alt={img.title || `Menu page ${pageIdx + 1}`}
+                              className="w-full h-auto object-contain max-h-[85vh] mx-auto"
+                              referrerPolicy="no-referrer"
+                            />
+                            <span className="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-black/65 text-white text-[11px] font-bold inline-flex items-center gap-1 backdrop-blur-xs">
+                              <Maximize2 className="w-3 h-3" />
+                              <span>Zoom</span>
+                            </span>
+                          </button>
+                        ))}
                       </div>
                     </div>
                   );

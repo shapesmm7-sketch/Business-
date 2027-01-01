@@ -4611,6 +4611,240 @@ async function runWithMissingTableRetry<T>(db: any, fn: () => Promise<T>): Promi
   }
 }
 
+async function resolveD1BusinessProfile(
+  db: any,
+  userEmail: string
+): Promise<{
+  name: string;
+  description: string;
+  phone: string;
+  email: string;
+  address: string;
+  currency: string;
+  subdomain: string;
+} | null> {
+  const cleanEmail = String(userEmail || '').toLowerCase().trim();
+  if (!db || !cleanEmail) return null;
+  try {
+    const row: any = await runWithMissingTableRetry(db, () =>
+      db
+        .prepare(
+          `SELECT name, description, phone, email, address, currency, subdomain
+           FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`
+        )
+        .bind(cleanEmail)
+        .first()
+    );
+    if (!row) return null;
+    return {
+      name: String(row.name || '').trim(),
+      description: String(row.description || '').trim(),
+      phone: String(row.phone || '').trim(),
+      email: String(row.email || '').trim(),
+      address: String(row.address || '').trim(),
+      currency: String(row.currency || '').trim(),
+      subdomain: sanitizeSubdomainSlug(row.subdomain) || '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isStaleOrAutoBusinessTitle(
+  storedTitle: unknown,
+  opts: {
+    userEmail?: string;
+    subdomain?: string | null;
+    prevBizName?: string;
+    roomsHub?: boolean;
+  }
+): boolean {
+  const raw = String(storedTitle || '').trim();
+  if (!raw) return true;
+  const lower = raw.toLowerCase();
+  const compact = lower.replace(/[^a-z0-9]/g, '');
+  if (
+    [
+      'briivu business',
+      'brivu business',
+      'my business',
+      'business page',
+      'online stock store',
+      'customer orders',
+      'rooms & prices',
+    ].includes(lower)
+  ) {
+    return true;
+  }
+  if (lower.endsWith("'s business") || lower.endsWith("'s store")) return true;
+  if (opts.prevBizName) {
+    const prevLower = opts.prevBizName.trim().toLowerCase();
+    if (prevLower && (lower === prevLower || (opts.roomsHub && lower === `${prevLower} — rooms & prices`))) {
+      return true;
+    }
+  }
+  const cleanSub = sanitizeSubdomainSlug(opts.subdomain);
+  if (cleanSub) {
+    const subCompact = cleanSub.replace(/[^a-z0-9]/g, '');
+    if (compact === subCompact || lower === cleanSub) return true;
+  }
+  const cleanEmail = String(opts.userEmail || '').toLowerCase().trim();
+  const emailPrefix = cleanEmail.includes('@') ? cleanEmail.split('@')[0].replace(/[^a-z0-9]/g, '') : '';
+  if (emailPrefix && compact && (compact === emailPrefix || (emailPrefix.startsWith(compact) && compact.length >= 3))) {
+    return true;
+  }
+  if (opts.roomsHub && lower.endsWith('— rooms & prices')) {
+    return true;
+  }
+  return false;
+}
+
+function pickSyncedBusinessTitle(
+  storedTitle: unknown,
+  currentBizName: unknown,
+  opts: {
+    fallback: string;
+    userEmail?: string;
+    subdomain?: string | null;
+    prevBizName?: string;
+    alwaysPreferBizName?: boolean;
+    roomsHub?: boolean;
+  }
+): string {
+  const biz = String(currentBizName || '').trim();
+  const stored = String(storedTitle || '').trim();
+  if (!biz) return stored || opts.fallback;
+  const formattedBiz = opts.roomsHub ? `${biz} — Rooms & Prices` : biz;
+  if (opts.alwaysPreferBizName) {
+    return formattedBiz;
+  }
+  if (
+    isStaleOrAutoBusinessTitle(stored, {
+      userEmail: opts.userEmail,
+      subdomain: opts.subdomain,
+      prevBizName: opts.prevBizName,
+      roomsHub: opts.roomsHub,
+    })
+  ) {
+    return formattedBiz;
+  }
+  return stored;
+}
+
+async function syncBusinessNameAcrossQrPages(
+  db: any,
+  userEmail: string,
+  nextBizName: unknown,
+  opts?: {
+    prevBizName?: string;
+    subdomain?: string | null;
+    description?: string;
+    phone?: string;
+    whatsapp?: string;
+    address?: string;
+    currency?: string;
+  }
+): Promise<void> {
+  const cleanEmail = String(userEmail || '').toLowerCase().trim();
+  const cleanNext = String(nextBizName || '').trim();
+  if (!db || !cleanEmail || !cleanNext) return;
+  try {
+    const prevName = String(opts?.prevBizName || '').trim();
+    const targetIds = [
+      `user_${cleanEmail}_business`,
+      `user_${cleanEmail}_stock_catalog`,
+      `user_${cleanEmail}_customer_orders`,
+      `user_${cleanEmail}_rooms`,
+    ];
+    const rowsRes: any = await runWithMissingTableRetry(db, () =>
+      db
+        .prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?, ?)')
+        .bind(...targetIds)
+        .all()
+    );
+    const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+    const nowIso = new Date().toISOString();
+    let changedAny = false;
+    for (const row of rows) {
+      if (!row?.id || !row?.page_json) continue;
+      let parsed: any = null;
+      try {
+        parsed = JSON.parse(row.page_json);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== 'object') continue;
+      const rowId = String(row.id);
+      const isStock = rowId.endsWith('_stock_catalog');
+      const isOrders = rowId.endsWith('_customer_orders');
+      const isRooms = rowId.endsWith('_rooms');
+      const nextTitle = pickSyncedBusinessTitle(parsed.title, cleanNext, {
+        fallback: isStock ? 'Online Stock Store' : isOrders ? 'Customer Orders' : isRooms ? 'Rooms & Prices' : 'Briivu Business',
+        userEmail: cleanEmail,
+        subdomain: opts?.subdomain,
+        prevBizName: prevName,
+        alwaysPreferBizName: isStock || isOrders,
+        roomsHub: isRooms,
+      });
+      let updated = false;
+      if (nextTitle && nextTitle !== String(parsed.title || '').trim()) {
+        parsed.title = nextTitle;
+        updated = true;
+      }
+      if (isStock) {
+        const expectedDesc = `Shop stock items directly from ${cleanNext}. Add items to cart and send your order to WhatsApp.`;
+        const curDesc = String(parsed.description || '').trim();
+        if (!curDesc || (prevName && curDesc.includes(prevName)) || (curDesc.startsWith('Shop stock items directly from ') && !curDesc.includes(cleanNext))) {
+          parsed.description = expectedDesc;
+          updated = true;
+        }
+      } else if (isOrders) {
+        const expectedDesc = `Live self-ordering catalog for ${cleanNext}.`;
+        const curDesc = String(parsed.description || '').trim();
+        if (!curDesc || (prevName && curDesc.includes(prevName)) || (curDesc.startsWith('Live self-ordering catalog for ') && !curDesc.includes(cleanNext))) {
+          parsed.description = expectedDesc;
+          updated = true;
+        }
+      }
+      if (opts?.phone && !parsed.phone) {
+        parsed.phone = opts.phone;
+        updated = true;
+      }
+      if (opts?.whatsapp && !parsed.whatsapp) {
+        parsed.whatsapp = String(opts.whatsapp).replace(/[^0-9]/g, '');
+        updated = true;
+      }
+      if (opts?.address && !parsed.address) {
+        parsed.address = opts.address;
+        updated = true;
+      }
+      if (opts?.currency && parsed.currency !== opts.currency) {
+        parsed.currency = opts.currency;
+        updated = true;
+      }
+      if (!updated) continue;
+
+      const sanitized = sanitizePublicQrPage(parsed);
+      const jsonStr = JSON.stringify(sanitized);
+      const hashBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(jsonStr));
+      const hashHex = Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+        .slice(0, 32);
+      await db
+        .prepare('UPDATE qr_pages SET page_json = ?, content_hash = ?, updated_at = ? WHERE id = ?')
+        .bind(jsonStr, hashHex, nowIso, rowId)
+        .run();
+      changedAny = true;
+    }
+    if (changedAny) {
+      invalidateCachePattern('qrCache:');
+    }
+  } catch (err) {
+    console.warn('syncBusinessNameAcrossQrPages note:', err);
+  }
+}
+
 // Resolver for QR Hosted Pages - D1 Single Source of Truth (Fast Path)
 export async function resolveHostedQrPage(
   env: Env,
@@ -4848,9 +5082,12 @@ export async function resolveHostedQrPage(
         const coKey = `user_${userEmail}_customer_orders`;
         const bizKey = `user_${userEmail}_business`;
         const roomsKey = `user_${userEmail}_rooms`;
-        const rowsRes: any = await runWithMissingTableRetry(db, () =>
-          db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?)').bind(coKey, bizKey, roomsKey).all()
-        );
+        const [rowsRes, d1BizProfile]: any[] = await Promise.all([
+          runWithMissingTableRetry(db, () =>
+            db.prepare('SELECT id, page_json FROM qr_pages WHERE id IN (?, ?, ?)').bind(coKey, bizKey, roomsKey).all()
+          ),
+          resolveD1BusinessProfile(db, userEmail),
+        ]);
         const rowsList: any[] = rowsRes?.results || [];
         let coParsed: any = null;
         let bizParsed: any = null;
@@ -4865,13 +5102,24 @@ export async function resolveHostedQrPage(
           } catch (_) {}
         }
         const mergedSource = coParsed || bizParsed || roomsParsed;
-        if (mergedSource) {
+        if (mergedSource || d1BizProfile?.name) {
+          const resolvedBizName = d1BizProfile?.name || '';
+          const syncedTitle = pickSyncedBusinessTitle(coParsed?.title || bizParsed?.title, resolvedBizName, {
+            fallback: 'Customer Orders',
+            userEmail,
+            subdomain: d1BizProfile?.subdomain,
+            alwaysPreferBizName: Boolean(resolvedBizName),
+          });
           const assembled = sanitizePublicQrPage({
             ...(bizParsed || {}),
             ...(coParsed || {}),
             id: coParsed?.id || pageId || coKey,
+            title: syncedTitle,
             userEmail,
-            email: coParsed?.email || bizParsed?.email || userEmail,
+            email: d1BizProfile?.email || coParsed?.email || bizParsed?.email || userEmail,
+            phone: d1BizProfile?.phone || coParsed?.phone || bizParsed?.phone || '',
+            address: d1BizProfile?.address || coParsed?.address || bizParsed?.address || '',
+            currency: d1BizProfile?.currency || coParsed?.currency || bizParsed?.currency || 'UGX',
             pageType: 'customer_orders',
             menuItems: Array.isArray(coParsed?.menuItems) && coParsed.menuItems.length > 0
               ? coParsed.menuItems
@@ -4889,13 +5137,14 @@ export async function resolveHostedQrPage(
           }
         }
       } else if (category === 'stock_catalog') {
-        // Standalone live Stock Products storefront: always combine latest D1 products, backup inventory/categories, and account WhatsApp number
+        // Standalone live Stock Products storefront: always combine latest D1 products, business_profile, backup inventory/categories, and account WhatsApp number
         const stockKey = `user_${userEmail}_stock_catalog`;
         const bizKey = `user_${userEmail}_business`;
         let stockParsed: any = null;
         let bizParsed: any = null;
         let d1Products: any[] = [];
         let bData: any = null;
+        const d1BizProfile = await resolveD1BusinessProfile(db, userEmail);
 
         try {
           const rowsRes: any = await runWithMissingTableRetry(db, () =>
@@ -4949,31 +5198,56 @@ export async function resolveHostedQrPage(
         }
 
         const profile = bData?.profile || {};
+        const resolvedBizName = String(d1BizProfile?.name || profile.name || '').trim();
         // Always prioritize the business owner's current account WhatsApp number first
-        const resolvedWa = String(profile.whatsapp || stockParsed?.whatsapp || bizParsed?.whatsapp || profile.phone || stockParsed?.phone || bizParsed?.phone || '').replace(/[^0-9]/g, '');
+        const resolvedWa = String(
+          profile.whatsapp ||
+          stockParsed?.whatsapp ||
+          bizParsed?.whatsapp ||
+          d1BizProfile?.phone ||
+          profile.phone ||
+          stockParsed?.phone ||
+          bizParsed?.phone ||
+          ''
+        ).replace(/[^0-9]/g, '');
         const stockItems = buildPublicStockProductsFromSources(bData, d1Products, stockParsed?.stockItems);
         const catSet = new Set<string>(['All']);
         for (const it of stockItems) {
           if (it?.category && String(it.category).trim()) catSet.add(String(it.category).trim());
         }
 
-        if (stockItems.length > 0 || stockParsed || profile.name || bizParsed?.title) {
+        const resolvedTitle = pickSyncedBusinessTitle(stockParsed?.title || bizParsed?.title, resolvedBizName, {
+          fallback: userEmail ? `${userEmail.split('@')[0]}'s Store` : 'Online Stock Store',
+          userEmail,
+          subdomain: d1BizProfile?.subdomain,
+          alwaysPreferBizName: Boolean(resolvedBizName),
+        });
+        const staleStockDesc =
+          !stockParsed?.description ||
+          (resolvedBizName &&
+            stockParsed?.title &&
+            String(stockParsed.title).trim().toLowerCase() !== resolvedBizName.toLowerCase());
+        const resolvedDesc = staleStockDesc
+          ? `Shop stock items directly from ${resolvedBizName || resolvedTitle || 'our store'}. Add items to cart and send your order to WhatsApp.`
+          : stockParsed.description;
+
+        if (stockItems.length > 0 || stockParsed || resolvedBizName || bizParsed?.title || userEmail) {
           const assembled = sanitizePublicQrPage({
             id: stockParsed?.id || pageId || stockKey,
             userEmail,
-            email: profile.email || stockParsed?.email || bizParsed?.email || userEmail,
+            email: d1BizProfile?.email || profile.email || stockParsed?.email || bizParsed?.email || userEmail,
             pageType: 'stock_catalog',
-            title: profile.name || stockParsed?.title || bizParsed?.title || (userEmail ? `${userEmail.split('@')[0]}'s Store` : 'Online Stock Store'),
+            title: resolvedTitle,
             tagline: stockParsed?.tagline || 'Browse our products online and order via WhatsApp',
-            description: stockParsed?.description || `Shop stock items directly from ${profile.name || stockParsed?.title || 'our store'}. Add items to cart and send your order to WhatsApp.`,
+            description: resolvedDesc,
             accentColor: stockParsed?.accentColor || '#0E6A33',
             theme: stockParsed?.theme || 'emerald',
             logo: profile.logo || stockParsed?.logo || bizParsed?.logo,
             coverImage: undefined,
-            phone: profile.phone || stockParsed?.phone || bizParsed?.phone || '',
+            phone: d1BizProfile?.phone || profile.phone || stockParsed?.phone || bizParsed?.phone || '',
             whatsapp: resolvedWa,
-            address: profile.address || stockParsed?.address || bizParsed?.address || '',
-            currency: profile.currency || stockParsed?.currency || bizParsed?.currency || 'UGX',
+            address: d1BizProfile?.address || profile.address || stockParsed?.address || bizParsed?.address || '',
+            currency: d1BizProfile?.currency || profile.currency || stockParsed?.currency || bizParsed?.currency || 'UGX',
             allowWhatsAppOrdering: true,
             allowCustomerOrdering: true,
             photos: [],
@@ -4992,13 +5266,30 @@ export async function resolveHostedQrPage(
           }
         }
       } else if (!isSingleEvent && !isSingleRoom) {
-        const row: any = await runWithMissingTableRetry(db, () =>
-          db.prepare('SELECT page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(canonicalId).first()
-        );
+        const [row, d1BizProfile]: any[] = await Promise.all([
+          runWithMissingTableRetry(db, () =>
+            db.prepare('SELECT page_json FROM qr_pages WHERE id = ? LIMIT 1').bind(canonicalId).first()
+          ),
+          resolveD1BusinessProfile(db, userEmail),
+        ]);
         if (row?.page_json) {
           try {
             const parsed = JSON.parse(row.page_json);
             if (parsed && hasRealQrPageContent(parsed)) {
+              if (category === 'business' && d1BizProfile?.name) {
+                parsed.title = pickSyncedBusinessTitle(parsed.title, d1BizProfile.name, {
+                  fallback: 'Briivu Business',
+                  userEmail,
+                  subdomain: d1BizProfile.subdomain,
+                });
+              } else if (category === 'rooms' && d1BizProfile?.name) {
+                parsed.title = pickSyncedBusinessTitle(parsed.title, d1BizProfile.name, {
+                  fallback: 'Rooms & Prices',
+                  userEmail,
+                  subdomain: d1BizProfile.subdomain,
+                  roomsHub: true,
+                });
+              }
               const result = sanitizePublicQrPage(parsed);
               setCachedQuery(cacheKey, result, 10);
               return result;
@@ -5326,6 +5617,9 @@ export async function resolveHostedQrPage(
           }
         }
 
+        const d1BizForFallback = db ? await resolveD1BusinessProfile(db, userEmail) : null;
+        const resolvedFallbackBizName = String(d1BizForFallback?.name || profile.name || '').trim();
+
         if (category === 'customer_orders') {
           const coHosted = hostedPages.find((p: any) => p && (p.pageType === 'customer_orders' || String(p.id || '').includes('customer-orders')));
           const bizFallback = hostedPages.find(
@@ -5344,21 +5638,26 @@ export async function resolveHostedQrPage(
           const hubRooms = Array.isArray(roomHubPage?.roomsQrItems) ? roomHubPage.roomsQrItems : [];
           const mergedCoRooms = topLevelRooms.length > 0 ? topLevelRooms : hubRooms;
           const baseCo = coHosted || bizFallback;
-          if (baseCo || mergedCoRooms.length > 0 || profile.name) {
+          if (baseCo || mergedCoRooms.length > 0 || resolvedFallbackBizName) {
             return sanitizePublicQrPage({
               ...(bizFallback || {}),
               ...(coHosted || {}),
               id: coHosted?.id || pageId || `user_${userEmail}_customer_orders`,
               userEmail,
-              title: coHosted?.title || bizFallback?.title || profile.name || 'Customer Orders',
+              title: pickSyncedBusinessTitle(coHosted?.title || bizFallback?.title, resolvedFallbackBizName, {
+                fallback: 'Customer Orders',
+                userEmail,
+                subdomain: d1BizForFallback?.subdomain,
+                alwaysPreferBizName: Boolean(resolvedFallbackBizName),
+              }),
               tagline: coHosted?.tagline || bizFallback?.tagline || profile.tagline || 'Order menu items, rooms & services',
               pageType: 'customer_orders',
               logo: coHosted?.logo || bizFallback?.logo || profile.logo,
-              phone: coHosted?.phone || bizFallback?.phone || profile.phone || '',
+              phone: d1BizForFallback?.phone || coHosted?.phone || bizFallback?.phone || profile.phone || '',
               whatsapp: coHosted?.whatsapp || bizFallback?.whatsapp || cleanWa,
-              email: coHosted?.email || bizFallback?.email || profile.email || userEmail,
-              address: coHosted?.address || bizFallback?.address || profile.address || '',
-              currency: coHosted?.currency || bizFallback?.currency || profile.currency || 'UGX',
+              email: d1BizForFallback?.email || coHosted?.email || bizFallback?.email || profile.email || userEmail,
+              address: d1BizForFallback?.address || coHosted?.address || bizFallback?.address || profile.address || '',
+              currency: d1BizForFallback?.currency || coHosted?.currency || bizFallback?.currency || profile.currency || 'UGX',
               roomsQrItems: mergedCoRooms,
               menuItems: Array.isArray(coHosted?.menuItems) && coHosted.menuItems.length > 0
                 ? coHosted.menuItems
@@ -5377,24 +5676,24 @@ export async function resolveHostedQrPage(
           for (const it of stockItems) {
             if (it?.category && String(it.category).trim()) catSet.add(String(it.category).trim());
           }
-          const resolvedWa = String(profile.whatsapp || stockHosted?.whatsapp || profile.phone || '').replace(/[^0-9]/g, '');
-          if (stockItems.length > 0 || stockHosted || profile.name) {
+          const resolvedWa = String(profile.whatsapp || stockHosted?.whatsapp || d1BizForFallback?.phone || profile.phone || '').replace(/[^0-9]/g, '');
+          if (stockItems.length > 0 || stockHosted || resolvedFallbackBizName || userEmail) {
             return sanitizePublicQrPage({
               id: stockHosted?.id || pageId || `user_${userEmail}_stock_catalog`,
               userEmail,
-              email: profile.email || stockHosted?.email || userEmail,
+              email: d1BizForFallback?.email || profile.email || stockHosted?.email || userEmail,
               pageType: 'stock_catalog',
-              title: profile.name || stockHosted?.title || 'Online Stock Store',
+              title: resolvedFallbackBizName || stockHosted?.title || 'Online Stock Store',
               tagline: stockHosted?.tagline || 'Browse our products online and order via WhatsApp',
-              description: stockHosted?.description || `Shop stock items directly from ${profile.name || 'our store'}. Add items to cart and send your order to WhatsApp.`,
+              description: `Shop stock items directly from ${resolvedFallbackBizName || 'our store'}. Add items to cart and send your order to WhatsApp.`,
               accentColor: stockHosted?.accentColor || '#0E6A33',
               theme: stockHosted?.theme || 'emerald',
               logo: profile.logo || stockHosted?.logo,
               coverImage: undefined,
-              phone: profile.phone || stockHosted?.phone || '',
+              phone: d1BizForFallback?.phone || profile.phone || stockHosted?.phone || '',
               whatsapp: resolvedWa,
-              address: profile.address || stockHosted?.address || '',
-              currency: profile.currency || stockHosted?.currency || 'UGX',
+              address: d1BizForFallback?.address || profile.address || stockHosted?.address || '',
+              currency: d1BizForFallback?.currency || profile.currency || stockHosted?.currency || 'UGX',
               allowWhatsAppOrdering: true,
               allowCustomerOrdering: true,
               photos: [],
@@ -5486,7 +5785,11 @@ export async function resolveHostedQrPage(
           ...(hostedBiz || {}),
           id: `user_${userEmail}_business`,
           userEmail,
-          title: hostedBiz?.title || profile.name || (userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business'),
+          title: pickSyncedBusinessTitle(hostedBiz?.title, resolvedFallbackBizName, {
+            fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
+            userEmail,
+            subdomain: d1BizForFallback?.subdomain,
+          }),
           tagline: hostedBiz?.tagline || profile.description || 'Welcome to our official business page',
           description: hostedBiz?.description || profile.description || '',
           pageType: hostedBiz?.pageType || 'menu',
@@ -5494,11 +5797,11 @@ export async function resolveHostedQrPage(
           theme: hostedBiz?.theme || 'emerald',
           logo: recoveredLogo,
           coverImage: hostedBiz ? recoveredCover : (recoveredCover || photos[0]?.url || (typeof photos[0] === 'string' ? photos[0] : undefined)),
-          phone: hostedBiz?.phone || profile.phone || '',
+          phone: d1BizForFallback?.phone || hostedBiz?.phone || profile.phone || '',
           whatsapp: hostedBiz?.whatsapp || cleanWa,
-          email: hostedBiz?.email || profile.email || userEmail,
-          address: hostedBiz?.address || profile.address || '',
-          currency: hostedBiz?.currency || profile.currency || 'UGX',
+          email: d1BizForFallback?.email || hostedBiz?.email || profile.email || userEmail,
+          address: d1BizForFallback?.address || hostedBiz?.address || profile.address || '',
+          currency: d1BizForFallback?.currency || hostedBiz?.currency || profile.currency || 'UGX',
           openingHours: hostedBiz?.openingHours || '',
           allowWhatsAppOrdering: hostedBiz?.allowWhatsAppOrdering ?? true,
           photos,
@@ -5540,17 +5843,38 @@ async function getUserDomainState(
   const cleanEmail = String(userEmail || '').toLowerCase().trim();
   if (!db || !cleanEmail) return { subdomain: null, aliases: [] };
   try {
-    await ensureD1Tables(db);
-    const rowsRes: any = await db
-      .prepare(
-        `SELECT subdomain, is_primary FROM business_domains WHERE LOWER(user_email) = ? ORDER BY is_primary DESC, updated_at DESC`
-      )
-      .bind(cleanEmail)
-      .all()
-      .catch(() => ({ results: [] }));
+    const rowsRes: any = await runWithMissingTableRetry(db, () =>
+      db
+        .prepare(
+          `SELECT subdomain, is_primary FROM business_domains WHERE LOWER(user_email) = ? ORDER BY is_primary DESC, updated_at DESC`
+        )
+        .bind(cleanEmail)
+        .all()
+    );
     const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
     const primaryRow = rows.find((r: any) => Number(r?.is_primary) === 1) || rows[0];
-    const primarySub = primaryRow?.subdomain ? sanitizeSubdomainSlug(primaryRow.subdomain) : null;
+    let primarySub = primaryRow?.subdomain ? sanitizeSubdomainSlug(primaryRow.subdomain) : null;
+    if (!primarySub) {
+      const bizRow: any = await db
+        .prepare(`SELECT subdomain FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+        .bind(cleanEmail)
+        .first()
+        .catch(() => null);
+      const fallbackSub = sanitizeSubdomainSlug(bizRow?.subdomain);
+      if (fallbackSub) {
+        const nowIso = new Date().toISOString();
+        await db
+          .prepare(
+            `INSERT INTO business_domains (subdomain, user_email, is_primary, created_at, updated_at)
+             VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT(subdomain) DO NOTHING`
+          )
+          .bind(fallbackSub, cleanEmail, nowIso, nowIso)
+          .run()
+          .catch(() => {});
+        primarySub = fallbackSub;
+      }
+    }
     const aliases = rows
       .map((r: any) => sanitizeSubdomainSlug(r?.subdomain))
       .filter((s: string) => s && s !== primarySub);
@@ -5608,14 +5932,16 @@ async function resolveOrAutoAssignSubdomain(
     if (!validation.valid) continue;
     const slug = validation.slug;
     try {
-      await db
-        .prepare(
-          `INSERT INTO business_domains (subdomain, user_email, is_primary, created_at, updated_at)
-           VALUES (?, ?, 1, ?, ?)
-           ON CONFLICT(subdomain) DO NOTHING`
-        )
-        .bind(slug, cleanEmail, nowIso, nowIso)
-        .run();
+      await runWithMissingTableRetry(db, () =>
+        db
+          .prepare(
+            `INSERT INTO business_domains (subdomain, user_email, is_primary, created_at, updated_at)
+             VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT(subdomain) DO NOTHING`
+          )
+          .bind(slug, cleanEmail, nowIso, nowIso)
+          .run()
+      );
 
       const ownerRow: any = await db
         .prepare(`SELECT user_email FROM business_domains WHERE subdomain = ? LIMIT 1`)
@@ -5645,15 +5971,40 @@ async function resolveUserBySubdomain(
   const cleanSub = sanitizeSubdomainSlug(rawSubdomain);
   if (!db || !cleanSub) return null;
   try {
-    await ensureD1Tables(db);
-    const row: any = await db
-      .prepare(`SELECT subdomain, user_email, is_primary FROM business_domains WHERE subdomain = ? LIMIT 1`)
-      .bind(cleanSub)
-      .first()
-      .catch(() => null);
-    if (!row?.user_email) return null;
-    const ownerEmail = String(row.user_email).toLowerCase().trim();
-    const isPrimary = Number(row.is_primary) === 1;
+    const row: any = await runWithMissingTableRetry(db, () =>
+      db
+        .prepare(`SELECT subdomain, user_email, is_primary FROM business_domains WHERE subdomain = ? LIMIT 1`)
+        .bind(cleanSub)
+        .first()
+    ).catch(() => null);
+
+    let ownerEmail = row?.user_email ? String(row.user_email).toLowerCase().trim() : '';
+    let isPrimary = row ? Number(row.is_primary) === 1 : true;
+
+    if (!ownerEmail) {
+      const profileRow: any = await runWithMissingTableRetry(db, () =>
+        db
+          .prepare(`SELECT user_email FROM business_profile WHERE LOWER(subdomain) = ? LIMIT 1`)
+          .bind(cleanSub)
+          .first()
+      ).catch(() => null);
+      if (profileRow?.user_email) {
+        ownerEmail = String(profileRow.user_email).toLowerCase().trim();
+        isPrimary = true;
+        const nowIso = new Date().toISOString();
+        await db
+          .prepare(
+            `INSERT INTO business_domains (subdomain, user_email, is_primary, created_at, updated_at)
+             VALUES (?, ?, 1, ?, ?)
+             ON CONFLICT(subdomain) DO NOTHING`
+          )
+          .bind(cleanSub, ownerEmail, nowIso, nowIso)
+          .run()
+          .catch(() => {});
+      }
+    }
+
+    if (!ownerEmail) return null;
     let primarySubdomain = cleanSub;
     if (!isPrimary) {
       const primaryRow: any = await db
@@ -5695,6 +6046,7 @@ function resolveSubdomainRoutePageId(url: URL): string {
   const lower = p.toLowerCase();
   if (lower === '/orders' || lower === '/customer-orders') return 'customer-orders-all';
   if (lower === '/stock' || lower === '/shop' || lower === '/store') return 'stock-all';
+  if (lower === '/menu-images' || lower === '/menu') return 'latest';
   if (lower === '/events') return 'events-hub-all';
   if (lower.startsWith('/events/')) return decodeURIComponent(p.slice('/events/'.length).split('/')[0] || 'events-hub-all');
   if (lower === '/websites') return 'websites-hub-all';
@@ -5816,6 +6168,7 @@ async function buildSubdomainSitemapUrls(
   let websitesLastmod: string | null = null;
   let hasSocials = false;
   let socialsLastmod: string | null = null;
+  let hasMenuImages = false;
   const eventMap = new Map<string, string | null>();
   const roomMap = new Map<string, string | null>();
   let eventsLastmod: string | null = null;
@@ -5897,6 +6250,9 @@ async function buildSubdomainSitemapUrls(
     if (real) {
       hasBizHub = true;
       bizLastmod = bizLastmod || rowMod;
+      if (Array.isArray(parsed.menuImages) && parsed.menuImages.length > 0) {
+        hasMenuImages = true;
+      }
       if (Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0) {
         hasOrders = true;
         ordersLastmod = ordersLastmod || rowMod;
@@ -5905,7 +6261,7 @@ async function buildSubdomainSitemapUrls(
   }
 
   const urls: SitemapUrlEntry[] = [];
-  if (hasBizHub || hasStock || hasOrders || eventMap.size > 0 || roomMap.size > 0 || hasWebsites || hasSocials) {
+  if (hasBizHub || hasStock || hasOrders || eventMap.size > 0 || roomMap.size > 0 || hasWebsites || hasSocials || hasMenuImages) {
     urls.push({ loc: `${base}/`, lastmod: bizLastmod, changefreq: 'daily', priority: '1.0' });
   }
   if (hasStock) {
@@ -5913,6 +6269,9 @@ async function buildSubdomainSitemapUrls(
   }
   if (hasOrders) {
     urls.push({ loc: `${base}/orders`, lastmod: ordersLastmod || bizLastmod, changefreq: 'daily', priority: '0.8' });
+  }
+  if (hasMenuImages) {
+    urls.push({ loc: `${base}/menu-images`, lastmod: bizLastmod, changefreq: 'weekly', priority: '0.8' });
   }
   if (eventMap.size > 0) {
     urls.push({ loc: `${base}/events`, lastmod: eventsLastmod || bizLastmod, changefreq: 'daily', priority: '0.8' });
@@ -8756,6 +9115,7 @@ export default {
 
             let assignedDomain: { subdomain: string | null; aliases: string[] } = { subdomain: null, aliases: [] };
             if (businessProfile) {
+              const prevBizProfile = await resolveD1BusinessProfile(db, cleanEmail);
               assignedDomain = await resolveOrAutoAssignSubdomain(db, cleanEmail, businessProfile.name);
               await db.prepare(`
                 INSERT INTO business_profile (user_email, name, description, phone, email, address, currency, subdomain, updated_at)
@@ -8780,6 +9140,17 @@ export default {
                 assignedDomain.subdomain || null,
                 nowIso
               ).run();
+              if (businessProfile.name && String(businessProfile.name).trim()) {
+                await syncBusinessNameAcrossQrPages(db, cleanEmail, businessProfile.name, {
+                  prevBizName: prevBizProfile?.name,
+                  subdomain: assignedDomain.subdomain || prevBizProfile?.subdomain,
+                  description: businessProfile.description,
+                  phone: businessProfile.phone,
+                  whatsapp: businessProfile.whatsapp,
+                  address: businessProfile.address,
+                  currency: businessProfile.currency,
+                });
+              }
             } else {
               assignedDomain = await getUserDomainState(db, cleanEmail);
             }
@@ -8860,86 +9231,89 @@ export default {
 
     // 2e-bis. Business Subdomain Management APIs (/api/domains/me, /api/domains/check, /api/domains/claim, /api/domains/release-alias)
     if (url.pathname.startsWith('/api/domains/')) {
+      const domainJson = (payload: any, status = 200) =>
+        new Response(JSON.stringify(payload), {
+          status,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store, no-cache, must-revalidate',
+            'Alt-Svc': 'clear',
+          },
+        });
       const db = getD1Database(env);
       if (!db) {
-        return new Response(
-          JSON.stringify({ ok: false, error: 'Database not bound on server.' }),
-          { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
+        return domainJson({ ok: false, error: 'Database not bound on server.' }, 503);
       }
-      await ensureD1Tables(db);
       const session = await resolveAuthenticatedSession(request, db, ctx);
       if (!session) {
-        return new Response(
-          JSON.stringify({ ok: false, expired: true, error: 'Please sign in on Briivu to manage your domain.' }),
-          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
+        return domainJson({ ok: false, expired: true, error: 'Please sign in on Briivu to manage your domain.' }, 401);
       }
       const ownerEmail = resolveStorageOwnerEmail(session);
       if (!ownerEmail || !ownerEmail.includes('@') || ownerEmail.startsWith('brivu-usr-')) {
-        return new Response(
-          JSON.stringify({ ok: false, error: 'A signed-in Briivu account is required to manage domains.' }),
-          { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
+        return domainJson({ ok: false, error: 'A signed-in Briivu account is required to manage domains.' }, 401);
       }
 
       if (url.pathname === '/api/domains/me' && request.method === 'GET') {
         const domainState = await resolveOrAutoAssignSubdomain(db, ownerEmail);
-        const bizRow: any = await db
-          .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
-          .bind(ownerEmail)
-          .first()
-          .catch(() => null);
+        const bizRow: any = await runWithMissingTableRetry(db, () =>
+          db
+            .prepare(`SELECT name FROM business_profile WHERE LOWER(user_email) = ? LIMIT 1`)
+            .bind(ownerEmail)
+            .first()
+        ).catch(() => null);
         const suggestedSlug =
           domainState.subdomain ||
           (bizRow?.name ? buildSubdomainCandidatesFromName(bizRow.name, 2)[0] || '' : '');
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            subdomain: domainState.subdomain,
-            domainUrl: domainState.subdomain ? buildSubdomainOrigin(domainState.subdomain) : null,
-            aliases: domainState.aliases,
-            suggestedSlug,
-          }),
-          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } }
-        );
+        return domainJson({
+          ok: true,
+          subdomain: domainState.subdomain,
+          domainUrl: domainState.subdomain ? buildSubdomainOrigin(domainState.subdomain) : null,
+          aliases: domainState.aliases,
+          suggestedSlug,
+        });
       }
 
       if (url.pathname === '/api/domains/check' && request.method === 'GET') {
         const rawCandidate = url.searchParams.get('subdomain') || '';
         const check = validateSubdomainCandidate(rawCandidate);
         if (!check.valid) {
-          return new Response(
-            JSON.stringify({ ok: true, available: false, slug: check.slug, error: check.error }),
-            { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
+          return domainJson({ ok: true, available: false, slug: check.slug, error: check.error });
         }
-        const existingRow: any = await db
-          .prepare(`SELECT user_email FROM business_domains WHERE subdomain = ? LIMIT 1`)
-          .bind(check.slug)
-          .first()
-          .catch(() => null);
-        const existingOwner = existingRow?.user_email ? String(existingRow.user_email).toLowerCase().trim() : '';
+        const [existingRow, profileRow]: any[] = await Promise.all([
+          runWithMissingTableRetry(db, () =>
+            db
+              .prepare(`SELECT user_email FROM business_domains WHERE subdomain = ? LIMIT 1`)
+              .bind(check.slug)
+              .first()
+          ).catch(() => null),
+          runWithMissingTableRetry(db, () =>
+            db
+              .prepare(`SELECT user_email FROM business_profile WHERE LOWER(subdomain) = ? LIMIT 1`)
+              .bind(check.slug)
+              .first()
+          ).catch(() => null),
+        ]);
+        const existingOwner = String(existingRow?.user_email || profileRow?.user_email || '')
+          .toLowerCase()
+          .trim();
         const ownedBySelf = existingOwner === ownerEmail;
         const available = !existingOwner || ownedBySelf;
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            available,
-            ownedBySelf,
-            slug: check.slug,
-            domainUrl: buildSubdomainOrigin(check.slug),
-            error: available ? undefined : `"${check.slug}.${BRIIVU_ROOT_DOMAIN}" is already used by another business.`,
-          }),
-          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
+        return domainJson({
+          ok: true,
+          available,
+          ownedBySelf,
+          slug: check.slug,
+          domainUrl: buildSubdomainOrigin(check.slug),
+          error: available ? undefined : `"${check.slug}.${BRIIVU_ROOT_DOMAIN}" is already used by another business.`,
+        });
       }
 
       if (url.pathname === '/api/domains/claim' && request.method === 'POST') {
         if (session.isWorkerSession && !session.isAssignedAdmin) {
-          return new Response(
-            JSON.stringify({ ok: false, error: 'Only the business owner or an authorized admin can change the business subdomain.' }),
-            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          return domainJson(
+            { ok: false, error: 'Only the business owner or an authorized admin can change the business subdomain.' },
+            403
           );
         }
         if (session.isAssignedAdmin && session.businessOwnerEmail) {
@@ -8950,9 +9324,9 @@ export default {
             session.workerId
           );
           if (!adminRes.found || adminRes.deactivated || !adminRes.permissions?.edit) {
-            return new Response(
-              JSON.stringify({ ok: false, error: 'Permission denied: admin Edit permission is required to update domains.' }),
-              { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            return domainJson(
+              { ok: false, error: 'Permission denied: admin Edit permission is required to update domains.' },
+              403
             );
           }
         }
@@ -8960,10 +9334,7 @@ export default {
         const body: any = await request.json().catch(() => ({}));
         const check = validateSubdomainCandidate(body?.subdomain);
         if (!check.valid) {
-          return new Response(
-            JSON.stringify({ ok: false, error: check.error || 'Invalid subdomain.' }),
-            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
+          return domainJson({ ok: false, error: check.error || 'Invalid subdomain.' }, 400);
         }
 
         const targetSlug = check.slug;
@@ -8974,9 +9345,9 @@ export default {
           .catch(() => null);
         const existingOwner = existingRow?.user_email ? String(existingRow.user_email).toLowerCase().trim() : '';
         if (existingOwner && existingOwner !== ownerEmail) {
-          return new Response(
-            JSON.stringify({ ok: false, error: `"${targetSlug}.${BRIIVU_ROOT_DOMAIN}" is already taken by another business.` }),
-            { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          return domainJson(
+            { ok: false, error: `"${targetSlug}.${BRIIVU_ROOT_DOMAIN}" is already taken by another business.` },
+            409
           );
         }
 
@@ -9008,9 +9379,9 @@ export default {
             .first()
             .catch(() => null);
           if (!verifyRow || String(verifyRow.user_email || '').toLowerCase().trim() !== ownerEmail) {
-            return new Response(
-              JSON.stringify({ ok: false, error: 'That subdomain was just claimed by someone else. Please pick another.' }),
-              { status: 409, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+            return domainJson(
+              { ok: false, error: 'That subdomain was just claimed by someone else. Please pick another.' },
+              409
             );
           }
         }
@@ -9042,41 +9413,32 @@ export default {
           .catch(() => {});
 
         const updatedState = await getUserDomainState(db, ownerEmail);
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            subdomain: updatedState.subdomain || targetSlug,
-            domainUrl: buildSubdomainOrigin(updatedState.subdomain || targetSlug),
-            aliases: updatedState.aliases,
-          }),
-          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
+        return domainJson({
+          ok: true,
+          subdomain: updatedState.subdomain || targetSlug,
+          domainUrl: buildSubdomainOrigin(updatedState.subdomain || targetSlug),
+          aliases: updatedState.aliases,
+        });
       }
 
       if (url.pathname === '/api/domains/release-alias' && request.method === 'POST') {
         if (session.isWorkerSession && !session.isAssignedAdmin) {
-          return new Response(
-            JSON.stringify({ ok: false, error: 'Only the business owner or an authorized admin can manage domains.' }),
-            { status: 403, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+          return domainJson(
+            { ok: false, error: 'Only the business owner or an authorized admin can manage domains.' },
+            403
           );
         }
         const body: any = await request.json().catch(() => ({}));
         const targetAlias = sanitizeSubdomainSlug(body?.subdomain);
         if (!targetAlias) {
-          return new Response(
-            JSON.stringify({ ok: false, error: 'Subdomain alias is required.' }),
-            { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-          );
+          return domainJson({ ok: false, error: 'Subdomain alias is required.' }, 400);
         }
         await db
           .prepare(`DELETE FROM business_domains WHERE subdomain = ? AND LOWER(user_email) = ? AND is_primary = 0`)
           .bind(targetAlias, ownerEmail)
           .run();
         const updatedState = await getUserDomainState(db, ownerEmail);
-        return new Response(
-          JSON.stringify({ ok: true, aliases: updatedState.aliases }),
-          { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
-        );
+        return domainJson({ ok: true, aliases: updatedState.aliases });
       }
     }
 
@@ -12535,6 +12897,7 @@ export default {
 
           // 8. Update canonical QR records safely (reading from qrHostedPages first so photos & styling are NEVER overwritten)
           const profile = backupData.profile || {};
+          const prevSyncBizProfile = await resolveD1BusinessProfile(db, userEmail);
           const cleanWa = (profile.whatsapp || profile.phone || '').replace(/[^0-9]/g, '');
           const incomingPages = Array.isArray(backupData.qrHostedPages) ? backupData.qrHostedPages : [];
 
@@ -12824,7 +13187,12 @@ export default {
 
           const bizPage = {
             ...(incomingBizPage || {}),
-            title: incomingBizPage?.title || profile.name || (userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business'),
+            title: pickSyncedBusinessTitle(incomingBizPage?.title, profile.name, {
+              fallback: userEmail ? `${userEmail.split('@')[0]}'s Business` : 'Briivu Business',
+              userEmail,
+              subdomain: prevSyncBizProfile?.subdomain || profile.subdomain,
+              prevBizName: prevSyncBizProfile?.name,
+            }),
             tagline: incomingBizPage?.tagline || profile.description || 'Welcome to our official business page',
             description: hasIncomingBizPage ? (incomingBizPage?.description ?? '') : (profile.description || ''),
             pageType: incomingBizPage?.pageType || 'menu',
@@ -12873,6 +13241,7 @@ export default {
 
         let syncDomainState: { subdomain: string | null; aliases: string[] } = { subdomain: null, aliases: [] };
         if (db) {
+          const prevBizProfileForPush = await resolveD1BusinessProfile(db, userEmail);
           syncDomainState = await resolveOrAutoAssignSubdomain(db, userEmail, backupData?.profile?.name);
           if (backupData?.profile) {
             await db
@@ -12902,6 +13271,18 @@ export default {
               )
               .run()
               .catch(() => {});
+
+            if (backupData.profile.name && String(backupData.profile.name).trim()) {
+              await syncBusinessNameAcrossQrPages(db, userEmail, backupData.profile.name, {
+                prevBizName: prevBizProfileForPush?.name,
+                subdomain: syncDomainState.subdomain || prevBizProfileForPush?.subdomain,
+                description: backupData.profile.description,
+                phone: backupData.profile.phone,
+                whatsapp: backupData.profile.whatsapp,
+                address: backupData.profile.address,
+                currency: backupData.profile.currency,
+              });
+            }
           }
         }
 
@@ -14748,7 +15129,7 @@ export default {
 
     const subdomainInfo =
       hostSubdomain && workerDb
-        ? await withSsrTimeout(resolveUserBySubdomain(workerDb, hostSubdomain), 2000)
+        ? await withSsrTimeout(resolveUserBySubdomain(workerDb, hostSubdomain), 4500)
         : null;
 
     // 4b. Google Merchant Center / Search Console HTML File Verification (/googleXXXX.html or /qr/.../googleXXXX.html)
@@ -15037,6 +15418,7 @@ export default {
           }
         }
         const pageType = String(preloadedPage.pageType || '').toLowerCase();
+        const isMenuImagesView = lowerPath === '/menu-images' || tabParam === 'menu-images';
         const canonicalOrigin = canonicalSub ? buildSubdomainOrigin(canonicalSub) : `https://${BRIIVU_ROOT_DOMAIN}`;
         let canonicalPath = lowerPath || '/';
         if (canonicalSub && (lowerPath.startsWith('/qr') || lowerPath === '' || lowerPath === '/')) {
@@ -15048,6 +15430,7 @@ export default {
           else if (pageType === 'room' && preloadedPage.id) canonicalPath = `/rooms/${encodeURIComponent(String(preloadedPage.id))}`;
           else if (pageType === 'websites_hub') canonicalPath = '/websites';
           else if (pageType === 'socials_hub') canonicalPath = '/socials';
+          else if (isMenuImagesView) canonicalPath = '/menu-images';
           else canonicalPath = '/';
         } else if (!canonicalSub) {
           canonicalPath = url.pathname + (url.search || '');
@@ -15068,6 +15451,8 @@ export default {
             ? 'Official Websites'
             : pageType === 'socials_hub'
             ? 'Social Channels'
+            : isMenuImagesView
+            ? 'Menu & Images'
             : '';
         const seoTitle = pageSubtitle && !pageTitleBase.toLowerCase().includes(pageSubtitle.toLowerCase())
           ? `${pageTitleBase} – ${pageSubtitle} | Briivu`
