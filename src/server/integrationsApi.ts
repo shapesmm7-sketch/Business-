@@ -213,6 +213,26 @@ export async function ensureIntegrationsD1Tables(
       `CREATE INDEX IF NOT EXISTS idx_social_posts_due ON social_posts(status, scheduled_for)`
     ),
     db.prepare(`
+      CREATE TABLE IF NOT EXISTS whatsapp_message_status (
+        wamid TEXT PRIMARY KEY,
+        post_id TEXT NOT NULL,
+        user_email TEXT NOT NULL,
+        recipient_phone TEXT,
+        delivery_status TEXT NOT NULL,
+        error_code INTEGER,
+        error_title TEXT,
+        error_message TEXT,
+        raw_timestamp TEXT,
+        updated_at TEXT NOT NULL
+      )
+    `),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_wa_msg_status_post ON whatsapp_message_status(post_id)`
+    ),
+    db.prepare(
+      `CREATE INDEX IF NOT EXISTS idx_wa_msg_status_user ON whatsapp_message_status(user_email)`
+    ),
+    db.prepare(`
       CREATE TABLE IF NOT EXISTS oauth_pending_states (
         state TEXT PRIMARY KEY,
         nonce_hash TEXT NOT NULL,
@@ -2624,6 +2644,309 @@ async function verifyAndExtractSocialProfile(
   };
 }
 
+type WaDeliveryStatus = 'accepted' | 'sent' | 'delivered' | 'read' | 'failed';
+
+const WA_STATUS_RANK: Record<WaDeliveryStatus, number> = {
+  accepted: 0,
+  sent: 1,
+  delivered: 2,
+  read: 3,
+  failed: 2,
+};
+
+function normalizeWhatsAppDeliveryStatus(raw: unknown): WaDeliveryStatus | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'accepted' || s === 'sent' || s === 'delivered' || s === 'read' || s === 'failed') {
+    return s;
+  }
+  return null;
+}
+
+function shouldAdvanceWhatsAppStatus(current: unknown, next: unknown): boolean {
+  const nextSt = normalizeWhatsAppDeliveryStatus(next);
+  if (!nextSt) return false;
+  const curSt = normalizeWhatsAppDeliveryStatus(current);
+  if (!curSt) return true;
+  if (curSt === nextSt) return true;
+  if (nextSt === 'failed') return curSt !== 'read';
+  if (curSt === 'failed') return nextSt === 'read' || nextSt === 'delivered';
+  return WA_STATUS_RANK[nextSt] > WA_STATUS_RANK[curSt];
+}
+
+function formatWhatsAppMetaError(errObj: any): {
+  code?: number;
+  title?: string;
+  message: string;
+  formatted: string;
+} {
+  const rawCode = errObj?.code;
+  const parsedCode =
+    typeof rawCode === 'number' && Number.isFinite(rawCode)
+      ? rawCode
+      : typeof rawCode === 'string' && /^\d+$/.test(rawCode.trim())
+      ? Number(rawCode.trim())
+      : undefined;
+  const title = typeof errObj?.title === 'string' ? errObj.title.trim().slice(0, 200) : undefined;
+  const detail =
+    typeof errObj?.error_data?.details === 'string' && errObj.error_data.details.trim()
+      ? errObj.error_data.details.trim()
+      : typeof errObj?.message === 'string' && errObj.message.trim()
+      ? errObj.message.trim()
+      : title || 'WhatsApp delivery failed.';
+  const message = detail.slice(0, 800);
+  const parts: string[] = [];
+  if (parsedCode !== undefined) parts.push(`Meta error ${parsedCode}`);
+  if (title && !message.toLowerCase().includes(title.toLowerCase())) parts.push(title);
+  const prefix = parts.length > 0 ? `${parts.join(' — ')}: ` : '';
+  return {
+    code: parsedCode,
+    title: title || undefined,
+    message,
+    formatted: `${prefix}${message}`.slice(0, 1000),
+  };
+}
+
+async function seedAndMergeWhatsAppStatus(
+  db: any,
+  params: {
+    wamid: string;
+    postId: string;
+    userEmail: string;
+    existingResult: Record<string, any>;
+    nowIso: string;
+  }
+): Promise<any> {
+  const wamid = String(params.wamid || '').trim();
+  if (!wamid || wamid.length > 256 || !db) return params.existingResult;
+  try {
+    const existingRow: any = await db
+      .prepare(
+        `SELECT wamid, post_id, user_email, recipient_phone, delivery_status, error_code, error_title, error_message, updated_at
+         FROM whatsapp_message_status
+         WHERE wamid = ? LIMIT 1`
+      )
+      .bind(wamid)
+      .first();
+
+    if (existingRow) {
+      if (!existingRow.post_id || !existingRow.user_email) {
+        await db
+          .prepare(
+            `UPDATE whatsapp_message_status
+             SET post_id = CASE WHEN post_id = '' THEN ? ELSE post_id END,
+                 user_email = CASE WHEN user_email = '' THEN ? ELSE user_email END,
+                 recipient_phone = COALESCE(NULLIF(recipient_phone, ''), ?)
+             WHERE wamid = ?`
+          )
+          .bind(
+            params.postId,
+            params.userEmail,
+            params.existingResult.recipientPhone || null,
+            wamid
+          )
+          .run()
+          .catch(() => {});
+      }
+      if (shouldAdvanceWhatsAppStatus(params.existingResult.deliveryStatus, existingRow.delivery_status)) {
+        const merged: Record<string, any> = {
+          ...params.existingResult,
+          deliveryStatus: existingRow.delivery_status,
+          deliveryUpdatedAt: existingRow.updated_at || params.nowIso,
+          recipientPhone: existingRow.recipient_phone || params.existingResult.recipientPhone,
+        };
+        if (existingRow.delivery_status === 'failed') {
+          const errFormatted = formatWhatsAppMetaError({
+            code: existingRow.error_code ?? undefined,
+            title: existingRow.error_title || undefined,
+            message: existingRow.error_message || undefined,
+          });
+          merged.ok = false;
+          merged.error = errFormatted.formatted || 'WhatsApp failed to deliver message.';
+          merged.deliveryError = errFormatted.message;
+          merged.deliveryErrorCode = errFormatted.code;
+          merged.deliveryErrorTitle = errFormatted.title;
+        }
+        return merged;
+      }
+      return params.existingResult;
+    }
+
+    await db
+      .prepare(
+        `INSERT INTO whatsapp_message_status
+           (wamid, post_id, user_email, recipient_phone, delivery_status, error_code, error_title, error_message, raw_timestamp, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(wamid) DO NOTHING`
+      )
+      .bind(
+        wamid,
+        params.postId,
+        params.userEmail,
+        params.existingResult.recipientPhone || null,
+        normalizeWhatsAppDeliveryStatus(params.existingResult.deliveryStatus) || 'accepted',
+        params.existingResult.deliveryErrorCode ?? null,
+        params.existingResult.deliveryErrorTitle || null,
+        params.existingResult.deliveryError || null,
+        null,
+        params.nowIso
+      )
+      .run();
+  } catch (err) {
+    console.warn('WhatsApp status seed note:', err);
+  }
+  return params.existingResult;
+}
+
+async function applyWhatsAppWebhookStatuses(db: any, rawBody: string): Promise<number> {
+  if (!rawBody || !db) return 0;
+  let payload: any;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return 0;
+  }
+  if (!payload || !Array.isArray(payload.entry)) return 0;
+
+  let processed = 0;
+  const nowIso = new Date().toISOString();
+
+  for (const entry of payload.entry) {
+    if (!Array.isArray(entry?.changes)) continue;
+    for (const change of entry.changes) {
+      const statuses = change?.value?.statuses;
+      if (!Array.isArray(statuses) || statuses.length === 0) continue;
+
+      for (const st of statuses) {
+        const wamid = typeof st?.id === 'string' ? st.id.trim() : '';
+        const nextStatus = normalizeWhatsAppDeliveryStatus(st?.status);
+        if (!wamid || wamid.length > 256 || !nextStatus) continue;
+
+        const recipientPhone =
+          typeof st?.recipient_id === 'string'
+            ? st.recipient_id.replace(/[^\d]/g, '').slice(0, 30) || null
+            : null;
+        const rawTimestamp =
+          typeof st?.timestamp === 'string' || typeof st?.timestamp === 'number'
+            ? String(st.timestamp).slice(0, 32)
+            : null;
+        const firstErr = Array.isArray(st?.errors) && st.errors.length > 0 ? st.errors[0] : null;
+        const parsedErr = firstErr ? formatWhatsAppMetaError(firstErr) : null;
+
+        try {
+          const existingStatusRow: any = await db
+            .prepare(
+              `SELECT wamid, post_id, user_email, recipient_phone, delivery_status, error_code, error_title, error_message
+               FROM whatsapp_message_status
+               WHERE wamid = ? LIMIT 1`
+            )
+            .bind(wamid)
+            .first();
+
+          let postRow: any = null;
+          if (existingStatusRow?.post_id) {
+            postRow = await db
+              .prepare(
+                `SELECT id, user_email, platforms_json, status, results_json
+                 FROM social_posts
+                 WHERE id = ? LIMIT 1`
+              )
+              .bind(existingStatusRow.post_id)
+              .first();
+          }
+          if (!postRow) {
+            postRow = await db
+              .prepare(
+                `SELECT id, user_email, platforms_json, status, results_json
+                 FROM social_posts
+                 WHERE results_json LIKE ? LIMIT 1`
+              )
+              .bind(`%${wamid}%`)
+              .first();
+          }
+
+          const linkedPostId = String(postRow?.id || existingStatusRow?.post_id || '');
+          const linkedUserEmail = String(postRow?.user_email || existingStatusRow?.user_email || '');
+
+          const shouldWrite = !existingStatusRow
+            ? true
+            : shouldAdvanceWhatsAppStatus(existingStatusRow.delivery_status, nextStatus);
+
+          if (shouldWrite) {
+            await db
+              .prepare(
+                `INSERT INTO whatsapp_message_status
+                   (wamid, post_id, user_email, recipient_phone, delivery_status, error_code, error_title, error_message, raw_timestamp, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT(wamid) DO UPDATE SET
+                   post_id = CASE WHEN excluded.post_id <> '' THEN excluded.post_id ELSE whatsapp_message_status.post_id END,
+                   user_email = CASE WHEN excluded.user_email <> '' THEN excluded.user_email ELSE whatsapp_message_status.user_email END,
+                   recipient_phone = COALESCE(excluded.recipient_phone, whatsapp_message_status.recipient_phone),
+                   delivery_status = excluded.delivery_status,
+                   error_code = COALESCE(excluded.error_code, whatsapp_message_status.error_code),
+                   error_title = COALESCE(excluded.error_title, whatsapp_message_status.error_title),
+                   error_message = COALESCE(excluded.error_message, whatsapp_message_status.error_message),
+                   raw_timestamp = COALESCE(excluded.raw_timestamp, whatsapp_message_status.raw_timestamp),
+                   updated_at = excluded.updated_at`
+              )
+              .bind(
+                wamid,
+                linkedPostId,
+                linkedUserEmail,
+                recipientPhone || existingStatusRow?.recipient_phone || null,
+                nextStatus,
+                parsedErr?.code ?? null,
+                parsedErr?.title || null,
+                parsedErr?.message || null,
+                rawTimestamp,
+                nowIso
+              )
+              .run();
+          }
+
+          if (postRow && shouldWrite) {
+            const platforms = safeJsonParse<SocialPlatformId[]>(postRow.platforms_json, []);
+            const results = safeJsonParse<Record<string, any>>(postRow.results_json, {});
+            const prevWa = results?.whatsapp || { ok: true, externalPostId: wamid, at: nowIso };
+            if (shouldAdvanceWhatsAppStatus(prevWa.deliveryStatus, nextStatus)) {
+              const nextWa: Record<string, any> = {
+                ...prevWa,
+                externalPostId: prevWa.externalPostId || wamid,
+                deliveryStatus: nextStatus,
+                deliveryUpdatedAt: nowIso,
+                recipientPhone: recipientPhone || prevWa.recipientPhone || undefined,
+              };
+              let nextPostStatus = postRow.status;
+              if (nextStatus === 'failed') {
+                nextWa.ok = false;
+                nextWa.error = parsedErr?.formatted || prevWa.error || 'WhatsApp failed to deliver message.';
+                nextWa.deliveryError = parsedErr?.message || prevWa.deliveryError;
+                nextWa.deliveryErrorCode = parsedErr?.code ?? prevWa.deliveryErrorCode;
+                nextWa.deliveryErrorTitle = parsedErr?.title || prevWa.deliveryErrorTitle;
+                if (platforms.length === 1 && platforms[0] === 'whatsapp') {
+                  nextPostStatus = 'failed';
+                }
+              }
+              results.whatsapp = nextWa;
+              await db
+                .prepare(
+                  `UPDATE social_posts SET status = ?, results_json = ?, updated_at = ? WHERE id = ?`
+                )
+                .bind(nextPostStatus, JSON.stringify(results), nowIso, postRow.id)
+                .run();
+            }
+          }
+
+          processed += 1;
+        } catch (err) {
+          console.warn('WhatsApp webhook status apply note:', err);
+        }
+      }
+    }
+  }
+
+  return processed;
+}
+
 async function dispatchSocialPlatformPost(params: {
   platform: SocialPlatformId;
   accountId: string;
@@ -2645,7 +2968,18 @@ async function dispatchSocialPlatformPost(params: {
     configPatch?: Record<string, any>;
     secretPatch?: Record<string, any>;
   }) => Promise<void>;
-}): Promise<{ ok: boolean; externalPostId?: string; error?: string; at: string }> {
+}): Promise<{
+  ok: boolean;
+  externalPostId?: string;
+  error?: string;
+  at: string;
+  deliveryStatus?: 'accepted' | 'sent' | 'delivered' | 'read' | 'failed';
+  deliveryError?: string;
+  deliveryErrorCode?: number;
+  deliveryErrorTitle?: string;
+  deliveryUpdatedAt?: string;
+  recipientPhone?: string;
+}> {
   const at = new Date().toISOString();
   const token = String(params.secret?.accessToken || '').trim();
   if (!token) {
@@ -3206,9 +3540,27 @@ async function dispatchSocialPlatformPost(params: {
       );
       const json: any = await res.json().catch(() => ({}));
       if (!res.ok || json?.error) {
-        return { ok: false, error: json?.error?.message || 'WhatsApp failed to dispatch message.', at };
+        const metaErr = formatWhatsAppMetaError(json?.error);
+        return {
+          ok: false,
+          error: metaErr.formatted || 'WhatsApp failed to dispatch message.',
+          deliveryStatus: 'failed',
+          deliveryError: metaErr.message || 'WhatsApp failed to dispatch message.',
+          deliveryErrorCode: metaErr.code,
+          deliveryErrorTitle: metaErr.title,
+          deliveryUpdatedAt: at,
+          recipientPhone: cleanRecipient,
+          at,
+        };
       }
-      return { ok: true, externalPostId: String(json.messages?.[0]?.id || ''), at };
+      return {
+        ok: true,
+        externalPostId: String(json.messages?.[0]?.id || ''),
+        deliveryStatus: 'accepted',
+        deliveryUpdatedAt: at,
+        recipientPhone: cleanRecipient,
+        at,
+      };
     }
 
     if (params.platform === 'tiktok') {
@@ -3923,7 +4275,21 @@ export async function runScheduledSocialPostsSweep(
 
     for (const post of posts) {
       const platforms = safeJsonParse<SocialPlatformId[]>(post.platforms_json, []);
-      const results: Record<string, { ok: boolean; externalPostId?: string; error?: string; at: string }> = {};
+      const results: Record<
+        string,
+        {
+          ok: boolean;
+          externalPostId?: string;
+          error?: string;
+          at: string;
+          deliveryStatus?: WaDeliveryStatus;
+          deliveryError?: string;
+          deliveryErrorCode?: number;
+          deliveryErrorTitle?: string;
+          deliveryUpdatedAt?: string;
+          recipientPhone?: string;
+        }
+      > = {};
       let successCount = 0;
 
       for (const platform of platforms) {
@@ -3961,12 +4327,26 @@ export async function runScheduledSocialPostsSweep(
       }
 
       const nextStatus: SocialPostStatus = successCount > 0 ? 'published' : 'failed';
+      if (results.whatsapp?.externalPostId) {
+        results.whatsapp = await seedAndMergeWhatsAppStatus(db, {
+          wamid: results.whatsapp.externalPostId,
+          postId: post.id,
+          userEmail: post.user_email,
+          existingResult: results.whatsapp,
+          nowIso,
+        });
+      }
+      const waOnlyFailed =
+        platforms.length === 1 &&
+        platforms[0] === 'whatsapp' &&
+        results.whatsapp?.deliveryStatus === 'failed';
+      const finalPostStatus: SocialPostStatus = waOnlyFailed ? 'failed' : nextStatus;
       await db
         .prepare(
           `UPDATE social_posts SET status = ?, published_at = ?, results_json = ?, updated_at = ? WHERE id = ?`
         )
         .bind(
-          nextStatus,
+          finalPostStatus,
           successCount > 0 ? nowIso : null,
           JSON.stringify(results),
           nowIso,
@@ -4026,12 +4406,16 @@ export async function handleIntegrationsRoutes(params: {
     url.pathname === '/callback/' ||
     url.pathname === '/auth/social/callback' ||
     url.pathname === '/auth/social/callback/';
+  const isWhatsAppWebhook =
+    url.pathname === '/api/integrations/whatsapp/webhook' ||
+    url.pathname === '/api/integrations/whatsapp/webhook/';
+  const isMetaWebhookPath = isOAuthCallback || isWhatsAppWebhook;
   const isApiIntegrations = url.pathname.startsWith('/api/integrations/');
-  if (!isOAuthCallback && !isApiIntegrations) return null;
+  if (!isMetaWebhookPath && !isApiIntegrations) return null;
 
-  // 0. Meta Webhook Verification (GET /callback?hub.mode=subscribe&hub.verify_token=...&hub.challenge=...)
+  // 0. Meta Webhook Verification (GET /callback or GET /api/integrations/whatsapp/webhook)
   if (
-    isOAuthCallback &&
+    isMetaWebhookPath &&
     request.method === 'GET' &&
     url.searchParams.has('hub.mode') &&
     url.searchParams.has('hub.challenge')
@@ -4055,12 +4439,22 @@ export async function handleIntegrationsRoutes(params: {
     return new Response('Forbidden', { status: 403, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
   }
 
-  // 0b. Meta Webhook Event Delivery (POST /callback)
-  if (isOAuthCallback && request.method === 'POST') {
+  // 0b. Meta Webhook Event Delivery (POST /callback or POST /api/integrations/whatsapp/webhook)
+  if (isMetaWebhookPath && request.method === 'POST') {
+    const contentLength = Number(request.headers.get('Content-Length') || 0);
+    if (contentLength > 1_048_576) {
+      return jsonResponse({ ok: false, error: 'Payload too large.' }, 413, corsHeaders);
+    }
     const rawBody = await request.text().catch(() => '');
+    if (rawBody.length > 1_048_576) {
+      return jsonResponse({ ok: false, error: 'Payload too large.' }, 413, corsHeaders);
+    }
     const sigHeader = request.headers.get('X-Hub-Signature-256') || '';
     const metaSecret = String(env.META_APP_SECRET || '').trim();
-    if (metaSecret && sigHeader.startsWith('sha256=')) {
+    if (metaSecret) {
+      if (!sigHeader.startsWith('sha256=')) {
+        return jsonResponse({ ok: false, error: 'Missing webhook signature.' }, 403, corsHeaders);
+      }
       const key = await crypto.subtle.importKey(
         'raw',
         new TextEncoder().encode(metaSecret),
@@ -4078,7 +4472,12 @@ export async function handleIntegrationsRoutes(params: {
         return jsonResponse({ ok: false, error: 'Invalid webhook signature.' }, 403, corsHeaders);
       }
     }
-    return jsonResponse({ ok: true }, 200, corsHeaders);
+    let processed = 0;
+    if (db) {
+      await ensureIntegrationsD1Tables(db, executeD1Batch);
+      processed = await applyWhatsAppWebhookStatuses(db, rawBody);
+    }
+    return jsonResponse({ ok: true, processed }, 200, corsHeaders);
   }
 
   const isHotActionRoute =
@@ -5026,20 +5425,76 @@ export async function handleIntegrationsRoutes(params: {
       `efris_dict:${userEmail}:${dictEnv}`
     );
 
-    const socialPosts: SocialScheduledPost[] = (postRows?.results || []).map((p: any) => ({
-      id: p.id,
-      platforms: safeJsonParse<SocialPlatformId[]>(p.platforms_json, []),
-      content: p.content,
-      mediaUrl: p.media_url || undefined,
-      linkedProductId: p.product_id || undefined,
-      linkedProductName: p.product_name || undefined,
-      status: p.status,
-      scheduledFor: p.scheduled_for || undefined,
-      publishedAt: p.published_at || undefined,
-      deliveryResults: safeJsonParse(p.results_json, undefined),
-      createdAt: p.created_at,
-      updatedAt: p.updated_at,
-    }));
+    const waStatusRows: any = await db
+      .prepare(
+        `SELECT wamid, post_id, recipient_phone, delivery_status, error_code, error_title, error_message, updated_at
+         FROM whatsapp_message_status
+         WHERE LOWER(user_email) = LOWER(?)`
+      )
+      .bind(userEmail)
+      .all()
+      .catch(() => ({ results: [] }));
+    const waByWamid = new Map<string, any>();
+    const waByPostId = new Map<string, any>();
+    for (const st of waStatusRows?.results || []) {
+      if (st?.wamid) waByWamid.set(String(st.wamid), st);
+      if (st?.post_id) {
+        const existing = waByPostId.get(String(st.post_id));
+        if (!existing || String(st.updated_at || '') >= String(existing.updated_at || '')) {
+          waByPostId.set(String(st.post_id), st);
+        }
+      }
+    }
+
+    const socialPosts: SocialScheduledPost[] = (postRows?.results || []).map((p: any) => {
+      const platforms = safeJsonParse<SocialPlatformId[]>(p.platforms_json, []);
+      const deliveryResults = safeJsonParse<Record<string, any> | undefined>(p.results_json, undefined);
+      let postStatus = p.status;
+      if (deliveryResults?.whatsapp) {
+        const waRes = deliveryResults.whatsapp;
+        const stRow =
+          (waRes.externalPostId && waByWamid.get(String(waRes.externalPostId))) ||
+          waByPostId.get(String(p.id));
+        if (stRow && shouldAdvanceWhatsAppStatus(waRes.deliveryStatus, stRow.delivery_status)) {
+          const nextWa: Record<string, any> = {
+            ...waRes,
+            deliveryStatus: stRow.delivery_status,
+            deliveryUpdatedAt: stRow.updated_at || waRes.deliveryUpdatedAt,
+            recipientPhone: stRow.recipient_phone || waRes.recipientPhone,
+          };
+          if (stRow.delivery_status === 'failed') {
+            const errFormatted = formatWhatsAppMetaError({
+              code: stRow.error_code ?? undefined,
+              title: stRow.error_title || undefined,
+              message: stRow.error_message || undefined,
+            });
+            nextWa.ok = false;
+            nextWa.error = errFormatted.formatted || waRes.error || 'WhatsApp failed to deliver message.';
+            nextWa.deliveryError = errFormatted.message || waRes.deliveryError;
+            nextWa.deliveryErrorCode = errFormatted.code ?? waRes.deliveryErrorCode;
+            nextWa.deliveryErrorTitle = errFormatted.title || waRes.deliveryErrorTitle;
+            if (platforms.length === 1 && platforms[0] === 'whatsapp') {
+              postStatus = 'failed';
+            }
+          }
+          deliveryResults.whatsapp = nextWa;
+        }
+      }
+      return {
+        id: p.id,
+        platforms,
+        content: p.content,
+        mediaUrl: p.media_url || undefined,
+        linkedProductId: p.product_id || undefined,
+        linkedProductName: p.product_name || undefined,
+        status: postStatus,
+        scheduledFor: p.scheduled_for || undefined,
+        publishedAt: p.published_at || undefined,
+        deliveryResults,
+        createdAt: p.created_at,
+        updatedAt: p.updated_at,
+      };
+    });
 
     const configuredProviders = buildConfiguredProvidersSummary(env, url);
     return jsonResponse(
@@ -7501,7 +7956,21 @@ export async function handleIntegrationsRoutes(params: {
     });
 
     const results: Partial<
-      Record<SocialPlatformId, { ok: boolean; externalPostId?: string; error?: string; at: string }>
+      Record<
+        SocialPlatformId,
+        {
+          ok: boolean;
+          externalPostId?: string;
+          error?: string;
+          at: string;
+          deliveryStatus?: 'accepted' | 'sent' | 'delivered' | 'read' | 'failed';
+          deliveryError?: string;
+          deliveryErrorCode?: number;
+          deliveryErrorTitle?: string;
+          deliveryUpdatedAt?: string;
+          recipientPhone?: string;
+        }
+      >
     > = {};
     let successCount = 0;
 
@@ -7598,7 +8067,22 @@ export async function handleIntegrationsRoutes(params: {
       })
     );
 
-    const finalStatus: SocialPostStatus = successCount > 0 ? 'published' : 'failed';
+    if (results.whatsapp?.externalPostId) {
+      results.whatsapp = await seedAndMergeWhatsAppStatus(db, {
+        wamid: results.whatsapp.externalPostId,
+        postId,
+        userEmail,
+        existingResult: results.whatsapp,
+        nowIso,
+      });
+    }
+    const waOnlyFailed =
+      platforms.length === 1 &&
+      platforms[0] === 'whatsapp' &&
+      results.whatsapp?.deliveryStatus === 'failed';
+    const effectiveSuccessCount = waOnlyFailed ? 0 : successCount;
+
+    const finalStatus: SocialPostStatus = effectiveSuccessCount > 0 ? 'published' : 'failed';
     const firstFailedEntry = Object.entries(results).find(([, r]) => r && !r.ok);
     const firstErr = firstFailedEntry?.[1]?.error
       ? platforms.length > 1
@@ -7629,7 +8113,7 @@ export async function handleIntegrationsRoutes(params: {
         body.linkedProductId || null,
         body.linkedProductName || null,
         finalStatus,
-        successCount > 0 ? nowIso : null,
+        effectiveSuccessCount > 0 ? nowIso : null,
         JSON.stringify(results),
         nowIso,
         nowIso
@@ -7644,7 +8128,7 @@ export async function handleIntegrationsRoutes(params: {
       linkedProductId: body.linkedProductId || undefined,
       linkedProductName: body.linkedProductName || undefined,
       status: finalStatus,
-      publishedAt: successCount > 0 ? nowIso : undefined,
+      publishedAt: effectiveSuccessCount > 0 ? nowIso : undefined,
       deliveryResults: results,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -7652,11 +8136,11 @@ export async function handleIntegrationsRoutes(params: {
 
     return jsonResponse(
       {
-        ok: successCount > 0,
+        ok: effectiveSuccessCount > 0,
         post,
-        error: successCount === 0 ? firstErr || 'Publishing failed.' : undefined,
+        error: effectiveSuccessCount === 0 ? firstErr || 'Publishing failed.' : undefined,
       },
-      successCount > 0 ? 200 : 502,
+      effectiveSuccessCount > 0 ? 200 : 502,
       corsHeaders
     );
   }

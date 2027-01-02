@@ -3330,6 +3330,26 @@ export interface TikTokPublishStatus {
   uploadedBytes?: number;
 }
 
+export type WhatsAppDeliveryStatus =
+  | 'accepted'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed';
+
+export interface SocialDeliveryResult {
+  ok: boolean;
+  externalPostId?: string;
+  error?: string;
+  at: string;
+  deliveryStatus?: WhatsAppDeliveryStatus;
+  deliveryError?: string;
+  deliveryErrorCode?: number;
+  deliveryErrorTitle?: string;
+  deliveryUpdatedAt?: string;
+  recipientPhone?: string;
+}
+
 export interface SocialScheduledPost {
   id: string;
   platforms: SocialPlatformId[];
@@ -3340,17 +3360,7 @@ export interface SocialScheduledPost {
   status: SocialPostStatus;
   scheduledFor?: string;
   publishedAt?: string;
-  deliveryResults?: Partial<
-    Record<
-      SocialPlatformId,
-      {
-        ok: boolean;
-        externalPostId?: string;
-        error?: string;
-        at: string;
-      }
-    >
-  >;
+  deliveryResults?: Partial<Record<SocialPlatformId, SocialDeliveryResult>>;
   createdAt: string;
   updatedAt: string;
 }
