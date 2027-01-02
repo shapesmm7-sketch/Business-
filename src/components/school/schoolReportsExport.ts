@@ -113,8 +113,9 @@ function renderReportCardPage(
   doc.text(`Academic Year: ${academicYear || '—'}`, pageW - 17, y, { align: 'right' });
   y += 5.4;
   doc.text(`Learner ID: ${row.student.codeOrRef || '—'}`, 17, y);
+  const safeTotalRanked = Math.max(totalRanked, row.position || 0);
   doc.text(
-    `Class Position: ${row.position ? `${row.position} of ${totalRanked}` : '—'}`,
+    `Class Position: ${row.position ? `${row.position} of ${safeTotalRanked}` : '—'}`,
     pageW - 17,
     y,
     { align: 'right' }
@@ -128,7 +129,8 @@ function renderReportCardPage(
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
   const examCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
   const showExamCols = examCols.length >= 2;
-  const grandTotals = showExamCols ? computeReportGrandTotals(scoredSubjects, examCols) : null;
+  const grandTotalsRaw = showExamCols ? computeReportGrandTotals(scoredSubjects, examCols) : null;
+  const grandTotals = grandTotalsRaw && grandTotalsRaw.maxTotal > 0 ? grandTotalsRaw : null;
   const anyLinkedAssess = !showExamCols && scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
   const anyHasTopic03 = isCbc && scoredSubjects.some((sr) => sr.topicScore03Avg !== null);
 
@@ -137,7 +139,7 @@ function renderReportCardPage(
   const tableW = tableRight - tableLeft;
 
   const examFontSize = examCols.length >= 5 ? 6.8 : examCols.length >= 4 ? 7.2 : showExamCols ? 7.6 : 8.8;
-  const remarkMinW = isCbc ? 34 : isNursery ? 32 : 24;
+  const remarkMinW = isCbc ? 38 : isNursery ? 32 : 24;
   const totalW = showExamCols ? 14 : 0;
   const finalW = showExamCols ? 13 : 20;
   const gradeW = isNursery ? 0 : 11;
@@ -358,7 +360,11 @@ function renderReportCardPage(
   y += 10.5;
 
   // Separate section: Assessment Breakdown (A–E/CBC scales or when user added custom assessments)
-  const selectedAssessList = filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale);
+  const selectedAssessList = filterAssessmentsForReportBreakdown(
+    reportCardAssessments,
+    row.scale,
+    examColumnsAssessments ?? reportCardAssessments
+  );
   const groupedPeriods = groupReportCardAssessments(selectedAssessList);
   const periodsWithMarks = groupedPeriods
     .map((group) => ({
@@ -369,7 +375,7 @@ function renderReportCardPage(
           rows: cat.assessments.flatMap((assess) =>
             row.subjectResults
               .map((sr) => ({ sr, assess, cell: sr.byAssessment[assess.id] }))
-              .filter((x) => Boolean(x.cell))
+              .filter((x) => Boolean(x.cell) && Number.isFinite(x.cell?.rawScore))
           ),
         }))
         .filter((cat) => cat.rows.length > 0),
@@ -724,6 +730,7 @@ export async function downloadReportCardsPdf(params: {
   filenameSuffix: string;
   reportCardAssessments?: CustomAssessment[];
   examColumnsAssessments?: CustomAssessment[];
+  totalRanked?: number;
 }): Promise<SaveFileResult> {
   const {
     rows,
@@ -734,9 +741,16 @@ export async function downloadReportCardsPdf(params: {
     filenameSuffix,
     reportCardAssessments,
     examColumnsAssessments,
+    totalRanked: explicitTotalRanked,
   } = params;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
-  const totalRanked = rows.filter((r) => r.position > 0).length;
+  const maxPos = Math.max(0, ...rows.map((r) => r.position || 0));
+  const totalRanked = Math.max(
+    explicitTotalRanked && explicitTotalRanked > 0
+      ? explicitTotalRanked
+      : rows.filter((r) => r.position > 0).length,
+    maxPos
+  );
   rows.forEach((row, idx) => {
     if (idx > 0) doc.addPage();
     renderReportCardPage(
@@ -1081,7 +1095,11 @@ export async function downloadReportCardsExcel(params: {
 
   for (const row of rows) {
     const groupedSelected = groupReportCardAssessments(
-      filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale)
+      filterAssessmentsForReportBreakdown(
+        reportCardAssessments,
+        row.scale,
+        examColumnsAssessments ?? reportCardAssessments
+      )
     );
     const usesPts = scaleUsesPoints(row.scale);
     const isCbc = isCbcScale(row.scale);
@@ -1097,7 +1115,8 @@ export async function downloadReportCardsExcel(params: {
     };
     const examCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
     const scoredSubjs = row.subjectResults.filter((sr) => sr.finalPercent !== null);
-    const grandTotals = examCols.length >= 2 ? computeReportGrandTotals(scoredSubjs, examCols) : null;
+    const grandTotalsRaw = examCols.length >= 2 ? computeReportGrandTotals(scoredSubjs, examCols) : null;
+    const grandTotals = grandTotalsRaw && grandTotalsRaw.maxTotal > 0 ? grandTotalsRaw : null;
     for (const sr of scoredSubjs) {
       if (examCols.length >= 2) {
         for (const col of examCols) {
@@ -1334,8 +1353,9 @@ export function buildReportCardEscPosBytes(params: {
   pushText(padTwoCols(`Learner: ${row.student.title}`, '', width).trimEnd());
   if (row.student.subtitle) pushText(toAsciiPrinterText(`Class: ${row.student.subtitle}`));
   if (row.student.codeOrRef) pushText(toAsciiPrinterText(`ID: ${row.student.codeOrRef}`));
+  const safeThermalTotalRanked = Math.max(totalRanked, row.position || 0);
   pushText(
-    toAsciiPrinterText(`Position: ${row.position ? `${row.position} of ${totalRanked}` : '-'}`)
+    toAsciiPrinterText(`Position: ${row.position ? `${row.position} of ${safeThermalTotalRanked}` : '-'}`)
   );
   if (row.comment?.attendanceDays) {
     pushText(toAsciiPrinterText(`Attendance: ${row.comment.attendanceDays}`));
@@ -1414,12 +1434,16 @@ export function buildReportCardEscPosBytes(params: {
   boldOff();
 
   // Selected individual assessments (A–E/CBC scales or when user added custom assessments)
-  const selectedAssessList = filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale);
+  const selectedAssessList = filterAssessmentsForReportBreakdown(
+    reportCardAssessments,
+    row.scale,
+    examColumnsAssessments ?? reportCardAssessments
+  );
   const assessLines: Array<{ subject: string; name: string; result: string; extra?: string }> = [];
   for (const a of selectedAssessList) {
     for (const sr of row.subjectResults) {
       const cell = sr.byAssessment[a.id];
-      if (!cell) continue;
+      if (!cell || !Number.isFinite(cell.rawScore)) continue;
       const is03 = isCbc && (a.scoringMode === 'ncdc_0_3' || a.maxMarks === 3);
       const ncdc = is03 ? resolveNcdcIdentifier(cell.rawScore) : null;
       const band = resolveGrade(cell.percent, row.scale.bands);
@@ -1500,7 +1524,8 @@ export function buildReportCardPrintableHtml(params: {
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
   const examCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
   const showExamCols = examCols.length >= 2;
-  const grandTotals = showExamCols ? computeReportGrandTotals(scoredSubjects, examCols) : null;
+  const grandTotalsRaw = showExamCols ? computeReportGrandTotals(scoredSubjects, examCols) : null;
+  const grandTotals = grandTotalsRaw && grandTotalsRaw.maxTotal > 0 ? grandTotalsRaw : null;
   const anyLinkedAssess = !showExamCols && scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
   const anyHasTopic03 = isCbc && scoredSubjects.some((sr) => sr.topicScore03Avg !== null);
   const contactLine = [business.address, business.phone, business.email].filter(Boolean).join(' · ');
@@ -1554,7 +1579,11 @@ export function buildReportCardPrintableHtml(params: {
     })
     .join('');
 
-  const selectedAssessList = filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale);
+  const selectedAssessList = filterAssessmentsForReportBreakdown(
+    reportCardAssessments,
+    row.scale,
+    examColumnsAssessments ?? reportCardAssessments
+  );
   const groupedSelected = groupReportCardAssessments(selectedAssessList)
     .map((period) => ({
       ...period,
@@ -1564,7 +1593,7 @@ export function buildReportCardPrintableHtml(params: {
           items: cat.assessments.flatMap((assess) =>
             row.subjectResults
               .map((sr) => ({ sr, assess, cell: sr.byAssessment[assess.id] }))
-              .filter((x) => Boolean(x.cell))
+              .filter((x) => Boolean(x.cell) && Number.isFinite(x.cell?.rawScore))
           ),
         }))
         .filter((cat) => cat.items.length > 0),
@@ -1763,7 +1792,7 @@ export function buildReportCardPrintableHtml(params: {
       <div class="right"><strong>Academic Year:</strong> ${escapeHtml(academicYear || '—')}</div>
       <div><strong>Learner ID:</strong> ${escapeHtml(row.student.codeOrRef || '—')}</div>
       <div class="right"><strong>Class Position:</strong> ${escapeHtml(
-        row.position ? `${row.position} of ${totalRanked}` : '—'
+        row.position ? `${row.position} of ${Math.max(totalRanked, row.position)}` : '—'
       )}</div>
       ${
         row.comment?.attendanceDays

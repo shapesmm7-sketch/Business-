@@ -466,11 +466,16 @@ export function resolveGrade(score: number, bands: GradeBand[]): GradeBand {
   if (!Array.isArray(bands) || bands.length === 0) {
     return { grade: '-', minScore: 0, maxScore: 100, points: 0, remark: '' };
   }
-  const rounded = Math.round(score);
-  const found = bands.find((b) => rounded >= b.minScore && rounded <= b.maxScore);
-  if (found) return found;
+  const normalized = Math.round(Number(score || 0) * 1000) / 1000;
+  const exact = bands.find((b) => normalized >= b.minScore && normalized <= b.maxScore);
+  if (exact) return exact;
+  // For decimal scores falling between integer band bounds (e.g., 59.7 between 50–59 and 60–69),
+  // place them in the lower band rather than rounding up to the next grade.
+  const floored = Math.floor(normalized);
+  const byFloor = bands.find((b) => floored >= b.minScore && floored <= b.maxScore);
+  if (byFloor) return byFloor;
   const sorted = [...bands].sort((a, b) => b.minScore - a.minScore);
-  if (rounded >= sorted[0].minScore) return sorted[0];
+  if (normalized >= sorted[0].minScore) return sorted[0];
   return sorted[sorted.length - 1];
 }
 
@@ -910,18 +915,22 @@ export function computeMarkScorePercent(entry: SectorRecord, fallbackMaxMarks = 
   maxMarks: number;
   percent: number;
 } {
-  const maxMarks = Math.max(1, Number(entry.schoolMeta?.maxMarks || fallbackMaxMarks || 100));
-  const rawScore =
-    entry.schoolMeta?.rawScore !== undefined && Number.isFinite(Number(entry.schoolMeta.rawScore))
-      ? Number(entry.schoolMeta.rawScore)
-      : Number(entry.amount || 0);
+  const rawMeta = entry.schoolMeta?.maxMarks;
+  const maxParsed = Number(rawMeta ?? fallbackMaxMarks ?? 100);
+  const maxMarks = Number.isFinite(maxParsed) && maxParsed > 0 ? maxParsed : 100;
+  const hasMetaRaw =
+    entry.schoolMeta?.rawScore !== undefined &&
+    entry.schoolMeta?.rawScore !== null &&
+    String(entry.schoolMeta.rawScore).trim() !== '' &&
+    Number.isFinite(Number(entry.schoolMeta.rawScore));
+  const rawScore = hasMetaRaw ? Number(entry.schoolMeta!.rawScore) : Number(entry.amount);
+  const safeRaw = Number.isFinite(rawScore) ? rawScore : 0;
   // Legacy entries store percentage directly in `amount`
-  const percent =
-    entry.schoolMeta?.rawScore !== undefined
-      ? Math.min(100, Math.max(0, (rawScore / maxMarks) * 100))
-      : Math.min(100, Math.max(0, Number(entry.amount || 0)));
+  const percent = hasMetaRaw
+    ? Math.min(100, Math.max(0, (safeRaw / maxMarks) * 100))
+    : Math.min(100, Math.max(0, Number.isFinite(Number(entry.amount)) ? Number(entry.amount) : 0));
   return {
-    rawScore: Math.round(rawScore * 100) / 100,
+    rawScore: Math.round(safeRaw * 100) / 100,
     maxMarks,
     percent: Math.round(percent * 10) / 10,
   };
@@ -1185,7 +1194,25 @@ export function buildConsolidatedResults(params: {
           byAssessment[assess.id] = null;
           continue;
         }
+        const metaRaw = entry.schoolMeta?.rawScore;
+        const hasValidMetaRaw =
+          metaRaw !== undefined &&
+          metaRaw !== null &&
+          String(metaRaw).trim() !== '' &&
+          Number.isFinite(Number(metaRaw));
+        const hasValidAmount =
+          entry.amount !== undefined &&
+          entry.amount !== null &&
+          Number.isFinite(Number(entry.amount));
+        if (!hasValidMetaRaw && !hasValidAmount) {
+          byAssessment[assess.id] = null;
+          continue;
+        }
         const { rawScore, maxMarks, percent } = computeMarkScorePercent(entry, assess.maxMarks);
+        if (!Number.isFinite(rawScore) || !Number.isFinite(percent)) {
+          byAssessment[assess.id] = null;
+          continue;
+        }
         const included = assess.includeInFinal && !assess.isDiagnostic;
         const w = included ? Number(assess.contributionPercent || 0) : 0;
         if (included && w > 0) anyHasWeight = true;
@@ -1409,11 +1436,25 @@ export interface GroupedReportCardAssessments {
  */
 export function filterAssessmentsForReportBreakdown(
   assessments: CustomAssessment[] | undefined,
-  scale?: Partial<GradingScaleConfig> | null
+  scale?: Partial<GradingScaleConfig> | null,
+  calculatedAssessments?: CustomAssessment[]
 ): CustomAssessment[] {
+  const cbc = isCbcScale(scale);
+  if (cbc && calculatedAssessments && calculatedAssessments.length > 0) {
+    const mergedMap = new Map<string, CustomAssessment>();
+    for (const a of assessments || []) {
+      if (a.includeInReportCard) mergedMap.set(a.id, a);
+    }
+    for (const a of calculatedAssessments) {
+      if ((a.includeInReportCard || (a.includeInFinal && !a.isDiagnostic)) && !mergedMap.has(a.id)) {
+        mergedMap.set(a.id, a);
+      }
+    }
+    return Array.from(mergedMap.values());
+  }
   const enabled = (assessments || []).filter((a) => a.includeInReportCard);
   if (enabled.length === 0) return [];
-  if (isCbcScale(scale)) return enabled;
+  if (cbc) return enabled;
   return enabled.filter((a) => !a.isLegacyVirtual);
 }
 
@@ -1456,9 +1497,11 @@ export function computeSubjectExamTotals(
   let hasAny = false;
   for (const col of examCols) {
     const cell = sr.byAssessment[col.id];
-    if (!cell) continue;
-    total += Number(cell.rawScore || 0);
-    maxTotal += Number(cell.maxMarks || 100);
+    if (!cell || !cell.includedInFinal || cell.isDiagnostic) continue;
+    if (!Number.isFinite(cell.rawScore)) continue;
+    const max = Number.isFinite(Number(cell.maxMarks)) && Number(cell.maxMarks) > 0 ? Number(cell.maxMarks) : 100;
+    total += Number(cell.rawScore);
+    maxTotal += max;
     hasAny = true;
   }
   return {
@@ -1479,7 +1522,7 @@ export function computeReportGrandTotals(
   let maxTotal = 0;
   for (const sr of scoredSubjects) {
     const s = computeSubjectExamTotals(sr, examCols);
-    if (!s.hasAny) continue;
+    if (!s.hasAny || s.maxTotal <= 0) continue;
     total += s.total;
     maxTotal += s.maxTotal;
   }
@@ -1505,7 +1548,10 @@ export function getReportExamColumns(
     (a) => a.includeInReportCard || (a.includeInFinal && !a.isDiagnostic)
   );
   const withMarks = eligible.filter((a) =>
-    row.subjectResults.some((sr) => sr.finalPercent !== null && Boolean(sr.byAssessment[a.id]))
+    row.subjectResults.some((sr) => {
+      const cell = sr.byAssessment[a.id];
+      return sr.finalPercent !== null && Boolean(cell) && Number.isFinite(cell?.rawScore);
+    })
   );
   if (withMarks.length < 2) return [];
   return withMarks;

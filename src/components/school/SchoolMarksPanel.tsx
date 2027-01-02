@@ -1954,6 +1954,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             filenameSuffix: selectedClassLabel,
             reportCardAssessments: filteredReportCardAssessments,
             examColumnsAssessments: filteredReportAssessments,
+            totalRanked: totalRankedStudents,
           })
         : await downloadReportCardsExcel({
             rows: targetRows,
@@ -4924,10 +4925,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           ? getReportExamColumns(reportRow, filteredReportAssessments)
           : [];
         const reportShowExamCols = reportExamCols.length >= 2;
-        const reportGrandTotals =
+        const reportGrandTotalsRaw =
           reportRow && reportShowExamCols
             ? computeReportGrandTotals(reportScoredSubjects, reportExamCols)
             : null;
+        const reportGrandTotals =
+          reportGrandTotalsRaw && reportGrandTotalsRaw.maxTotal > 0 ? reportGrandTotalsRaw : null;
         const reportAnyLinkedAssess =
           !reportShowExamCols && reportScoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
         const reportAnyTopic03 =
@@ -4977,7 +4980,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     <div><span className="text-slate-400">ID:</span> <strong>{reportRow.student.codeOrRef || '—'}</strong></div>
                     <div className="text-right">
                       <span className="text-slate-400">Position:</span>{' '}
-                      <strong>{reportRow.position ? `${reportRow.position} of ${totalRankedStudents}` : '—'}</strong>
+                      <strong>
+                        {reportRow.position
+                          ? `${reportRow.position} of ${Math.max(totalRankedStudents, reportRow.position)}`
+                          : '—'}
+                      </strong>
                     </div>
                     {reportRow.comment?.attendanceDays && (
                       <div className="col-span-2">
@@ -5135,7 +5142,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   {/* Separate section: Assessment Breakdown (A–E/CBC scales or when user added custom assessments) */}
                   {(() => {
                     const groupedSelected = groupReportCardAssessments(
-                      filterAssessmentsForReportBreakdown(filteredReportCardAssessments, reportRow.scale)
+                      filterAssessmentsForReportBreakdown(
+                        filteredReportCardAssessments,
+                        reportRow.scale,
+                        filteredReportAssessments
+                      )
                     )
                       .map((period) => ({
                         ...period,
@@ -5145,7 +5156,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                             items: cat.assessments.flatMap((assess) =>
                               reportRow.subjectResults
                                 .map((sr) => ({ sr, assess, cell: sr.byAssessment[assess.id] }))
-                                .filter((x) => Boolean(x.cell))
+                                .filter((x) => Boolean(x.cell) && Number.isFinite(x.cell?.rawScore))
                             ),
                           }))
                           .filter((cat) => cat.items.length > 0),
@@ -5395,6 +5406,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     filenameSuffix: reportRow.student.title,
                     reportCardAssessments: filteredReportCardAssessments,
                     examColumnsAssessments: filteredReportAssessments,
+                    totalRanked: totalRankedStudents,
                   });
                   showToast(res.success ? 'Report card PDF saved!' : res.message || 'Could not save PDF.');
                 }}
