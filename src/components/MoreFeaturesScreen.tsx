@@ -29,7 +29,6 @@ import {
   Trophy,
   Truck,
   Users,
-  UtensilsCrossed,
   Wallet,
   Warehouse,
 } from 'lucide-react';
@@ -42,7 +41,6 @@ import { MoreFeaturesManagementPanel } from './MoreFeaturesManagementPanel';
 import { SchoolLibraryPanel } from './school/SchoolLibraryPanel';
 import { SchoolTransportPanel } from './school/SchoolTransportPanel';
 import { SchoolBoardingPanel } from './school/SchoolBoardingPanel';
-import { SchoolMealsPanel } from './school/SchoolMealsPanel';
 import { SchoolUniformsPanel } from './school/SchoolUniformsPanel';
 import { SchoolMarksPanel } from './school/SchoolMarksPanel';
 import { SchoolHealthPanel } from './school/health/SchoolHealthPanel';
@@ -291,14 +289,6 @@ const SCHOOL_FEATURE_CARDS: FeatureCardItem[] = [
     accentText: 'text-cyan-700 dark:text-cyan-400',
   },
   {
-    key: 'school_meals',
-    title: 'Meals',
-    subtitle: 'Meal plans, menus, food supplies & budgets',
-    icon: UtensilsCrossed,
-    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
-    accentText: 'text-[#0E6A33] dark:text-emerald-400',
-  },
-  {
     key: 'school_uniforms',
     title: 'Uniforms',
     subtitle: 'Sizes, colors, stock, sales & balances',
@@ -483,7 +473,6 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const libBooksCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.LIB_BOOKS).length : 0;
     const trRoutesCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.TR_ROUTES).length : 0;
     const bdDormsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.BD_DORMS).length : 0;
-    const mlPlansCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.ML_PLANS).length : 0;
     const ufItemsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.UF_ITEMS).length : 0;
     const mkEntriesCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.MK_ENTRIES).length : 0;
     const hlVisitsCount = isSchoolMode ? getSchoolRecords(SCHOOL_SECTION_KEYS.HL_VISITS).length : 0;
@@ -515,7 +504,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
       school_library: `${libBooksCount} book${libBooksCount === 1 ? '' : 's'}`,
       school_transport: `${trRoutesCount} route${trRoutesCount === 1 ? '' : 's'}`,
       school_boarding: `${bdDormsCount} dorm${bdDormsCount === 1 ? '' : 's'}`,
-      school_meals: `${mlPlansCount} plan${mlPlansCount === 1 ? '' : 's'}`,
+      school_meals: '',
       school_uniforms: `${ufItemsCount} item${ufItemsCount === 1 ? '' : 's'}`,
       school_marks: `${mkEntriesCount} mark${mkEntriesCount === 1 ? '' : 's'}`,
       school_exams: `${exPapersCount} paper${exPapersCount === 1 ? '' : 's'}`,
@@ -549,7 +538,7 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
     const schoolSection: FeatureCategorySection = {
       id: 'school-management',
       title: 'School Management',
-      subtitle: 'Library, transport, boarding, meals, uniforms, marks, exams, sports, trips & terms',
+      subtitle: 'Library, transport, boarding, uniforms, marks, exams, sports, trips & terms',
       icon: GraduationCap,
       accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
       accentText: 'text-[#0E6A33] dark:text-emerald-400',
@@ -890,15 +879,6 @@ export const MoreFeaturesScreen: React.FC<MoreFeaturesScreenProps> = ({
 
       {isSchoolMode && activeFeature === 'school_boarding' && (
         <SchoolBoardingPanel
-          currency={currency}
-          adminPerms={adminPerms}
-          onDataChanged={handleMoreFeatureDataChanged}
-          showToast={showToast}
-        />
-      )}
-
-      {isSchoolMode && activeFeature === 'school_meals' && (
-        <SchoolMealsPanel
           currency={currency}
           adminPerms={adminPerms}
           onDataChanged={handleMoreFeatureDataChanged}

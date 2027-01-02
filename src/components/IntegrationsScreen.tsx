@@ -27,6 +27,7 @@ import {
   Send,
   Share2,
   ShieldCheck,
+  Store,
   Trash2,
   Unplug,
   Upload,
@@ -211,6 +212,69 @@ async function prepareImageForSocialUpload(file: File): Promise<File> {
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
+}
+
+async function convertSocialImageToGbpDataUrl(src: string): Promise<string | null> {
+  const cleanSrc = String(src || '').trim();
+  if (!cleanSrc || typeof window === 'undefined' || typeof document === 'undefined') return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    if (/^https?:\/\//i.test(cleanSrc)) {
+      img.crossOrigin = 'anonymous';
+    }
+    const timer = window.setTimeout(() => resolve(null), 10000);
+    img.onload = () => {
+      window.clearTimeout(timer);
+      try {
+        const maxDim = 1280;
+        const minDim = 320;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        if (w > maxDim || h > maxDim) {
+          const r = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * r));
+          h = Math.max(1, Math.round(h * r));
+        }
+        if (Math.min(w, h) < minDim) {
+          const ur = minDim / Math.min(w, h);
+          w = Math.min(maxDim, Math.round(w * ur));
+          h = Math.min(maxDim, Math.round(h * ur));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, w, h);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, w, h);
+
+        let du = canvas.toDataURL('image/jpeg', 0.9);
+        const b64Len = du.includes(',') ? du.split(',')[1].length : du.length;
+        if (b64Len < 16000) {
+          du = canvas.toDataURL('image/png');
+        }
+        resolve(du);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      window.clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = cleanSrc;
+  });
 }
 
 interface IntegrationsScreenProps {
@@ -434,6 +498,14 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
   const [gmailPostGroup, setGmailPostGroup] = useState<string>('General');
   const [gmailPostCustomEmails, setGmailPostCustomEmails] = useState<string>('');
   const [gmailPostSubject, setGmailPostSubject] = useState<string>('');
+  const [sendPostToGbp, setSendPostToGbp] = useState<boolean>(false);
+  const [gbpSelectedLocationName, setGbpSelectedLocationName] = useState<string>('');
+  const [gbpCtaType, setGbpCtaType] = useState<'NONE' | 'LEARN_MORE' | 'ORDER' | 'SHOP' | 'BOOK' | 'CALL'>('NONE');
+  const [gbpCtaUrl, setGbpCtaUrl] = useState<string>('');
+  const [gbpFetchedLocations, setGbpFetchedLocations] = useState<
+    Array<{ accountName: string; name: string; title: string }>
+  >([]);
+  const [isLoadingGbpLocations, setIsLoadingGbpLocations] = useState<boolean>(false);
 
   // TikTok Content Sharing Guidelines state (UX compliance for Direct Post audit)
   const [ttCreatorInfo, setTtCreatorInfo] = useState<TikTokCreatorInfo | null>(null);
@@ -605,6 +677,63 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     () => googleConnections.find((c) => c.serviceId === 'gmail-api' && c.connected),
     [googleConnections]
   );
+  const gbpConn = useMemo(
+    () => googleConnections.find((c) => c.serviceId === 'google-business-profile' && c.connected),
+    [googleConnections]
+  );
+  const gbpLocations = useMemo(() => {
+    const raw = Array.isArray(gbpConn?.lastSummary?.locations)
+      ? gbpConn.lastSummary.locations
+      : [];
+    const source = raw.length > 0 ? raw : gbpFetchedLocations;
+    return source
+      .filter((loc: any) => loc?.accountName && loc?.name)
+      .map((loc: any) => ({
+        accountName: String(loc.accountName),
+        name: String(loc.name),
+        title: String(loc.title || loc.name || 'Google Business Location'),
+      }));
+  }, [gbpConn, gbpFetchedLocations]);
+  const selectedGbpLocation = useMemo(
+    () =>
+      gbpLocations.find((l) => l.name === gbpSelectedLocationName) ||
+      gbpLocations[0] ||
+      null,
+    [gbpLocations, gbpSelectedLocationName]
+  );
+
+  const loadGbpComposerLocations = async (): Promise<
+    Array<{ accountName: string; name: string; title: string }>
+  > => {
+    if (!gbpConn) return [];
+    setIsLoadingGbpLocations(true);
+    try {
+      const res = await IntegrationsService.runGoogleAction(
+        'google-business-profile',
+        'locations'
+      );
+      const locs = Array.isArray(res.result?.locations)
+        ? res.result.locations
+            .filter((loc: any) => loc?.accountName && loc?.name)
+            .map((loc: any) => ({
+              accountName: String(loc.accountName),
+              name: String(loc.name),
+              title: String(loc.title || loc.name || 'Google Business Location'),
+            }))
+        : [];
+      if (locs.length > 0) {
+        setGbpFetchedLocations(locs);
+        setGbpSelectedLocationName((prev) =>
+          prev && locs.some((l) => l.name === prev) ? prev : locs[0].name
+        );
+      }
+      return locs;
+    } catch {
+      return [];
+    } finally {
+      setIsLoadingGbpLocations(false);
+    }
+  };
   const gmailContacts = useMemo(
     () => (sendPostToGmail ? GmailMarketingService.loadContacts() : []),
     [sendPostToGmail, activeSection, socialTab]
@@ -1039,6 +1168,9 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
     if (prod.image && /^https:\/\//i.test(prod.image)) {
       setPostMediaUrl(prod.image);
     }
+    if (gbpCtaType !== 'NONE' && gbpCtaType !== 'CALL' && !gbpCtaUrl.trim()) {
+      setGbpCtaUrl(shopUrl);
+    }
   };
 
   const handleSelectPostMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1172,6 +1304,71 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         reloadLocalIntegrations();
       }
 
+      let gbpOk = true;
+      let gbpErr = '';
+      let gbpSummary = '';
+      if (sendPostToGbp && postMode === 'publish') {
+        setPublishProgressText('Publishing to Google Business Profile...');
+        let targetGbpLoc = selectedGbpLocation;
+        if (!targetGbpLoc) {
+          const loaded = await loadGbpComposerLocations();
+          targetGbpLoc = loaded[0] || null;
+        }
+        if (!targetGbpLoc) {
+          gbpOk = false;
+          gbpErr =
+            'No Google Business Profile location found. Open Google Services → Google Business Profile to link or create a location first.';
+          gbpSummary = ` Google Business Profile failed: ${gbpErr}`;
+        } else {
+          let gbpImageDataUrl: string | undefined;
+          let gbpMediaUrl: string | undefined;
+          if (!isSelectedMediaVideo) {
+            const imgSrc = postMediaPreviewUrl || resolvedMediaUrl || '';
+            if (imgSrc) {
+              const converted = await convertSocialImageToGbpDataUrl(imgSrc);
+              if (converted) {
+                gbpImageDataUrl = converted;
+              } else if (resolvedMediaUrl && !/\.webp(?:[?#]|$)/i.test(resolvedMediaUrl)) {
+                gbpMediaUrl = resolvedMediaUrl;
+              }
+            }
+          }
+          const gbpRes = await IntegrationsService.runGoogleAction(
+            'google-business-profile',
+            'create_post',
+            {
+              accountName: targetGbpLoc.accountName,
+              locationName: targetGbpLoc.name,
+              topicType: 'STANDARD',
+              summary: postContent.trim().slice(0, 1500),
+              ...(gbpImageDataUrl
+                ? { imageDataUrl: gbpImageDataUrl }
+                : gbpMediaUrl
+                ? { mediaUrl: gbpMediaUrl }
+                : {}),
+              ...(gbpCtaType !== 'NONE'
+                ? {
+                    ctaType: gbpCtaType,
+                    ...(gbpCtaType !== 'CALL' && gbpCtaUrl.trim()
+                      ? { ctaUrl: gbpCtaUrl.trim() }
+                      : {}),
+                  }
+                : {}),
+            }
+          );
+          if (gbpRes.ok) {
+            gbpOk = true;
+            gbpSummary = ` Published to Google Business Profile (${targetGbpLoc.title}).`;
+          } else {
+            gbpOk = false;
+            gbpErr = gbpRes.error || 'Could not publish to Google Business Profile.';
+            gbpSummary = ` Google Business Profile failed: ${gbpErr}`;
+          }
+        }
+      }
+
+      let gmailOk = true;
+      let gmailErr = '';
       let gmailSummary = '';
       if (alsoSendGmail && postMode === 'publish' && resolvedPostEmailRecipients.length > 0) {
         setPublishProgressText(`Sending post via Gmail (0/${resolvedPostEmailRecipients.length})...`);
@@ -1194,13 +1391,26 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           onProgress: (sent, total) =>
             setPublishProgressText(`Sending post via Gmail (${sent}/${total})...`),
         });
+        gmailOk = gRes.ok;
+        gmailErr = gRes.error || 'Could not email post via Gmail.';
         gmailSummary = gRes.ok
           ? ` Sent email to ${gRes.sentCount}/${resolvedPostEmailRecipients.length} recipient${resolvedPostEmailRecipients.length === 1 ? '' : 's'}.`
           : ` Gmail failed: ${gRes.error || 'unknown error'}.`;
-        if (selectedPlatforms.length === 0 && !gRes.ok) {
-          showBanner('error', gRes.error || 'Could not email post via Gmail.');
-          return;
-        }
+      }
+
+      const noSocialOnlyGbpOrGmail = selectedPlatforms.length === 0;
+      const onlyNonSocialFailed =
+        noSocialOnlyGbpOrGmail &&
+        !(sendPostToGbp && postMode === 'publish' && gbpOk) &&
+        !(alsoSendGmail && postMode === 'publish' && gmailOk);
+
+      if (onlyNonSocialFailed) {
+        showBanner(
+          'error',
+          (sendPostToGbp && !gbpOk ? gbpErr : gmailErr || 'Could not publish post.') +
+            (sendPostToGbp && alsoSendGmail && !gbpOk && !gmailOk ? gmailSummary : '')
+        );
+        return;
       }
 
       if (socialOk) {
@@ -1210,6 +1420,8 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         handleClearPostMediaFile();
         setSelectedProductId('');
         setGmailPostSubject('');
+        setGbpCtaType('NONE');
+        setGbpCtaUrl('');
         setTtTitle('');
         setTtPrivacy('');
         setTtAllowComment(false);
@@ -1230,15 +1442,21 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           : includesWaPublish
           ? 'Post published to selected channels. WhatsApp is accepted and waiting for delivery confirmation in Queue.'
           : 'Post published to selected channels.';
+        const nonSocialHeadline =
+          sendPostToGbp && postMode === 'publish' && gbpOk && !(alsoSendGmail && gmailOk)
+            ? gbpSummary.trim()
+            : alsoSendGmail && gmailOk && !(sendPostToGbp && gbpOk)
+            ? `Post sent via Gmail!${gbpSummary}`
+            : `Post published!${gbpSummary}`;
         showBanner(
           'success',
           (selectedPlatforms.length > 0
-            ? postMode === 'schedule'
-              ? 'Post scheduled! Briivu will auto-publish at the selected time.'
-              : postMode === 'draft'
-              ? 'Post saved to drafts.'
-              : waNote + ttProcessingNote
-            : 'Post sent via Gmail!') + gmailSummary
+            ? (postMode === 'schedule'
+                ? 'Post scheduled! Briivu will auto-publish at the selected time.'
+                : postMode === 'draft'
+                ? 'Post saved to drafts.'
+                : waNote + ttProcessingNote + gbpSummary)
+            : nonSocialHeadline) + gmailSummary
         );
         if (includesWaPublish) {
           startWhatsAppStatusPolling();
@@ -1250,7 +1468,7 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
           void handleLoadBlueskyPosts();
         }
       } else {
-        showBanner('error', (socialErr || 'Could not publish or schedule post.') + gmailSummary);
+        showBanner('error', (socialErr || 'Could not publish or schedule post.') + gbpSummary + gmailSummary);
       }
     } catch (err: any) {
       showBanner('error', String(err?.message || 'Unexpected error while publishing post.'));
@@ -1262,9 +1480,26 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
 
   const handleSubmitSocialPost = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedPlatforms.length === 0 && !sendPostToGmail) {
-      showBanner('error', 'Select at least one social media channel or Gmail to post to.');
+    if (selectedPlatforms.length === 0 && !sendPostToGmail && !sendPostToGbp) {
+      showBanner('error', 'Select at least one social media channel, Google Business Profile, or Gmail to post to.');
       return;
+    }
+    if (sendPostToGbp && postMode !== 'publish' && selectedPlatforms.length === 0 && !sendPostToGmail) {
+      showBanner(
+        'info',
+        'Google Business Profile posts publish immediately. Switch to "Publish Now" to post to Google Business Profile.'
+      );
+      return;
+    }
+    if (sendPostToGbp && postMode === 'publish') {
+      if (!gbpConn) {
+        showBanner('error', 'Connect Google Business Profile under Google Services before posting.');
+        return;
+      }
+      if (gbpCtaType !== 'NONE' && gbpCtaType !== 'CALL' && !gbpCtaUrl.trim()) {
+        showBanner('error', 'Enter a button URL for your Google Business Profile action button (or set Button to None).');
+        return;
+      }
     }
     if (isTikTokSelected && postMode === 'publish' && ttCannotSubmitReason) {
       showBanner('error', ttCannotSubmitReason);
@@ -1279,11 +1514,15 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
         showBanner('error', 'Add or select at least one email recipient for Gmail.');
         return;
       }
+      const targetNames = [
+        ...selectedPlatforms,
+        ...(sendPostToGbp ? ['Google Business Profile'] : []),
+      ];
       setPendingConfirm({
         title: `Email post to ${resolvedPostEmailRecipients.length} recipient${resolvedPostEmailRecipients.length === 1 ? '' : 's'}?`,
         message:
-          selectedPlatforms.length > 0
-            ? `This will publish to ${selectedPlatforms.join(', ')} AND send this post to ${resolvedPostEmailRecipients.length} email address(es) via Gmail (${gmailConn.accountEmail || 'Gmail'}).`
+          targetNames.length > 0
+            ? `This will publish to ${targetNames.join(', ')} AND send this post to ${resolvedPostEmailRecipients.length} email address(es) via Gmail (${gmailConn.accountEmail || 'Gmail'}).`
             : `This will send this post to ${resolvedPostEmailRecipients.length} email address(es) via Gmail (${gmailConn.accountEmail || 'Gmail'}).`,
         confirmLabel: 'Confirm & Publish',
         onConfirm: () => executePublishSocialPost(true),
@@ -2109,6 +2348,39 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     <span>Gmail (Email)</span>
                     {!gmailConn && <span className="text-[10px] opacity-75">(not linked)</span>}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!gbpConn) {
+                        setActiveSection('google');
+                        showBanner(
+                          'info',
+                          'Connect Google Business Profile under Google Services to publish posts.'
+                        );
+                        return;
+                      }
+                      setSendPostToGbp((prev) => {
+                        const next = !prev;
+                        if (next && gbpLocations.length === 0) {
+                          void loadGbpComposerLocations();
+                        }
+                        return next;
+                      });
+                    }}
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                      sendPostToGbp
+                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                        : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {sendPostToGbp ? (
+                      <Check className="w-3.5 h-3.5" />
+                    ) : (
+                      <Store className="w-3.5 h-3.5 text-emerald-600" />
+                    )}
+                    <span>Google Business Profile</span>
+                    {!gbpConn && <span className="text-[10px] opacity-75">(not linked)</span>}
+                  </button>
                 </div>
               </div>
 
@@ -2677,6 +2949,115 @@ export const IntegrationsScreen: React.FC<IntegrationsScreenProps> = ({
                     }
                     className="w-full px-3 py-2 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                   />
+                </div>
+              )}
+
+              {sendPostToGbp && (
+                <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-900 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                      <Store className="w-3.5 h-3.5" />
+                      <span>Google Business Profile Post</span>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {selectedGbpLocation && (
+                        <span className="text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300">
+                          {selectedGbpLocation.title}
+                        </span>
+                      )}
+                      {gbpLocations.length === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void loadGbpComposerLocations()}
+                          disabled={isLoadingGbpLocations}
+                          className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 underline flex items-center gap-1"
+                        >
+                          {isLoadingGbpLocations ? (
+                            <>
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              <span>Loading locations...</span>
+                            </>
+                          ) : (
+                            <span>Refresh Locations</span>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {gbpLocations.length > 1 && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 mb-1">
+                        Business Location
+                      </label>
+                      <select
+                        value={selectedGbpLocation?.name || ''}
+                        onChange={(e) => setGbpSelectedLocationName(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      >
+                        {gbpLocations.map((loc) => (
+                          <option key={loc.name} value={loc.name}>
+                            {loc.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {!isLoadingGbpLocations && gbpLocations.length === 0 && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      No Google Business location loaded yet. Click Refresh Locations or open Google Services → Google Business Profile to check your linked location.
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 mb-1">
+                        Action Button (Optional)
+                      </label>
+                      <select
+                        value={gbpCtaType}
+                        onChange={(e) =>
+                          setGbpCtaType(
+                            e.target.value as 'NONE' | 'LEARN_MORE' | 'ORDER' | 'SHOP' | 'BOOK' | 'CALL'
+                          )
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                      >
+                        <option value="NONE">No button</option>
+                        <option value="CALL">Call now</option>
+                        <option value="ORDER">Order online</option>
+                        <option value="SHOP">Buy / Shop</option>
+                        <option value="LEARN_MORE">Learn more</option>
+                        <option value="BOOK">Book</option>
+                      </select>
+                    </div>
+                    {gbpCtaType !== 'NONE' && gbpCtaType !== 'CALL' && (
+                      <div>
+                        <label className="block text-[11px] font-semibold text-emerald-900 dark:text-emerald-200 mb-1">
+                          Button Link URL
+                        </label>
+                        <input
+                          type="url"
+                          value={gbpCtaUrl}
+                          onChange={(e) => setGbpCtaUrl(e.target.value)}
+                          placeholder="https://briivu.com"
+                          className="w-full px-3 py-2 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {isSelectedMediaVideo && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      Google Business Profile updates only support text and JPG/PNG photos — your text update will publish without the video.
+                    </p>
+                  )}
+                  {postMode !== 'publish' && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      Google Business Profile publishes immediately on Publish Now and is skipped for scheduled or draft posts.
+                    </p>
+                  )}
                 </div>
               )}
 
