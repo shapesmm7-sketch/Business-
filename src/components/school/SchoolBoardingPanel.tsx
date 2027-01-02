@@ -79,7 +79,7 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
   const [dormGender, setDormGender] = useState('Mixed');
   const [dormWardenId, setDormWardenId] = useState('');
   const [dormWardenName, setDormWardenName] = useState('');
-  const [dormRoomsText, setDormRoomsText] = useState('Room 1:8, Room 2:8');
+  const [dormRoomsText, setDormRoomsText] = useState('');
   const [dormNotes, setDormNotes] = useState('');
 
   // Allocation modal
@@ -105,8 +105,10 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
 
   const parseRooms = (d: SectorRecord): DormRoom[] => {
     const raw = d.schoolMeta?.rooms;
-    if (Array.isArray(raw) && raw.length > 0) return raw;
-    return [{ id: 'r1', name: 'Main Hall', beds: Math.max(1, Number(d.quantity) || 10) }];
+    if (Array.isArray(raw)) {
+      return raw.filter((r) => r && r.name && Number(r.beds) > 0);
+    }
+    return [];
   };
 
   const occupiedByDorm = useMemo(() => {
@@ -153,7 +155,7 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
       const rooms = parseRooms(d);
       setDormRoomsText(rooms.map((r) => `${r.name}:${r.beds}`).join(', '));
     } else {
-      setDormRoomsText('Room 1:8, Room 2:8');
+      setDormRoomsText('');
     }
     setDormNotes(d?.notes || '');
     setDormOpen(true);
@@ -165,21 +167,25 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
       showToast('Enter dormitory name.');
       return;
     }
-    const rooms: DormRoom[] = dormRoomsText
+    const rawChunks = dormRoomsText
       .split(',')
       .map((chunk) => chunk.trim())
-      .filter(Boolean)
-      .map((chunk, idx) => {
-        const [namePart, bedsPart] = chunk.split(':');
-        return {
-          id: `rm-${idx + 1}`,
-          name: (namePart || `Room ${idx + 1}`).trim(),
-          beds: Math.max(1, Number((bedsPart || '1').trim()) || 1),
-        };
+      .filter(Boolean);
+    const rooms: DormRoom[] = [];
+    for (let idx = 0; idx < rawChunks.length; idx++) {
+      const chunk = rawChunks[idx];
+      const [namePart, bedsPart] = chunk.split(':');
+      const name = (namePart || '').trim();
+      const beds = Number((bedsPart || '').trim());
+      if (!name || !Number.isFinite(beds) || beds < 1) {
+        showToast('Use Name:Beds format for each room (e.g. Room 1:8, Room 2:10).');
+        return;
+      }
+      rooms.push({
+        id: `rm-${idx + 1}`,
+        name,
+        beds: Math.floor(beds),
       });
-    if (rooms.length === 0) {
-      showToast('Add at least one room (e.g. Room 1:8).');
-      return;
     }
     const totalBeds = rooms.reduce((sum, r) => sum + r.beds, 0);
 
@@ -233,6 +239,10 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
       return;
     }
     const rooms = parseRooms(dorm);
+    if (rooms.length === 0) {
+      showToast(`Add rooms and bed counts to "${dorm.title}" first before assigning beds.`);
+      return;
+    }
     const chosenRoom = rooms.find((r) => r.name === allocRoomName) || rooms[0];
     const roomOccupied = occupiedByRoom.get(`${dorm.id}::${chosenRoom.name}`) || 0;
     if (roomOccupied >= chosenRoom.beds) {
@@ -412,8 +422,8 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
                         <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{d.title}</h4>
                         <SchoolBadge label={d.category || 'Mixed'} tone="indigo" />
                         <SchoolBadge
-                          label={`${occ}/${totalBeds} occupied`}
-                          tone={occ >= totalBeds ? 'rose' : 'emerald'}
+                          label={totalBeds > 0 ? `${occ}/${totalBeds} occupied` : 'No rooms/beds set'}
+                          tone={totalBeds === 0 ? 'slate' : occ >= totalBeds ? 'rose' : 'emerald'}
                         />
                       </div>
                       {d.partyName && (
@@ -640,13 +650,13 @@ export const SchoolBoardingPanel: React.FC<SchoolModuleProps> = ({
             </div>
           </div>
           <div>
-            <label className={schoolLabelCls}>Rooms &amp; Beds (comma separated, e.g. Room 1:8, Room 2:10) *</label>
+            <label className={schoolLabelCls}>Rooms &amp; Beds (optional, e.g. Room 1:8, Room 2:10)</label>
             <input
               type="text"
               value={dormRoomsText}
               onChange={(e) => setDormRoomsText(e.target.value)}
+              placeholder="e.g. Room 1:8, Room 2:10"
               className={schoolInputCls}
-              required
             />
           </div>
           {staff.length > 0 && (
