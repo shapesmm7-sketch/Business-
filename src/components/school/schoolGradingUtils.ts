@@ -1423,21 +1423,77 @@ export function filterAssessmentsForReportBreakdown(
 export function shortExamColumnLabel(name: string): string {
   const clean = String(name || '').trim();
   const lower = clean.toLowerCase();
-  if (/^beginning\s+of\s+term$/.test(lower) || lower === 'bot') return 'BOT';
-  if (/^mid[\s-]*term$/.test(lower) || lower === 'mid') return 'Mid';
-  if (/^end\s+of\s+term$/.test(lower) || lower === 'eot') return 'EOT';
+  if (/^beginning\s+of\s+term$/.test(lower) || lower === 'bot') return 'Beginning';
+  if (/^mid[\s-]*term$/.test(lower) || lower === 'mid' || lower === 'midterm') return 'Midterm';
+  if (/^end\s+of\s+term$/.test(lower) || lower === 'eot') return 'End of Term';
   if (/^pre[\s-]*mock$/.test(lower)) return 'Pre-Mock';
   if (/^mock$/.test(lower)) return 'Mock';
   if (/^diagnostic$/.test(lower)) return 'Diag';
   if (/^class\s+work$/.test(lower)) return 'CW';
   if (/^home\s*work$/.test(lower)) return 'HW';
-  if (clean.length <= 10) return clean;
-  return `${clean.slice(0, 9)}…`;
+  if (clean.length <= 12) return clean;
+  return `${clean.slice(0, 11)}…`;
+}
+
+/**
+ * Formats a mark cleanly without "/100" when out of 100 (e.g., "60", "69.3", "70").
+ * Non-100 assessments keep their denominator (e.g., "18/20").
+ */
+export function formatPlainMarkValue(rawScore: number, maxMarks = 100): string {
+  if (maxMarks === 100) return formatCleanNumber(rawScore);
+  return `${formatCleanNumber(rawScore)}/${formatCleanNumber(maxMarks)}`;
+}
+
+/**
+ * Computes the summed total marks across the displayed exam columns for a subject row.
+ */
+export function computeSubjectExamTotals(
+  sr: ConsolidatedSubjectResult,
+  examCols: CustomAssessment[]
+): { total: number; maxTotal: number; hasAny: boolean } {
+  let total = 0;
+  let maxTotal = 0;
+  let hasAny = false;
+  for (const col of examCols) {
+    const cell = sr.byAssessment[col.id];
+    if (!cell) continue;
+    total += Number(cell.rawScore || 0);
+    maxTotal += Number(cell.maxMarks || 100);
+    hasAny = true;
+  }
+  return {
+    total: Math.round(total * 10) / 10,
+    maxTotal: Math.round(maxTotal * 10) / 10,
+    hasAny,
+  };
+}
+
+/**
+ * Sums the subject exam totals across all scored subjects for the report summary bar.
+ */
+export function computeReportGrandTotals(
+  scoredSubjects: ConsolidatedSubjectResult[],
+  examCols: CustomAssessment[]
+): { total: number; maxTotal: number } {
+  let total = 0;
+  let maxTotal = 0;
+  for (const sr of scoredSubjects) {
+    const s = computeSubjectExamTotals(sr, examCols);
+    if (!s.hasAny) continue;
+    total += s.total;
+    maxTotal += s.maxTotal;
+  }
+  return {
+    total: Math.round(total * 10) / 10,
+    maxTotal: Math.round(maxTotal * 10) / 10,
+  };
 }
 
 /**
  * Returns the side-by-side exam/assessment columns to show inside a learner's main
- * report card table when 2 or more enabled items have recorded marks for that learner.
+ * report card table when 2 or more items have recorded marks for that learner.
+ * Any exam included in final calculations OR enabled on reports qualifies so the
+ * main table's Total & Average always reconcile transparently with the shown exams.
  * Returns an empty array when 0 or 1 item has marks so single-exam reports stay simple.
  */
 export function getReportExamColumns(
@@ -1445,8 +1501,10 @@ export function getReportExamColumns(
   assessments: CustomAssessment[] | undefined
 ): CustomAssessment[] {
   if (!assessments || assessments.length === 0) return [];
-  const enabled = assessments.filter((a) => a.includeInReportCard);
-  const withMarks = enabled.filter((a) =>
+  const eligible = assessments.filter(
+    (a) => a.includeInReportCard || (a.includeInFinal && !a.isDiagnostic)
+  );
+  const withMarks = eligible.filter((a) =>
     row.subjectResults.some((sr) => sr.finalPercent !== null && Boolean(sr.byAssessment[a.id]))
   );
   if (withMarks.length < 2) return [];

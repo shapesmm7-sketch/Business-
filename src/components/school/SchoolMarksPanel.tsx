@@ -72,12 +72,15 @@ import {
   buildConsolidatedResults,
   buildTermAssessments,
   computeMarkScorePercent,
+  computeReportGrandTotals,
+  computeSubjectExamTotals,
   entryMatchesYear,
   examTypeAppliesToClass,
   examTypeAppliesToSubject,
   filterAssessmentsForReportBreakdown,
   formatCleanNumber,
   formatFinalMark,
+  formatPlainMarkValue,
   formatRawMark,
   formatReportScaleLabel,
   getAssessmentWeightValidation,
@@ -1950,6 +1953,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             weightedMode: weighting.weightedEnabled,
             filenameSuffix: selectedClassLabel,
             reportCardAssessments: filteredReportCardAssessments,
+            examColumnsAssessments: filteredReportAssessments,
           })
         : await downloadReportCardsExcel({
             rows: targetRows,
@@ -1957,6 +1961,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             academicYear: yr,
             filenameSuffix: selectedClassLabel,
             reportCardAssessments: filteredReportCardAssessments,
+            examColumnsAssessments: filteredReportAssessments,
           });
     showToast(res.success ? `All report cards (${format.toUpperCase()}) saved!` : res.message || 'Export failed.');
   };
@@ -4916,9 +4921,13 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           ? reportRow.subjectResults.filter((sr) => sr.finalPercent !== null)
           : [];
         const reportExamCols = reportRow
-          ? getReportExamColumns(reportRow, filteredReportCardAssessments)
+          ? getReportExamColumns(reportRow, filteredReportAssessments)
           : [];
         const reportShowExamCols = reportExamCols.length >= 2;
+        const reportGrandTotals =
+          reportRow && reportShowExamCols
+            ? computeReportGrandTotals(reportScoredSubjects, reportExamCols)
+            : null;
         const reportAnyLinkedAssess =
           !reportShowExamCols && reportScoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
         const reportAnyTopic03 =
@@ -4998,8 +5007,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                           {reportAnyTopic03 && (
                             <th className="text-center px-2 py-1.5">AoI /3</th>
                           )}
+                          {reportShowExamCols && (
+                            <th className="text-center px-1.5 py-1.5 whitespace-nowrap">Total</th>
+                          )}
                           <th className="text-center px-2 py-1.5 whitespace-nowrap">
-                            {reportShowExamCols ? 'Final' : reportIsNursery ? 'Mark / 100' : 'Mark'}
+                            {reportShowExamCols ? 'Avg' : reportIsNursery ? 'Mark' : 'Mark'}
                           </th>
                           {!reportIsNursery && (
                             <>
@@ -5013,7 +5025,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {reportScoredSubjects.map((sr) => (
+                        {reportScoredSubjects.map((sr) => {
+                          const subjTotals = reportShowExamCols
+                            ? computeSubjectExamTotals(sr, reportExamCols)
+                            : null;
+                          return (
                           <tr key={sr.subject}>
                             <td className="px-2 py-1.5 font-bold align-top">
                               <span>{sr.subject}</span>
@@ -5022,9 +5038,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                               reportExamCols.map((col) => {
                                 const cell = sr.byAssessment[col.id];
                                 const val = cell
-                                  ? cell.maxMarks === 100
-                                    ? formatCleanNumber(cell.rawScore)
-                                    : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
+                                  ? formatPlainMarkValue(cell.rawScore, cell.maxMarks)
                                   : '—';
                                 return (
                                   <td
@@ -5049,8 +5063,18 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                                 {sr.topicScore03Avg !== null ? sr.topicScore03Avg.toFixed(1) : '—'}
                               </td>
                             )}
+                            {reportShowExamCols && (
+                              <td className="px-1.5 py-1.5 text-center font-bold text-[#0E6A33] dark:text-emerald-400 align-top whitespace-nowrap tabular-nums">
+                                {subjTotals?.hasAny ? formatCleanNumber(subjTotals.total) : '—'}
+                              </td>
+                            )}
                             <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap tabular-nums">
-                              {formatFinalMark(sr)}
+                              {sr.finalPercent !== null
+                                ? formatPlainMarkValue(
+                                    sr.displayRawScore ?? sr.finalPercent,
+                                    sr.displayMaxMarks
+                                  )
+                                : formatFinalMark(sr)}
                             </td>
                             {!reportIsNursery && (
                               <>
@@ -5071,7 +5095,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                               )}
                             </td>
                           </tr>
-                        ))}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -5080,14 +5105,16 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     <div>
                       <span className="block text-[9.5px] uppercase text-slate-400">Total</span>
                       <strong className="text-sm">
-                        {formatCleanNumber(reportRow.total)} / {reportRow.maxTotal}
+                        {reportGrandTotals
+                          ? `${formatCleanNumber(reportGrandTotals.total)} / ${formatCleanNumber(reportGrandTotals.maxTotal)}`
+                          : `${formatCleanNumber(reportRow.total)} / ${reportRow.maxTotal}`}
                       </strong>
                     </div>
                     <div>
                       <span className="block text-[9.5px] uppercase text-slate-400">Average</span>
                       <strong className="text-sm">
                         {reportIsNursery
-                          ? formatRawMark(reportRow.average, 100)
+                          ? formatCleanNumber(reportRow.average)
                           : `${formatCleanNumber(reportRow.average)}%`}
                       </strong>
                     </div>
@@ -5309,6 +5336,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     weightedMode: weighting.weightedEnabled,
                     reportCardAssessments: filteredReportCardAssessments,
+                    examColumnsAssessments: filteredReportAssessments,
                   });
                   showToast(
                     res.message ||
@@ -5332,6 +5360,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       academicYear: selectedYear === 'all' ? '' : selectedYear,
                       weightedMode: weighting.weightedEnabled,
                       reportCardAssessments: filteredReportCardAssessments,
+                      examColumnsAssessments: filteredReportAssessments,
                       forceSystemPrint: true,
                     });
                     showToast(res.message || 'Opened A4 print preview.');
@@ -5365,6 +5394,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     weightedMode: weighting.weightedEnabled,
                     filenameSuffix: reportRow.student.title,
                     reportCardAssessments: filteredReportCardAssessments,
+                    examColumnsAssessments: filteredReportAssessments,
                   });
                   showToast(res.success ? 'Report card PDF saved!' : res.message || 'Could not save PDF.');
                 }}
@@ -5382,6 +5412,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     filenameSuffix: reportRow.student.title,
                     reportCardAssessments: filteredReportCardAssessments,
+                    examColumnsAssessments: filteredReportAssessments,
                   });
                   showToast(res.success ? 'Report card Excel saved!' : res.message || 'Could not save Excel.');
                 }}

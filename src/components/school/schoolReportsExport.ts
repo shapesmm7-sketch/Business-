@@ -8,9 +8,12 @@ import {
   ConsolidatedStudentRow,
   CustomAssessment,
   GradingScaleConfig,
+  computeReportGrandTotals,
+  computeSubjectExamTotals,
   filterAssessmentsForReportBreakdown,
   formatCleanNumber,
   formatFinalMark,
+  formatPlainMarkValue,
   formatRawMark,
   formatReportScaleLabel,
   getReportExamColumns,
@@ -71,7 +74,8 @@ function renderReportCardPage(
   termName: string,
   academicYear: string,
   weightedMode: boolean,
-  reportCardAssessments?: CustomAssessment[]
+  reportCardAssessments?: CustomAssessment[],
+  examColumnsAssessments?: CustomAssessment[]
 ): void {
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -122,8 +126,9 @@ function renderReportCardPage(
   y += 8.5;
 
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
-  const examCols = getReportExamColumns(row, reportCardAssessments);
+  const examCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
   const showExamCols = examCols.length >= 2;
+  const grandTotals = showExamCols ? computeReportGrandTotals(scoredSubjects, examCols) : null;
   const anyLinkedAssess = !showExamCols && scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
   const anyHasTopic03 = isCbc && scoredSubjects.some((sr) => sr.topicScore03Avg !== null);
 
@@ -131,26 +136,37 @@ function renderReportCardPage(
   const tableRight = pageW - 14;
   const tableW = tableRight - tableLeft;
 
-  const examFontSize = examCols.length >= 5 ? 7.2 : showExamCols ? 8.0 : 8.8;
-  const remarkMinW = isCbc ? 38 : isNursery ? 34 : 26;
-  const finalW = showExamCols ? (isNursery ? 16 : 14) : 20;
-  const gradeW = isNursery ? 0 : 12;
-  const ptsW = usesPoints ? 10 : 0;
+  const examFontSize = examCols.length >= 5 ? 6.8 : examCols.length >= 4 ? 7.2 : showExamCols ? 7.6 : 8.8;
+  const remarkMinW = isCbc ? 34 : isNursery ? 32 : 24;
+  const totalW = showExamCols ? 14 : 0;
+  const finalW = showExamCols ? 13 : 20;
+  const gradeW = isNursery ? 0 : 11;
+  const ptsW = usesPoints ? 9 : 0;
   const aoiW = anyHasTopic03 ? 12 : 0;
   const subjW = showExamCols
     ? examCols.length >= 5
-      ? 34
+      ? 28
       : examCols.length >= 4
-      ? 38
-      : 44
+      ? 32
+      : 38
     : 60;
   const availForExams = showExamCols
-    ? Math.max(20, tableW - subjW - aoiW - finalW - gradeW - ptsW - remarkMinW)
+    ? Math.max(24, tableW - subjW - aoiW - totalW - finalW - gradeW - ptsW - remarkMinW)
     : 0;
-  const examColW = showExamCols ? Math.floor((availForExams / examCols.length) * 10) / 10 : 0;
-  const examXs = showExamCols
-    ? examCols.map((_, idx) => tableLeft + subjW + idx * examColW + examColW / 2)
+  const examLabels = examCols.map((col) => shortExamColumnLabel(col.name));
+  const examWeights = examLabels.map((lbl) => Math.max(10, lbl.length * 1.4 + 4));
+  const totalExamWeight = examWeights.reduce((s, w) => s + w, 0) || 1;
+  const examColWidths = showExamCols
+    ? examWeights.map((w) => (w / totalExamWeight) * availForExams)
     : [];
+  const examXs: number[] = [];
+  if (showExamCols) {
+    let cursor = tableLeft + subjW;
+    for (const cw of examColWidths) {
+      examXs.push(cursor + cw / 2);
+      cursor += cw;
+    }
+  }
 
   const assessX = 76;
   const aoiX = showExamCols
@@ -158,8 +174,9 @@ function renderReportCardPage(
     : anyLinkedAssess
     ? 97
     : 82;
+  const totalX = showExamCols ? tableLeft + subjW + availForExams + aoiW + totalW / 2 : 0;
   const markX = showExamCols
-    ? tableLeft + subjW + availForExams + aoiW + finalW / 2
+    ? tableLeft + subjW + availForExams + aoiW + totalW + finalW / 2
     : isNursery
     ? anyLinkedAssess
       ? 110
@@ -195,8 +212,8 @@ function renderReportCardPage(
   doc.setTextColor(14, 106, 51);
   doc.text('Subject', 16, y);
   if (showExamCols) {
-    examCols.forEach((col, idx) => {
-      doc.text(shortExamColumnLabel(col.name).slice(0, 9), examXs[idx], y, { align: 'center' });
+    examLabels.forEach((lbl, idx) => {
+      doc.text(lbl, examXs[idx], y, { align: 'center' });
     });
   }
   if (anyLinkedAssess) {
@@ -205,7 +222,10 @@ function renderReportCardPage(
   if (anyHasTopic03) {
     doc.text('AoI /3', aoiX, y, { align: 'center' });
   }
-  doc.text(showExamCols ? 'Final' : isNursery ? 'Mark / 100' : 'Mark', markX, y, { align: 'center' });
+  if (showExamCols) {
+    doc.text('Total', totalX, y, { align: 'center' });
+  }
+  doc.text(showExamCols ? 'Avg' : 'Mark', markX, y, { align: 'center' });
   if (isNursery) {
     doc.text(showExamCols ? 'Remark' : 'Performance Remark', remarkX, y);
   } else if (!usesPoints) {
@@ -222,8 +242,8 @@ function renderReportCardPage(
   doc.setFontSize(showExamCols ? examFontSize : 8.8);
   doc.setTextColor(30, 30, 30);
 
-  const maxSubjChars = showExamCols ? (examCols.length >= 5 ? 16 : 20) : 30;
-  const maxRemarkChars = showExamCols ? 18 : 34;
+  const maxSubjChars = showExamCols ? (examCols.length >= 5 ? 14 : 18) : 30;
+  const maxRemarkChars = showExamCols ? 16 : 34;
 
   for (const sr of scoredSubjects) {
     if (y > pageH - 58) {
@@ -234,11 +254,7 @@ function renderReportCardPage(
     if (showExamCols) {
       examCols.forEach((col, idx) => {
         const cell = sr.byAssessment[col.id];
-        const cellText = cell
-          ? cell.maxMarks === 100
-            ? formatCleanNumber(cell.rawScore)
-            : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
-          : '—';
+        const cellText = cell ? formatPlainMarkValue(cell.rawScore, cell.maxMarks) : '—';
         doc.text(cellText, examXs[idx], y, { align: 'center' });
       });
     }
@@ -256,8 +272,19 @@ function renderReportCardPage(
         align: 'center',
       });
     }
+    if (showExamCols) {
+      const st = computeSubjectExamTotals(sr, examCols);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(14, 106, 51);
+      doc.text(st.hasAny ? formatCleanNumber(st.total) : '—', totalX, y, { align: 'center' });
+      doc.setTextColor(30, 30, 30);
+    }
     doc.setFont('helvetica', 'bold');
-    doc.text(formatFinalMark(sr), markX, y, { align: 'center' });
+    const markText =
+      sr.finalPercent !== null
+        ? formatPlainMarkValue(sr.displayRawScore ?? sr.finalPercent, sr.displayMaxMarks)
+        : formatFinalMark(sr);
+    doc.text(markText, markX, y, { align: 'center' });
     if (isNursery) {
       doc.setFont('helvetica', 'normal');
       doc.text((sr.grade?.remark || '—').slice(0, showExamCols ? maxRemarkChars : 42), remarkX, y);
@@ -272,7 +299,7 @@ function renderReportCardPage(
       doc.setFont('helvetica', 'normal');
       let rowH = 7;
       if (isCbc && sr.grade?.descriptor) {
-        doc.setFontSize(6.8);
+        doc.setFontSize(6.6);
         doc.setTextColor(85, 85, 85);
         const descLines = doc.splitTextToSize(sr.grade.descriptor, Math.max(20, tableRight - remarkX - 1));
         doc.text(descLines, remarkX, y + 3.4);
@@ -301,10 +328,16 @@ function renderReportCardPage(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(20, 20, 20);
-  doc.text(`Total: ${formatCleanNumber(row.total)} / ${row.maxTotal}`, 17, y + 0.5);
+  doc.text(
+    grandTotals
+      ? `Total: ${formatCleanNumber(grandTotals.total)} / ${formatCleanNumber(grandTotals.maxTotal)}`
+      : `Total: ${formatCleanNumber(row.total)} / ${row.maxTotal}`,
+    17,
+    y + 0.5
+  );
   doc.text(
     isNursery
-      ? `Average: ${formatCleanNumber(row.average)}/100`
+      ? `Average: ${formatCleanNumber(row.average)}`
       : `Average: ${formatCleanNumber(row.average)}%`,
     pageW / 2,
     y + 0.5,
@@ -690,8 +723,18 @@ export async function downloadReportCardsPdf(params: {
   weightedMode: boolean;
   filenameSuffix: string;
   reportCardAssessments?: CustomAssessment[];
+  examColumnsAssessments?: CustomAssessment[];
 }): Promise<SaveFileResult> {
-  const { rows, business, termName, academicYear, weightedMode, filenameSuffix, reportCardAssessments } = params;
+  const {
+    rows,
+    business,
+    termName,
+    academicYear,
+    weightedMode,
+    filenameSuffix,
+    reportCardAssessments,
+    examColumnsAssessments,
+  } = params;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const totalRanked = rows.filter((r) => r.position > 0).length;
   rows.forEach((row, idx) => {
@@ -704,7 +747,8 @@ export async function downloadReportCardsPdf(params: {
       termName,
       academicYear,
       weightedMode,
-      reportCardAssessments
+      reportCardAssessments,
+      examColumnsAssessments
     );
   });
   return saveJsPdf(
@@ -1024,8 +1068,9 @@ export async function downloadReportCardsExcel(params: {
   filenameSuffix: string;
   scale?: GradingScaleConfig;
   reportCardAssessments?: CustomAssessment[];
+  examColumnsAssessments?: CustomAssessment[];
 }): Promise<SaveFileResult> {
-  const { rows, termName, academicYear, filenameSuffix, reportCardAssessments } = params;
+  const { rows, termName, academicYear, filenameSuffix, reportCardAssessments, examColumnsAssessments } = params;
   const wb = XLSX.utils.book_new();
   const cards: Record<string, string | number>[] = [];
   const competencies: Record<string, string | number>[] = [];
@@ -1050,29 +1095,37 @@ export async function downloadReportCardsExcel(params: {
       Term: termName,
       'Grading Scale': row.scale.name,
     };
-    const examCols = getReportExamColumns(row, reportCardAssessments);
-    for (const sr of row.subjectResults) {
-      if (sr.finalPercent === null) continue;
+    const examCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
+    const scoredSubjs = row.subjectResults.filter((sr) => sr.finalPercent !== null);
+    const grandTotals = examCols.length >= 2 ? computeReportGrandTotals(scoredSubjs, examCols) : null;
+    for (const sr of scoredSubjs) {
       if (examCols.length >= 2) {
         for (const col of examCols) {
           const cell = sr.byAssessment[col.id];
           base[`${sr.subject} (${shortExamColumnLabel(col.name)})`] = cell
-            ? formatRawMark(cell.rawScore, cell.maxMarks)
+            ? formatPlainMarkValue(cell.rawScore, cell.maxMarks)
             : '—';
         }
+        const st = computeSubjectExamTotals(sr, examCols);
+        base[`${sr.subject} (Total)`] = st.hasAny ? st.total : '—';
       }
-      const markLabel = formatFinalMark(sr);
+      const markLabel =
+        sr.finalPercent !== null
+          ? formatPlainMarkValue(sr.displayRawScore ?? sr.finalPercent, sr.displayMaxMarks)
+          : formatFinalMark(sr);
       const topicTag =
         isCbc && sr.topicScore03Avg !== null ? `, T:${sr.topicScore03Avg.toFixed(1)}/3` : '';
-      base[examCols.length >= 2 ? `${sr.subject} (Final)` : sr.subject] = row.scale.numericOnly
+      base[examCols.length >= 2 ? `${sr.subject} (Avg)` : sr.subject] = row.scale.numericOnly
         ? `${markLabel} (${sr.grade?.remark || ''})`
         : isCbc
         ? `${markLabel} (${sr.grade?.grade || ''} · ${sr.grade?.remark || ''}${topicTag})`
         : `${markLabel} (${sr.grade?.grade || ''})`;
     }
-    base['Total'] = row.total;
-    base['Max Total'] = row.maxTotal;
-    base['Average Mark'] = `${formatCleanNumber(row.average)}/100`;
+    base['Total'] = grandTotals ? grandTotals.total : row.total;
+    base['Max Total'] = grandTotals ? grandTotals.maxTotal : row.maxTotal;
+    base['Average Mark'] = row.scale.numericOnly
+      ? formatCleanNumber(row.average)
+      : `${formatCleanNumber(row.average)}%`;
     base['Overall'] = row.scale.numericOnly
       ? row.overallGrade?.remark || ''
       : isCbc
@@ -1222,8 +1275,18 @@ export function buildReportCardEscPosBytes(params: {
   academicYear: string;
   paperWidth?: '58mm' | '80mm';
   reportCardAssessments?: CustomAssessment[];
+  examColumnsAssessments?: CustomAssessment[];
 }): Uint8Array {
-  const { row, totalRanked, business, termName, academicYear, paperWidth = '80mm', reportCardAssessments } = params;
+  const {
+    row,
+    totalRanked,
+    business,
+    termName,
+    academicYear,
+    paperWidth = '80mm',
+    reportCardAssessments,
+    examColumnsAssessments,
+  } = params;
   const width = paperWidth === '58mm' ? 32 : 48;
   const sep = '-'.repeat(width);
   const isNursery = Boolean(row.scale.numericOnly);
@@ -1286,9 +1349,14 @@ export function buildReportCardEscPosBytes(params: {
   pushText(sep);
 
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
-  const thermalExamCols = getReportExamColumns(row, reportCardAssessments);
+  const thermalExamCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
+  const thermalGrandTotals =
+    thermalExamCols.length >= 2 ? computeReportGrandTotals(scoredSubjects, thermalExamCols) : null;
   for (const sr of scoredSubjects) {
-    const markStr = formatFinalMark(sr);
+    const markStr =
+      sr.finalPercent !== null
+        ? formatPlainMarkValue(sr.displayRawScore ?? sr.finalPercent, sr.displayMaxMarks)
+        : formatFinalMark(sr);
     const rightCol = isNursery
       ? markStr
       : usesPoints
@@ -1298,13 +1366,11 @@ export function buildReportCardEscPosBytes(params: {
     if (thermalExamCols.length >= 2) {
       const parts = thermalExamCols.map((col) => {
         const cell = sr.byAssessment[col.id];
-        const v = cell
-          ? cell.maxMarks === 100
-            ? formatCleanNumber(cell.rawScore)
-            : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
-          : '-';
+        const v = cell ? formatPlainMarkValue(cell.rawScore, cell.maxMarks) : '-';
         return `${shortExamColumnLabel(col.name)}:${v}`;
       });
+      const st = computeSubjectExamTotals(sr, thermalExamCols);
+      if (st.hasAny) parts.push(`Total:${formatCleanNumber(st.total)}`);
       const joined = parts.join(' | ');
       if (joined.length <= width - 2) {
         pushText(`  ${toAsciiPrinterText(joined)}`);
@@ -1323,8 +1389,22 @@ export function buildReportCardEscPosBytes(params: {
 
   pushText(sep);
   boldOn();
-  pushText(padTwoCols('TOTAL', `${formatCleanNumber(row.total)} / ${row.maxTotal}`, width));
-  pushText(padTwoCols('AVG MARK', `${formatCleanNumber(row.average)}/100`, width));
+  pushText(
+    padTwoCols(
+      'TOTAL',
+      thermalGrandTotals
+        ? `${formatCleanNumber(thermalGrandTotals.total)} / ${formatCleanNumber(thermalGrandTotals.maxTotal)}`
+        : `${formatCleanNumber(row.total)} / ${row.maxTotal}`,
+      width
+    )
+  );
+  pushText(
+    padTwoCols(
+      'AVG MARK',
+      isNursery ? `${formatCleanNumber(row.average)}` : `${formatCleanNumber(row.average)}%`,
+      width
+    )
+  );
   const overallLabel = isNursery
     ? row.overallGrade?.remark || '-'
     : !usesPoints
@@ -1402,14 +1482,25 @@ export function buildReportCardPrintableHtml(params: {
   academicYear: string;
   weightedMode: boolean;
   reportCardAssessments?: CustomAssessment[];
+  examColumnsAssessments?: CustomAssessment[];
 }): string {
-  const { row, totalRanked, business, termName, academicYear, weightedMode, reportCardAssessments } = params;
+  const {
+    row,
+    totalRanked,
+    business,
+    termName,
+    academicYear,
+    weightedMode,
+    reportCardAssessments,
+    examColumnsAssessments,
+  } = params;
   const isNursery = Boolean(row.scale.numericOnly);
   const isCbc = isCbcScale(row.scale);
   const usesPoints = scaleUsesPoints(row.scale);
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
-  const examCols = getReportExamColumns(row, reportCardAssessments);
+  const examCols = getReportExamColumns(row, examColumnsAssessments ?? reportCardAssessments);
   const showExamCols = examCols.length >= 2;
+  const grandTotals = showExamCols ? computeReportGrandTotals(scoredSubjects, examCols) : null;
   const anyLinkedAssess = !showExamCols && scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
   const anyHasTopic03 = isCbc && scoredSubjects.some((sr) => sr.topicScore03Avg !== null);
   const contactLine = [business.address, business.phone, business.email].filter(Boolean).join(' · ');
@@ -1425,15 +1516,16 @@ export function buildReportCardPrintableHtml(params: {
         ? examCols
             .map((col) => {
               const cell = sr.byAssessment[col.id];
-              const v = cell
-                ? cell.maxMarks === 100
-                  ? formatCleanNumber(cell.rawScore)
-                  : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
-                : '—';
+              const v = cell ? formatPlainMarkValue(cell.rawScore, cell.maxMarks) : '—';
               return `<td class="center">${escapeHtml(v)}</td>`;
             })
             .join('')
         : '';
+      const subjTotals = showExamCols ? computeSubjectExamTotals(sr, examCols) : null;
+      const markText =
+        sr.finalPercent !== null
+          ? formatPlainMarkValue(sr.displayRawScore ?? sr.finalPercent, sr.displayMaxMarks)
+          : formatFinalMark(sr);
       const assessTag =
         sr.linkedAssessmentCount > 0
           ? sr.calculationMode === 'weighted'
@@ -1452,7 +1544,8 @@ export function buildReportCardPrintableHtml(params: {
               ? `<td class="center">${sr.topicScore03Avg !== null ? `${sr.topicScore03Avg.toFixed(1)}` : '—'}</td>`
               : ''
           }
-          <td class="center"><strong>${escapeHtml(formatFinalMark(sr))}</strong></td>
+          ${showExamCols ? `<td class="center" style="color:#0E6A33;"><strong>${subjTotals?.hasAny ? escapeHtml(formatCleanNumber(subjTotals.total)) : '—'}</strong></td>` : ''}
+          <td class="center"><strong>${escapeHtml(markText)}</strong></td>
           ${isNursery ? '' : `<td class="center"><strong>${escapeHtml(sr.grade?.grade || '—')}</strong></td>`}
           ${usesPoints ? `<td class="center">${escapeHtml(sr.grade?.points ?? 0)}</td>` : ''}
           <td><strong>${escapeHtml(sr.grade?.remark || '—')}</strong>${descLine}</td>
@@ -1686,7 +1779,8 @@ export function buildReportCardPrintableHtml(params: {
           ${showExamCols ? examCols.map((col) => `<th class="center">${escapeHtml(shortExamColumnLabel(col.name))}</th>`).join('') : ''}
           ${anyLinkedAssess ? '<th class="center">Assessments</th>' : ''}
           ${anyHasTopic03 ? '<th class="center">AoI /3</th>' : ''}
-          <th class="center">${showExamCols ? 'Final' : isNursery ? 'Mark / 100' : 'Mark'}</th>
+          ${showExamCols ? '<th class="center">Total</th>' : ''}
+          <th class="center">${showExamCols ? 'Avg' : 'Mark'}</th>
           ${isNursery ? '' : '<th class="center">Grade</th>'}
           ${usesPoints ? '<th class="center">Pts</th>' : ''}
           <th>${isCbc ? 'Achievement &amp; Descriptor' : 'Performance Remark'}</th>
@@ -1696,8 +1790,12 @@ export function buildReportCardPrintableHtml(params: {
     </table>
 
     <div class="summary">
-      <div><span>Total</span><strong>${escapeHtml(formatCleanNumber(row.total))} / ${row.maxTotal}</strong></div>
-      <div><span>Average</span><strong>${escapeHtml(formatCleanNumber(row.average))}${isNursery ? '/100' : '%'}</strong></div>
+      <div><span>Total</span><strong>${escapeHtml(
+        grandTotals
+          ? `${formatCleanNumber(grandTotals.total)} / ${formatCleanNumber(grandTotals.maxTotal)}`
+          : `${formatCleanNumber(row.total)} / ${row.maxTotal}`
+      )}</strong></div>
+      <div><span>Average</span><strong>${escapeHtml(formatCleanNumber(row.average))}${isNursery ? '' : '%'}</strong></div>
       <div><span>${isCbc ? 'Overall Achievement' : 'Overall'}</span><strong class="overall">${escapeHtml(
         isNursery
           ? row.overallGrade?.remark || '—'
@@ -1729,6 +1827,7 @@ export async function printSchoolReportCard(params: {
   academicYear: string;
   weightedMode: boolean;
   reportCardAssessments?: CustomAssessment[];
+  examColumnsAssessments?: CustomAssessment[];
   forceSystemPrint?: boolean;
 }): Promise<{ success: boolean; mode: 'thermal' | 'system'; message: string }> {
   const { forceSystemPrint = false, ...rest } = params;
@@ -1744,6 +1843,7 @@ export async function printSchoolReportCard(params: {
       academicYear: rest.academicYear,
       paperWidth: savedPrinter.paperWidth || '80mm',
       reportCardAssessments: rest.reportCardAssessments,
+      examColumnsAssessments: rest.examColumnsAssessments,
     });
     const res = await BluetoothPrinterService.sendEscPosBytesToPrinter(
       savedPrinter,
