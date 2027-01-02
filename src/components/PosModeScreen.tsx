@@ -34,6 +34,7 @@ import {
   Eye,
   Sparkles,
 } from 'lucide-react';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import {
   AppSettings,
   BusinessOrder,
@@ -2588,10 +2589,10 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                   const hasValidImage = Boolean(prod.image && !brokenImages[imgKey]);
                   const distinctVariantImages = hasVariants
                     ? vars
-                        .map((v) => v.image)
+                        .map((v) => resolveCloudMediaUrl(v.image))
                         .filter(
                           (img): img is string =>
-                            Boolean(img && img !== prod.image && !brokenImages[`${prod.id}::${img}`])
+                            Boolean(img && img !== resolveCloudMediaUrl(prod.image) && !brokenImages[`${prod.id}::${img}`])
                         )
                         .filter((img, idx, arr) => arr.indexOf(img) === idx)
                     : [];
@@ -2623,7 +2624,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                               {hasValidImage && (
                                 <div className="relative w-full h-full bg-slate-50 dark:bg-slate-800/80 overflow-hidden">
                                   <img
-                                    src={prod.image}
+                                    src={resolveCloudMediaUrl(prod.image)}
                                     alt={prod.name}
                                     referrerPolicy="no-referrer"
                                     onError={() =>
@@ -2670,7 +2671,7 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                             </div>
                           ) : hasValidImage ? (
                             <img
-                              src={prod.image}
+                              src={resolveCloudMediaUrl(prod.image)}
                               alt={prod.name}
                               referrerPolicy="no-referrer"
                               onError={() =>
@@ -3797,9 +3798,9 @@ export const PosModeScreen: React.FC<PosModeScreenProps> = ({
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0 flex-1">
-                          {variant.image || variantPickerProduct.image ? (
+                          {resolveCloudMediaUrl(variant.image || variantPickerProduct.image) ? (
                             <img
-                              src={variant.image || variantPickerProduct.image}
+                              src={resolveCloudMediaUrl(variant.image || variantPickerProduct.image)}
                               alt={variant.name}
                               referrerPolicy="no-referrer"
                               className="w-12 h-12 rounded-xl object-contain bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shrink-0"

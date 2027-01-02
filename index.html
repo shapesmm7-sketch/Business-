@@ -23,13 +23,29 @@
     <link rel="manifest" href="/manifest.webmanifest">
     <script id="__SEO_JSON_LD__" type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Briivu","applicationCategory":"BusinessApplication","operatingSystem":"Web, Android","url":"https://briivu.com/","description":"Manage POS sales, inventory stock, digital receipts, invoices, and instant QR business websites with Briivu.","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}</script>
     <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
+      (function () {
+        if (!('serviceWorker' in navigator)) return;
+        var isNative = Boolean(
+          (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) ||
+          window.location.protocol === 'capacitor:' ||
+          window.location.protocol === 'file:' ||
+          window.location.protocol === 'ionic:' ||
+          (window.location.hostname === 'localhost' && window.Capacitor)
+        );
+        if (isNative) {
+          navigator.serviceWorker.getRegistrations()
+            .then(function (regs) {
+              regs.forEach(function (reg) { reg.unregister().catch(function () {}); });
+            })
+            .catch(function () {});
+          return;
+        }
+        window.addEventListener('load', function () {
           navigator.serviceWorker.register('/sw.js')
-            .then(reg => console.log('ServiceWorker registration successful with scope: ', reg.scope))
-            .catch(err => console.log('ServiceWorker registration failed: ', err));
+            .then(function (reg) { console.log('ServiceWorker registration successful with scope: ', reg.scope); })
+            .catch(function (err) { console.log('ServiceWorker registration failed: ', err); });
         });
-      }
+      })();
     </script>
     <!-- Google Identity Services (GIS) for direct OAuth 2.0 and Google Drive API -->
     <script src="https://accounts.google.com/gsi/client" async defer></script>

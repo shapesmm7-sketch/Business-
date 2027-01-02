@@ -3,6 +3,7 @@ import { BrivuAuthSession, BrivuUser, BrivuActiveSessionInfo } from '../types';
 import { StorageService, isAdminLifetimeEmail } from './storage';
 import { CloudflareService } from './cloudflareService';
 import { PlayBillingService } from './playBillingService';
+import { normalizeSubscriptionTier } from '../utils/planEntitlements';
 
 const DEFAULT_SESSION_INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -882,6 +883,42 @@ export const BrivuAuthService = {
 
     if (isAssignedAdmin && (meta?.ownerSubscription || meta?.ownerTrialInfo)) {
       StorageService.applyOwnerSubscriptionForWorker(meta?.ownerSubscription, meta?.ownerTrialInfo);
+    } else if (
+      !isAssignedAdmin &&
+      (cleanUser.subscriptionStatus === 'active' || cleanUser.trialInfo?.isSubscribed)
+    ) {
+      const tier = normalizeSubscriptionTier(
+        cleanUser.subscriptionTier || cleanUser.trialInfo?.subscriptionTier
+      );
+      const rawExp =
+        cleanUser.subscriptionExpiresAt || cleanUser.trialInfo?.subscriptionExpiresAt;
+      const expMs = rawExp ? Date.parse(rawExp) : NaN;
+      const hasValidExp = Number.isFinite(expMs) && expMs > Date.now();
+      if (hasValidExp || cleanUser.trialInfo?.isSubscribed || cleanUser.subscriptionStatus === 'active') {
+        const planName =
+          tier === 'enterprise'
+            ? 'Briivu Enterprise'
+            : tier === 'growth'
+            ? 'Briivu Growth'
+            : 'Briivu Basic';
+        const existingSub = StorageService.getSubscription();
+        StorageService.saveSubscription({
+          tierId: tier,
+          planId: existingSub?.planId || '1-month',
+          planName,
+          status: 'active',
+          price: existingSub?.price ?? 0,
+          formattedPrice: existingSub?.formattedPrice || '',
+          startDate:
+            existingSub?.startDate ||
+            cleanUser.trialInfo?.trialStartedAt ||
+            new Date().toISOString(),
+          expiresAt: hasValidExp
+            ? rawExp!
+            : new Date(Date.now() + 31 * 24 * 60 * 60 * 1000).toISOString(),
+          isGooglePlay: existingSub?.isGooglePlay,
+        });
+      }
     }
 
     if (meta?.businessProfile) {
@@ -1087,7 +1124,12 @@ export const BrivuAuthService = {
               return;
             }
 
-            if (!latestTrial.isExpired || confirmedSubscribed) {
+            if (
+              !latestTrial.isExpired ||
+              confirmedSubscribed ||
+              cleanUser.subscriptionStatus === 'active' ||
+              cleanUser.trialInfo?.isSubscribed
+            ) {
               await hydrateOwnerBackupAndLiveTables();
               try {
                 const syncRes = await CloudflareService.syncUserProfile(cleanUser, StorageService.getProfile());

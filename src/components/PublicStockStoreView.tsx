@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import {
   ShoppingBag,
   ShoppingCart,
@@ -57,14 +58,7 @@ function normalizeWhatsAppDigits(raw?: string): string {
 }
 
 function safeDisplayUrl(raw?: string): string | undefined {
-  if (!raw || typeof raw !== 'string') return undefined;
-  const s = raw.trim();
-  if (!s) return undefined;
-  if (/^https?:\/\//i.test(s) || /^data:image\//i.test(s)) return s;
-  if (s.startsWith('/')) {
-    return `https://briivu.com${s}`;
-  }
-  return undefined;
+  return resolveCloudMediaUrl(raw);
 }
 
 function normalizeOfferPct(raw?: number): number {

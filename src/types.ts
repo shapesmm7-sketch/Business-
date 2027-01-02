@@ -2513,6 +2513,8 @@ export interface BrivuUser {
   hasGoogleLinked?: boolean;
   provider?: 'google' | 'email' | string;
   subscriptionStatus?: string;
+  subscriptionTier?: string;
+  subscriptionExpiresAt?: string;
   trialPhase?: string;
   trialInfo?: {
     isSubscribed?: boolean;

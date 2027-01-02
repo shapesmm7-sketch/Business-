@@ -17,6 +17,7 @@ import {
 import { InventoryProduct, ProductCategory, ProductUnitConfig } from '../types';
 import { StorageService } from '../services/storage';
 import { formatCurrency } from '../utils/currencies';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { useUsbBarcodeScanner } from '../hooks/useUsbBarcodeScanner';
 import {
@@ -383,9 +384,9 @@ export const StockProductPickerModal: React.FC<StockProductPickerModalProps> = (
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       {/* Thumbnail or fallback icon */}
                       <div className="w-11 h-11 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700/80 overflow-hidden flex items-center justify-center shrink-0 shadow-2xs">
-                        {product.image ? (
+                        {resolveCloudMediaUrl(product.image) ? (
                           <img
-                            src={product.image}
+                            src={resolveCloudMediaUrl(product.image)}
                             alt={product.name}
                             className="w-full h-full object-contain"
                             referrerPolicy="no-referrer"

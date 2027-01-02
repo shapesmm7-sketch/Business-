@@ -1219,33 +1219,47 @@ export function App() {
     if (isCustomerPathFromUrl()) return;
     let active = true;
     let resumeHandle: { remove: () => Promise<void> } | null = null;
+    let syncInFlight = false;
+    let lastSyncAt = 0;
 
     const syncSubscriptionAndAds = async () => {
+      const now = Date.now();
+      if (syncInFlight || now - lastSyncAt < 3000) return;
+      syncInFlight = true;
+      lastSyncAt = now;
       try {
-        await PlayBillingService.syncActiveSubscriptionSilently();
-      } catch {}
-      if (!active) return;
+        try {
+          await PlayBillingService.syncActiveSubscriptionSilently();
+        } catch {}
+        if (!active) return;
 
-      if (!AdMobService.shouldShowAds()) {
-        await AdMobService.hideAllAds();
-        return;
+        if (!AdMobService.shouldShowAds()) {
+          await AdMobService.hideAllAds();
+          return;
+        }
+
+        AdMobService.initNativeAdMob()
+          .then(() => {
+            if (!active || !AdMobService.shouldShowAds()) return;
+            AdMobService.preloadNativeAdvanced().catch(() => {});
+            AdMobService.preloadInterstitial().catch(() => {});
+          })
+          .catch(console.error);
+      } finally {
+        syncInFlight = false;
       }
-
-      AdMobService.initNativeAdMob()
-        .then(() => {
-          if (!active || !AdMobService.shouldShowAds()) return;
-          AdMobService.preloadNativeAdvanced().catch(() => {});
-          AdMobService.preloadInterstitial().catch(() => {});
-        })
-        .catch(console.error);
     };
 
-    syncSubscriptionAndAds();
+    const timer = window.setTimeout(() => {
+      if (active) syncSubscriptionAndAds();
+    }, 350);
 
     try {
       CapApp.addListener('appStateChange', (state) => {
         if (state.isActive) {
-          syncSubscriptionAndAds();
+          window.setTimeout(() => {
+            if (active) syncSubscriptionAndAds();
+          }, 500);
         }
       })
         .then((handle) => {
@@ -1256,6 +1270,7 @@ export function App() {
 
     return () => {
       active = false;
+      window.clearTimeout(timer);
       if (resumeHandle) {
         resumeHandle.remove().catch(() => {});
       }
@@ -1481,7 +1496,10 @@ export function App() {
           return;
         }
 
-        // 3. Handle reminder triggers for active 7-day free trial or 7-day grace period
+        // 3. Handle reminder triggers for active 7-day free trial or 7-day grace period (never for active subscribers)
+        if (isConfirmedSubscriber || status.subscribed || StorageService.isSubscribed()) {
+          return;
+        }
         const daysSinceInstall = status.daysSinceInstall;
         // Trigger reminder on days 0, 2, 4, 6, 7 (Trial) and days 8, 10, 12, 14 (Grace Period)
         const isReminderDay = [0, 2, 4, 6, 7, 8, 10, 12, 14].includes(daysSinceInstall);
@@ -1491,7 +1509,7 @@ export function App() {
             // Mark alert shown for this day
             localStorage.setItem('quickreceipt_last_alert_day_v1', String(daysSinceInstall));
 
-            if (status.isFreeTrial) {
+            if (status.isFreeTrial && !status.subscribed && !StorageService.isSubscribed()) {
               const remaining = status.remainingTrialDays;
               const title = 'Free Trial Remaining';
               const message = `Your Briivu 7-Day Free Trial is remaining with ${remaining} days! Subscribe to a paid plan to keep your automatic cloud backup and keep qr code and business info hosting working.`;
@@ -1502,7 +1520,7 @@ export function App() {
                 body: message,
                 type: 'sale',
               }).catch(() => {});
-            } else if (status.isGracePeriod) {
+            } else if (status.isGracePeriod && !status.subscribed && !StorageService.isSubscribed()) {
               const remaining = status.remainingGraceDays;
               const title = 'Grace Period Warning';
               const message = `You have ${remaining} remaining days for your grace period. If you don't subscribe, all your QR code info and photos will be automatically deleted from the app and from cloud, while receipts remain safe on your device.`;
@@ -1638,6 +1656,7 @@ export function App() {
   // App Lock Lifecycle: automatically enforce auto-lock on app launch, background/resume, reload, or visibility change
   useEffect(() => {
     let lastBackgroundTimestamp = 0;
+    let lastResumeTimestamp = 0;
 
     const handleAppGoingBackground = () => {
       lastBackgroundTimestamp = Date.now();
@@ -1649,8 +1668,15 @@ export function App() {
     };
 
     const handleAppResuming = async () => {
-      // Validate persisted Brivu session silently on app resume
-      BrivuAuthService.validateSession().catch(() => {});
+      const now = Date.now();
+      // Deduplicate simultaneous visibilitychange + Capacitor appStateChange events on Android reopen
+      if (now - lastResumeTimestamp < 1200) return;
+      lastResumeTimestamp = now;
+
+      // Validate persisted Brivu session silently on app resume (deferred slightly off first frame)
+      window.setTimeout(() => {
+        BrivuAuthService.validateSession().catch(() => {});
+      }, 400);
 
       const currentCfg = StorageService.getAppLockConfig();
       setLockConfig(currentCfg);

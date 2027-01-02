@@ -141,9 +141,10 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    @Override
-    public void onResume() {
-        super.onResume();
+    private final Runnable resumeAdsRunnable = () -> {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         if (isMobileAdsInitialized) {
             if (mInterstitialAd == null && !isInterstitialLoading) {
                 preloadInterstitial();
@@ -154,6 +155,20 @@ public class MainActivity extends BridgeActivity {
         } else if (!isMobileAdsInitializing) {
             initializeMobileAdsOnce();
         }
+    };
+
+    @Override
+    public void onPause() {
+        mainHandler.removeCallbacks(resumeAdsRunnable);
+        super.onPause();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // Defer ad initialization/preloading slightly so Android finishes drawing the resumed WebView frame first
+        mainHandler.removeCallbacks(resumeAdsRunnable);
+        mainHandler.postDelayed(resumeAdsRunnable, 650L);
     }
 
     /**

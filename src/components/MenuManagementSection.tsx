@@ -26,6 +26,7 @@ import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
 import { formatCurrency } from '../utils/currencies';
 import { compressImageFile } from '../utils/imageCompressor';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import { getProductBaseUnit, getSellableUnits, roundCurrency, roundStockQty } from '../utils/unitConversion';
 import {
   buildCategoryDrilldownRows,
@@ -1874,9 +1875,9 @@ export const MenuManagementSection: React.FC<MenuManagementSectionProps> = ({
                       className="pt-2 first:pt-0 flex items-center justify-between gap-3 p-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer transition"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        {prod.image ? (
+                        {resolveCloudMediaUrl(prod.image) ? (
                           <img
-                            src={prod.image}
+                            src={resolveCloudMediaUrl(prod.image)}
                             alt={prod.name}
                             className="w-10 h-10 rounded-lg object-contain border border-slate-200 shrink-0"
                           />

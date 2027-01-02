@@ -706,6 +706,17 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
     [termAllAssessments]
   );
 
+  // Scoped assessments for the Report Cards tab when filtering by Exam Type
+  const filteredReportAssessments = useMemo(() => {
+    if (assessExamFilter === 'all') return termAllAssessments;
+    return termAllAssessments.filter((a) => matchesAssessExamFilter(a, assessExamFilter));
+  }, [termAllAssessments, assessExamFilter, customExamTypes]);
+
+  const filteredReportCardAssessments = useMemo(() => {
+    if (assessExamFilter === 'all') return reportCardAssessments;
+    return filteredReportAssessments;
+  }, [assessExamFilter, reportCardAssessments, filteredReportAssessments]);
+
   const consolidatedAssessments = useMemo(() => {
     return termAllAssessments.filter((a) => {
       if (assessExamFilter !== 'all' && !matchesAssessExamFilter(a, assessExamFilter)) {
@@ -1903,18 +1914,24 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         format === 'pdf'
           ? await downloadIndividualAssessmentsPdf({
               rows: targetRows,
-              assessments: termAllAssessments,
+              assessments: filteredReportAssessments,
               business,
               termName: filterTermName,
               academicYear: yr,
-              filenameSuffix: selectedClassLabel,
+              filenameSuffix:
+                assessExamFilter === 'all'
+                  ? selectedClassLabel
+                  : `${selectedClassLabel}_${selectedConsolidatedExamLabel}`,
             })
           : await downloadIndividualAssessmentsExcel({
               rows: targetRows,
-              assessments: termAllAssessments,
+              assessments: filteredReportAssessments,
               termName: filterTermName,
               academicYear: yr,
-              filenameSuffix: selectedClassLabel,
+              filenameSuffix:
+                assessExamFilter === 'all'
+                  ? selectedClassLabel
+                  : `${selectedClassLabel}_${selectedConsolidatedExamLabel}`,
             });
       showToast(res.success ? `All assessment reports (${format.toUpperCase()}) saved!` : res.message || 'Export failed.');
       return;
@@ -1928,14 +1945,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             academicYear: yr,
             weightedMode: weighting.weightedEnabled,
             filenameSuffix: selectedClassLabel,
-            reportCardAssessments,
+            reportCardAssessments: filteredReportCardAssessments,
           })
         : await downloadReportCardsExcel({
             rows: targetRows,
             termName: filterTermName,
             academicYear: yr,
             filenameSuffix: selectedClassLabel,
-            reportCardAssessments,
+            reportCardAssessments: filteredReportCardAssessments,
           });
     showToast(res.success ? `All report cards (${format.toUpperCase()}) saved!` : res.message || 'Export failed.');
   };
@@ -2265,6 +2282,46 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             {tab === 'reports' && (
               <>
                 <select
+                  value={assessExamFilter}
+                  onChange={(e) => handleSelectAssessExamFilter(e.target.value)}
+                  className={schoolInputCls}
+                  aria-label="Filter Report Cards by Exam Type or Assessment"
+                >
+                  <option value="all">All Exam Types &amp; Assessments</option>
+                  {termCustomAssessments.length > 0 && (
+                    <optgroup label="Custom Assessments">
+                      {termCustomAssessments.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({a.maxMarks}m)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {activeCustomExamTypes.length > 0 && (
+                    <optgroup label="Custom Examination Types">
+                      {activeCustomExamTypes.map((et) => (
+                        <option key={et.id} value={`${EXAM_TYPE_PREFIX}${et.id}`}>
+                          {et.name} ({et.maxMarks}m)
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Standard Exam Types">
+                    {LEGACY_EXAM_TYPES.map((et) => (
+                      <option key={et} value={`${LEGACY_PREFIX}${et}`}>
+                        {et} (100m)
+                      </option>
+                    ))}
+                  </optgroup>
+                  {(adminPerms.add || adminPerms.edit) && (
+                    <optgroup label="Custom">
+                      <option value={ADD_CUSTOM_EXAM_TYPE_SENTINEL}>
+                        + Add Custom Exam Type (Weekly / Monthly Test...)
+                      </option>
+                    </optgroup>
+                  )}
+                </select>
+                <select
                   value={reportMode}
                   onChange={(e) => setReportMode(e.target.value as ReportMode)}
                   className={schoolInputCls}
@@ -2283,7 +2340,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       title="Choose which assessments appear on learner report cards"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Report Items ({reportCardAssessments.length})</span>
+                      <span>Report Items ({filteredReportCardAssessments.length})</span>
                     </button>
                   )}
                   <button
@@ -3444,13 +3501,19 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
       {/* ==================== TAB 4: REPORTS & CARDS ==================== */}
       {tab === 'reports' && (
         <div className="space-y-2.5">
-          {reportMode !== 'consolidated' && (reportCardAssessments.length > 0 || termCustomAssessments.length > 0) && (
+          {reportMode !== 'consolidated' && (filteredReportCardAssessments.length > 0 || termCustomAssessments.length > 0 || assessExamFilter !== 'all') && (
             <div className={`${schoolCardCls} flex flex-wrap items-center justify-between gap-2`}>
               <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                {reportCardAssessments.length > 0 ? (
+                {assessExamFilter !== 'all' ? (
                   <>
-                    <strong>{reportCardAssessments.length}</strong> assessment breakdown item
-                    {reportCardAssessments.length === 1 ? '' : 's'} shown on report cards in{' '}
+                    Exam type filter: <strong>{selectedConsolidatedExamLabel}</strong> ·{' '}
+                    <strong>{filteredReportCardAssessments.length}</strong> matching item
+                    {filteredReportCardAssessments.length === 1 ? '' : 's'} in <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
+                  </>
+                ) : filteredReportCardAssessments.length > 0 ? (
+                  <>
+                    <strong>{filteredReportCardAssessments.length}</strong> assessment breakdown item
+                    {filteredReportCardAssessments.length === 1 ? '' : 's'} shown on report cards in{' '}
                     <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
                   </>
                 ) : (
@@ -3459,14 +3522,25 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   </>
                 )}
               </p>
-              <button
-                type="button"
-                onClick={() => setTab('assessments')}
-                className={schoolSecondaryBtnCls}
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Filter on Assessments</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {assessExamFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAssessExamFilter('all')}
+                    className={schoolSecondaryBtnCls}
+                  >
+                    <span>Show All</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTab('assessments')}
+                  className={schoolSecondaryBtnCls}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Filter on Assessments</span>
+                </button>
+              </div>
             </div>
           )}
           {reportMode === 'consolidated' ? (
@@ -4869,7 +4943,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
                   {/* Separate section: Assessment Breakdown (only when enabled assessments have recorded marks) */}
                   {(() => {
-                    const groupedSelected = groupReportCardAssessments(reportCardAssessments)
+                    const groupedSelected = groupReportCardAssessments(filteredReportCardAssessments)
                       .map((period) => ({
                         ...period,
                         categories: period.categories
@@ -5068,7 +5142,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     weightedMode: weighting.weightedEnabled,
-                    reportCardAssessments,
+                    reportCardAssessments: filteredReportCardAssessments,
                   });
                   showToast(
                     res.message ||
@@ -5091,7 +5165,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       termName: filterTermName,
                       academicYear: selectedYear === 'all' ? '' : selectedYear,
                       weightedMode: weighting.weightedEnabled,
-                      reportCardAssessments,
+                      reportCardAssessments: filteredReportCardAssessments,
                       forceSystemPrint: true,
                     });
                     showToast(res.message || 'Opened A4 print preview.');
@@ -5124,7 +5198,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     weightedMode: weighting.weightedEnabled,
                     filenameSuffix: reportRow.student.title,
-                    reportCardAssessments,
+                    reportCardAssessments: filteredReportCardAssessments,
                   });
                   showToast(res.success ? 'Report card PDF saved!' : res.message || 'Could not save PDF.');
                 }}
@@ -5141,7 +5215,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     termName: filterTermName,
                     academicYear: selectedYear === 'all' ? '' : selectedYear,
                     filenameSuffix: reportRow.student.title,
-                    reportCardAssessments,
+                    reportCardAssessments: filteredReportCardAssessments,
                   });
                   showToast(res.success ? 'Report card Excel saved!' : res.message || 'Could not save Excel.');
                 }}

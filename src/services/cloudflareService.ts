@@ -31,6 +31,7 @@ import { Capacitor } from '@capacitor/core';
 import { StorageService } from './storage';
 import { optimizeImageForR2 } from '../utils/imageCompressor';
 import { normalizeSubscriptionTier } from '../utils/planEntitlements';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 
 const DEFAULT_SESSION_INACTIVITY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -198,7 +199,44 @@ async function blobToBase64(blob: Blob): Promise<string> {
 
 function stripInlineInventoryPhoto(val: any): string | undefined {
   if (typeof val !== 'string' || !val.trim()) return undefined;
-  return val.trim().startsWith('data:') ? undefined : val;
+  const trimmed = val.trim();
+  if (trimmed.startsWith('data:')) return undefined;
+  return resolveCloudMediaUrl(trimmed);
+}
+
+function normalizeProductPhotosForPull(items: any[] = []): any[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const rawImg = item.image || item.photoUrl || item.photo || item.imageBackupData;
+    const resolvedImg = resolveCloudMediaUrl(rawImg);
+    const resolvedVariants = Array.isArray(item.variants)
+      ? item.variants.map((v: any) => {
+          if (!v || typeof v !== 'object') return v;
+          const resolvedVImg = resolveCloudMediaUrl(v.image || v.photoUrl || v.photo);
+          return {
+            ...v,
+            ...(resolvedVImg ? { image: resolvedVImg } : {}),
+          };
+        })
+      : item.variants;
+    return {
+      ...item,
+      ...(resolvedImg ? { image: resolvedImg } : {}),
+      ...(resolvedVariants !== undefined ? { variants: resolvedVariants } : {}),
+    };
+  });
+}
+
+function normalizePeoplePhotosForPull(items: any[] = []): any[] {
+  return items.map((item) => {
+    if (!item || typeof item !== 'object') return item;
+    const rawPic = item.profilePic || item.photoUrl || item.profilePicBackupData;
+    const resolvedPic = resolveCloudMediaUrl(rawPic);
+    return {
+      ...item,
+      ...(resolvedPic ? { profilePic: resolvedPic } : {}),
+    };
+  });
 }
 
 function stripProductPhotosForCloudSync(items: any[] = []): any[] {
@@ -1040,6 +1078,56 @@ export const CloudflareService = {
       }
 
       try {
+        if (!customBackup && this.getAuthHeaders()?.['X-Brivu-Session']) {
+          const localProducts = StorageService.getInventoryProducts();
+          const updates: Array<{ productId: string; image?: string; variantImages?: Record<string, string> }> = [];
+          let uploadedCount = 0;
+          const MAX_BACKFILL_PER_SYNC = 6;
+          for (const prod of localProducts) {
+            if (uploadedCount >= MAX_BACKFILL_PER_SYNC) break;
+            let mainUrl: string | undefined;
+            const variantImages: Record<string, string> = {};
+            if (prod.image && prod.image.startsWith('data:image/')) {
+              const up = await this.uploadFile({
+                data: prod.image,
+                filename: `prod_${prod.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}.webp`,
+                mimeType: 'image/webp',
+                folder: 'photos',
+              }).catch(() => ({ success: false as const, url: undefined }));
+              if (up.success && up.url) {
+                mainUrl = resolveCloudMediaUrl(up.url) || up.url;
+                uploadedCount += 1;
+              }
+            }
+            if (Array.isArray(prod.variants)) {
+              for (const v of prod.variants) {
+                if (uploadedCount >= MAX_BACKFILL_PER_SYNC) break;
+                if (v.image && v.image.startsWith('data:image/')) {
+                  const up = await this.uploadFile({
+                    data: v.image,
+                    filename: `prodv_${v.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}.webp`,
+                    mimeType: 'image/webp',
+                    folder: 'photos',
+                  }).catch(() => ({ success: false as const, url: undefined }));
+                  if (up.success && up.url) {
+                    variantImages[v.id] = resolveCloudMediaUrl(up.url) || up.url;
+                    uploadedCount += 1;
+                  }
+                }
+              }
+            }
+            if (mainUrl || Object.keys(variantImages).length > 0) {
+              updates.push({
+                productId: prod.id,
+                ...(mainUrl ? { image: mainUrl } : {}),
+                ...(Object.keys(variantImages).length > 0 ? { variantImages } : {}),
+              });
+            }
+          }
+          if (updates.length > 0) {
+            StorageService.replaceProductImageUrls(updates);
+          }
+        }
         const rawBackup = customBackup || StorageService.exportBackup();
         const backupData = sanitizeBackupForD1Sync(rawBackup);
         const headers = this.getAuthHeaders();
@@ -1325,11 +1413,26 @@ export const CloudflareService = {
         : undefined;
 
       const trialStatus = StorageService.getTrialStatus();
-      const blockExpiredQrRestore = trialStatus.isGracePeriodExpired && !trialStatus.subscribed;
+      const authUserForPull = StorageService.getAuthUser();
+      const authIndicatesActiveSub = Boolean(
+        authUserForPull?.subscriptionStatus === 'active' ||
+          authUserForPull?.trialInfo?.isSubscribed ||
+          result?.trialInfo?.isSubscribed ||
+          result?.isSubscribed
+      );
+      const authInActiveTrial = Boolean(
+        authUserForPull?.trialInfo?.isFreeTrial ||
+          result?.trialInfo?.isFreeTrial ||
+          !trialStatus.isExpired
+      );
+      const blockExpiredQrRestore =
+        trialStatus.isGracePeriodExpired && !trialStatus.subscribed && !authIndicatesActiveSub;
       const entitlements = StorageService.getEntitlements();
-      const syncAllBusinessRecords = entitlements.autoCloudSync;
-      const syncInventoryDetails = syncAllBusinessRecords || entitlements.autoInventoryCloudSync;
-      const canSyncSchoolAndCore = syncInventoryDetails || !trialStatus.isExpired;
+      const syncAllBusinessRecords =
+        entitlements.autoCloudSync || authIndicatesActiveSub || Boolean(authUserForPull?.isAssignedAdmin);
+      const syncInventoryDetails =
+        syncAllBusinessRecords || entitlements.autoInventoryCloudSync || authInActiveTrial;
+      const canSyncSchoolAndCore = syncInventoryDetails || authInActiveTrial;
 
       const qrOnlyBackup: AppBackupData = {
         version: rawBackupData.version || 1,
@@ -1338,7 +1441,7 @@ export const CloudflareService = {
         settings: syncAllBusinessRecords ? rawBackupData.settings : (undefined as any),
         receipts: syncAllBusinessRecords ? rawBackupData.receipts : (undefined as any),
         deletedReceiptIds: Array.isArray((rawBackupData as any).deletedReceiptIds) ? (rawBackupData as any).deletedReceiptIds : undefined,
-        inventoryProducts: syncInventoryDetails ? stripProductPhotosForCloudSync(rawBackupData.inventoryProducts || []) : (undefined as any),
+        inventoryProducts: syncInventoryDetails ? normalizeProductPhotosForPull(rawBackupData.inventoryProducts || []) : (undefined as any),
         deletedProductIds: Array.isArray((rawBackupData as any).deletedProductIds) ? (rawBackupData as any).deletedProductIds : undefined,
         inventorySales: syncInventoryDetails ? rawBackupData.inventorySales : (undefined as any),
         inventoryExpenses: syncInventoryDetails ? rawBackupData.inventoryExpenses : (undefined as any),
@@ -1351,12 +1454,12 @@ export const CloudflareService = {
         shoppingCategories: syncInventoryDetails ? rawBackupData.shoppingCategories : undefined,
         shoppingFolders: syncInventoryDetails ? (rawBackupData as any).shoppingFolders : undefined,
         productCategories: syncInventoryDetails ? rawBackupData.productCategories : undefined,
-        customers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.customers || []) : undefined,
+        customers: syncInventoryDetails ? normalizePeoplePhotosForPull(rawBackupData.customers || []) : undefined,
         customerPayments: syncInventoryDetails ? (rawBackupData as any).customerPayments : undefined,
         priceOverrides: syncInventoryDetails ? (rawBackupData as any).priceOverrides : undefined,
-        agents: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.agents || []) : undefined,
+        agents: syncInventoryDetails ? normalizePeoplePhotosForPull(rawBackupData.agents || []) : undefined,
         agentLedger: syncInventoryDetails ? (rawBackupData as any).agentLedger : undefined,
-        workers: syncInventoryDetails ? stripPeoplePhotosForCloudSync(rawBackupData.workers || []) : undefined,
+        workers: syncInventoryDetails ? normalizePeoplePhotosForPull(rawBackupData.workers || []) : undefined,
         staffAttendance: syncInventoryDetails ? rawBackupData.staffAttendance : undefined,
         staffLosses: syncInventoryDetails ? rawBackupData.staffLosses : undefined,
         staffSales: syncInventoryDetails ? rawBackupData.staffSales : undefined,

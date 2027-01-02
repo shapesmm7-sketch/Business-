@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { BusinessProfile, InventoryProduct, QRCodeHostedPage } from '../types';
 import { QRHostingService } from '../services/qrHostingService';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import { StorageService } from '../services/storage';
 import { CloudflareService } from '../services/cloudflareService';
 import { saveFile, shareContent } from '../services/fileSaver';
@@ -767,9 +768,9 @@ export const StockQrSection: React.FC<StockQrSectionProps> = ({
                 >
                   <div className="flex items-start gap-2.5">
                     <div className="w-14 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center overflow-hidden shrink-0 border border-slate-200/70 dark:border-slate-700">
-                      {item.image ? (
+                      {resolveCloudMediaUrl(item.image) ? (
                         <img
-                          src={item.image}
+                          src={resolveCloudMediaUrl(item.image)}
                           alt={item.name}
                           loading="lazy"
                           referrerPolicy="no-referrer"

@@ -169,6 +169,7 @@ import { GoogleDriveService } from '../services/googleDriveService';
 import { AdMobService, ADMOB_UNITS } from '../services/admobService';
 import { AdMobNativeAd } from './AdMobNativeAd';
 import { compressImageFile } from '../utils/imageCompressor';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { StaffManageModal } from './StaffManageModal';
 import { StaffPagePermissionsEditor } from './StaffPagePermissionsEditor';
@@ -343,6 +344,26 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   const { terms: schoolTerms, activeTerm: activeSchoolTerm, setActiveTerm: setActiveSchoolTerm } = useSchoolTerms();
   const actorCtx = StorageService.getActiveActorContext();
   const isWorkerMode = !actorCtx.isOwner;
+  const isAssignedAdmin = Boolean(actorCtx.isAssignedAdmin);
+  const isRestrictedWorker = isWorkerMode && !isAssignedAdmin;
+  const canDeleteSales = isAssignedAdmin
+    ? Boolean(actorCtx.adminPermissions?.delete)
+    : actorCtx.isOwner || Boolean(actorCtx.permissions.deleteSales);
+  const canDeleteStock = isAssignedAdmin
+    ? Boolean(actorCtx.adminPermissions?.delete)
+    : actorCtx.isOwner || Boolean(actorCtx.permissions.deleteStock);
+  const canDeleteExpenses = isAssignedAdmin
+    ? Boolean(actorCtx.adminPermissions?.delete)
+    : actorCtx.isOwner || Boolean(actorCtx.permissions.manageExpenses);
+  const canDeleteDebts = isAssignedAdmin
+    ? Boolean(actorCtx.adminPermissions?.delete)
+    : actorCtx.isOwner || Boolean(actorCtx.permissions.deleteDebts);
+  const canDeleteCustomers = isAssignedAdmin
+    ? Boolean(actorCtx.adminPermissions?.delete)
+    : actorCtx.isOwner || Boolean(actorCtx.permissions.deleteGuests);
+  const canDeleteStaff = isAssignedAdmin
+    ? Boolean(actorCtx.adminPermissions?.delete)
+    : actorCtx.isOwner || Boolean(actorCtx.permissions.deleteStaff);
   const canSelectSpecificBatch =
     actorCtx.isOwner || Boolean(actorCtx.permissions.manageStock || actorCtx.permissions.overridePrices);
   const canOverrideSellingPrice = actorCtx.isOwner || Boolean(actorCtx.permissions.overridePrices);
@@ -360,6 +381,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
   const isTabAllowedForActor = (tab: InventoryTab): boolean => {
     if (!isWorkerMode) return true;
+    if (isAssignedAdmin) return Boolean(actorCtx.adminPermissions?.view);
     if (actorCtx.worker && actorCtx.worker.isActive === false) return false;
     const mapTabToPage: Partial<Record<InventoryTab, WorkerPageKey>> = {
       orders: 'orders',
@@ -4555,6 +4577,14 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
   };
 
   const handleDeleteExpense = (id: string, title: string) => {
+    const actor = StorageService.getActiveActorContext();
+    const allowed = actor.isAssignedAdmin
+      ? Boolean(actor.adminPermissions?.delete)
+      : actor.isOwner || StorageService.hasCurrentActorPermission('manageExpenses');
+    if (!allowed) {
+      showToast('Permission required: Delete Expenses');
+      return;
+    }
     showConfirm(
       'Confirm Deletion',
       `Delete expense "${title}"?`,
@@ -9198,7 +9228,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   >
                     <div className="w-12 h-12 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
                       {v.image ? (
-                        <img src={v.image} alt={v.name} className="w-full h-full object-contain" />
+                        <img src={resolveCloudMediaUrl(v.image)} alt={v.name} className="w-full h-full object-contain" />
                       ) : (
                         <Package className="w-5 h-5 text-slate-400" />
                       )}
@@ -9280,7 +9310,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                 {varIsCompressingImage ? (
                   <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
                 ) : varImage ? (
-                  <img src={varImage} alt="Variant" className="w-full h-full object-contain" />
+                  <img src={resolveCloudMediaUrl(varImage)} alt="Variant" className="w-full h-full object-contain" />
                 ) : (
                   <Camera className="w-5 h-5 text-slate-400" />
                 )}
@@ -9717,7 +9747,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                   <span className="text-[9px] font-bold">Compressing...</span>
                 </div>
               ) : image ? (
-                <img src={image} alt="Product" className="w-full h-full object-contain" />
+                <img src={resolveCloudMediaUrl(image)} alt="Product" className="w-full h-full object-contain" />
               ) : (
                 <div className="flex flex-col items-center justify-center text-slate-400 dark:text-slate-500 group-hover:scale-105 transition-transform">
                   <div className="w-12 h-12 rounded-full border-4 border-slate-300 dark:border-slate-600 flex items-center justify-center">
@@ -11144,7 +11174,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               />
               <div className="min-w-0">
                 <h1 className="text-lg font-extrabold text-slate-900 dark:text-white tracking-tight leading-none truncate">
-                  {currentCategory === null ? 'Worker Workspace' : openedSectionMeta.title}
+                  {currentCategory === null ? (isAssignedAdmin ? 'Admin Workspace' : 'Worker Workspace') : openedSectionMeta.title}
                 </h1>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
                   {actorCtx.actorName} ({actorCtx.actorRole})
@@ -11323,7 +11353,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
               <Lock className="w-6 h-6" />
             </div>
             <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
-              Worker Mode — Restricted Section
+              {isAssignedAdmin ? 'Admin Access Restricted' : 'Worker Mode — Restricted Section'}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
               Signed in as <span className="font-bold">{actorCtx.actorName}</span> ({actorCtx.actorRole}). Only authorized owners or managers can access this financial or inventory adjustment section.
@@ -11348,7 +11378,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
 
         {/* MAIN INVENTORY SCREEN BODY: PRODUCTS, MONEY, PEOPLE */}
         {currentCategory === null && (
-          isWorkerMode ? (
+          isRestrictedWorker ? (
             <div className="space-y-4 py-3 animate-fadeIn pb-8">
               <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
                 <div className="flex items-center justify-between gap-2.5 min-w-0">
@@ -11667,7 +11697,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </button>
                   )}
 
-                  {!isWorkerMode && !isSchoolMode && !isServicesMode && !isHotelMode && (
+                  {!isRestrictedWorker && !isSchoolMode && !isServicesMode && !isHotelMode && (
                     <button
                       id="btn-inv-card-agent"
                       type="button"
@@ -11689,7 +11719,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                     </button>
                   )}
 
-                  {!isWorkerMode && isSchoolMode && (
+                  {!isRestrictedWorker && isSchoolMode && (
                     <button
                       id="btn-inv-card-classes"
                       type="button"
@@ -14163,20 +14193,22 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                           >
                             <Edit3 className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSale(sale.id)}
-                            className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg"
-                            title={
-                              isTransportMode
-                                ? 'Delete trip income'
-                                : isServicesMode
-                                ? 'Delete service income'
-                                : 'Delete sale'
-                            }
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {canDeleteSales && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSale(sale.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg"
+                              title={
+                                isTransportMode
+                                  ? 'Delete trip income'
+                                  : isServicesMode
+                                  ? 'Delete service income'
+                                  : 'Delete sale'
+                              }
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                       {(index + 1) % 6 === 0 && (
@@ -14743,17 +14775,19 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     {stats.count} · {stats.totalQty} qty
                                   </span>
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleDeleteProductCategory(cat.id, cat.name);
-                                  }}
-                                  className="p-1 rounded-lg bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950 text-slate-400 hover:text-rose-500 transition"
-                                  title={`Delete category ${cat.name}`}
-                                >
-                                  <X className="w-2.5 h-2.5" />
-                                </button>
+                                {canDeleteStock && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleDeleteProductCategory(cat.id, cat.name);
+                                    }}
+                                    className="p-1 rounded-lg bg-slate-100 hover:bg-rose-100 dark:bg-slate-800 dark:hover:bg-rose-950 text-slate-400 hover:text-rose-500 transition"
+                                    title={`Delete category ${cat.name}`}
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
@@ -15140,12 +15174,13 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                             >
                               {(() => {
                                 const prodVars = Array.isArray(prod.variants) ? prod.variants : [];
-                                const mainImgOk = Boolean(prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`]);
+                                const mainImgUrl = resolveCloudMediaUrl(prod.image);
+                                const mainImgOk = Boolean(mainImgUrl && !brokenImageKeys[`${prod.id}::${mainImgUrl}`]);
                                 const distinctVarImgs = prodVars
-                                  .map((v) => v.image)
+                                  .map((v) => resolveCloudMediaUrl(v.image))
                                   .filter(
                                     (img): img is string =>
-                                      Boolean(img && img !== prod.image && !brokenImageKeys[`${prod.id}::${img}`])
+                                      Boolean(img && img !== mainImgUrl && !brokenImageKeys[`${prod.id}::${img}`])
                                   )
                                   .filter((img, idx, arr) => arr.indexOf(img) === idx);
 
@@ -15158,10 +15193,10 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     >
                                       {mainImgOk && (
                                         <img
-                                          src={prod.image}
+                                          src={mainImgUrl}
                                           alt={prod.name}
                                           onError={() =>
-                                            setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))
+                                            setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${mainImgUrl}`]: true }))
                                           }
                                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                         />
@@ -15183,9 +15218,9 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 if (mainImgOk) {
                                   return (
                                     <img
-                                      src={prod.image}
+                                      src={mainImgUrl}
                                       alt={prod.name}
-                                      onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
+                                      onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${mainImgUrl}`]: true }))}
                                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                                     />
                                   );
@@ -15443,7 +15478,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       </div>
                                       {prod.variants.map((v) => {
                                         const vUnit = v.unit || mainUnitName;
-                                        const vImg = v.image || prod.image;
+                                        const vImg = resolveCloudMediaUrl(v.image || prod.image);
                                         return (
                                           <div
                                             key={v.id}
@@ -15584,14 +15619,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                       >
                                         <Edit3 className="w-3 h-3" />
                                       </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                                        className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
-                                        title="Delete Product"
-                                      >
-                                        <Trash2 className="w-3 h-3" />
-                                      </button>
+                                      {canDeleteStock && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                          className="p-1 text-slate-400 hover:text-rose-500 transition rounded"
+                                          title="Delete Product"
+                                        >
+                                          <Trash2 className="w-3 h-3" />
+                                        </button>
+                                      )}
                                     </div>
                                   </div>
                                 </div>
@@ -15656,18 +15693,21 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                 }}
                                 className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer text-left"
                               >
-                                {prod.image && !brokenImageKeys[`${prod.id}::${prod.image}`] ? (
-                                  <img
-                                    src={prod.image}
-                                    alt={prod.name}
-                                    onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${prod.image}`]: true }))}
-                                    className="w-10 h-10 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
-                                  />
-                                ) : (
-                                  <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0 overflow-hidden">
-                                    #{prod.itemId.length > 4 ? prod.itemId.slice(-4) : prod.itemId}
-                                  </div>
-                                )}
+                                {(() => {
+                                  const listImgUrl = resolveCloudMediaUrl(prod.image);
+                                  return listImgUrl && !brokenImageKeys[`${prod.id}::${listImgUrl}`] ? (
+                                    <img
+                                      src={listImgUrl}
+                                      alt={prod.name}
+                                      onError={() => setBrokenImageKeys((prev) => ({ ...prev, [`${prod.id}::${listImgUrl}`]: true }))}
+                                      className="w-10 h-10 rounded-xl object-contain border border-slate-200 dark:border-slate-700 shrink-0"
+                                    />
+                                  ) : (
+                                    <div className="w-10 h-10 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800 flex items-center justify-center text-sky-600 dark:text-sky-400 font-mono font-extrabold text-[11px] shrink-0 overflow-hidden">
+                                      #{prod.itemId.length > 4 ? prod.itemId.slice(-4) : prod.itemId}
+                                    </div>
+                                  );
+                                })()}
 
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 min-w-0">
@@ -15900,7 +15940,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     <div className="space-y-1">
                                       {prod.variants.map((v) => {
                                         const vUnit = v.unit || mainUnitName;
-                                        const vImg = v.image || prod.image;
+                                        const vImg = resolveCloudMediaUrl(v.image || prod.image);
                                         return (
                                           <div
                                             key={v.id}
@@ -16073,14 +16113,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                     >
                                       <Edit3 className="w-3.5 h-3.5" />
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteProduct(prod.id, prod.name)}
-                                      className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg cursor-pointer"
-                                      title="Delete product"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                    </button>
+                                    {canDeleteStock && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteProduct(prod.id, prod.name)}
+                                        className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg cursor-pointer"
+                                        title="Delete product"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                               </div>
@@ -16404,14 +16446,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteExpense(exp.id, exp.title)}
-                                className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg"
-                                title="Delete expense"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
+                              {canDeleteExpenses && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteExpense(exp.id, exp.title)}
+                                  className="p-1.5 text-slate-400 hover:text-rose-500 transition rounded-lg"
+                                  title="Delete expense"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
                           {(index + 1) % 6 === 0 && (
@@ -17846,14 +17890,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                                   <Edit3 className="w-3 h-3" />
                                 </button>
 
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteDebt(debt.id, debt.customerName)}
-                                  className="p-1 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
-                                  title="Delete record"
-                                >
-                                  <Trash2 className="w-3 h-3" />
-                                </button>
+                                {canDeleteDebts && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteDebt(debt.id, debt.customerName)}
+                                    className="p-1 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 transition"
+                                    title="Delete record"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                )}
                               </div>
                             </div>
 
@@ -21808,7 +21854,7 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                               )}
 
                               {/* Delete Staff */}
-                              {(actorCtx.isOwner || actorCtx.permissions.deleteStaff) && (
+                              {canDeleteStaff && (
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteWorker(worker.id, worker.name)}
@@ -22550,14 +22596,16 @@ export const InventoryScreen: React.FC<InventoryScreenProps> = ({
                         </button>
 
                         {/* Delete Client / Parent */}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteCustomer(cust.id, cust.name)}
-                          className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
-                          title={isSchoolMode ? 'Delete parent' : 'Delete client'}
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canDeleteCustomers && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCustomer(cust.id, cust.name)}
+                            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                            title={isSchoolMode ? 'Delete parent' : 'Delete client'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                     {(index + 1) % 6 === 0 && (

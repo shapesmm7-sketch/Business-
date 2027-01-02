@@ -127,6 +127,7 @@ import {
   resolveWorkerAllowedPages,
   resolveWorkerQrPermissions,
 } from '../utils/orderHelpers';
+import { resolveCloudMediaUrl } from '../utils/mediaUrl';
 import {
   isMeaningfulBusinessNameForSubdomain,
   sanitizeSubdomainSlug,
@@ -4177,6 +4178,72 @@ export const StorageService = {
           );
         }
       }
+      // Auto-upload inline product & variant photos to Cloudflare R2 so they show on both Web and Android
+      const hasInlineMain = Boolean(normalizedProduct.image && normalizedProduct.image.startsWith('data:image/'));
+      const inlineVariantEntries = Array.isArray(normalizedProduct.variants)
+        ? normalizedProduct.variants
+            .map((v, idx) => ({ v, idx }))
+            .filter(({ v }) => Boolean(v.image && v.image.startsWith('data:image/')))
+        : [];
+      if (hasInlineMain || inlineVariantEntries.length > 0) {
+        const targetProdId = normalizedProduct.id;
+        void (async () => {
+          try {
+            if (!this.getAuthSession()?.sessionToken) return;
+            let updatedMainUrl: string | undefined;
+            const updatedVarUrls = new Map<string, string>();
+            if (hasInlineMain && normalizedProduct.image) {
+              const res = await CloudflareService.uploadFile({
+                data: normalizedProduct.image,
+                filename: `prod_${targetProdId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}.webp`,
+                mimeType: 'image/webp',
+                folder: 'photos',
+              });
+              if (res.success && res.url) {
+                updatedMainUrl = resolveCloudMediaUrl(res.url) || res.url;
+              }
+            }
+            for (const { v } of inlineVariantEntries) {
+              if (!v.image) continue;
+              const res = await CloudflareService.uploadFile({
+                data: v.image,
+                filename: `prodv_${v.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32)}.webp`,
+                mimeType: 'image/webp',
+                folder: 'photos',
+              });
+              if (res.success && res.url) {
+                updatedVarUrls.set(v.id, resolveCloudMediaUrl(res.url) || res.url);
+              }
+            }
+            if (updatedMainUrl || updatedVarUrls.size > 0) {
+              const list = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
+              const idx = list.findIndex((p) => p.id === targetProdId);
+              if (idx >= 0) {
+                const cur = list[idx];
+                list[idx] = {
+                  ...cur,
+                  ...(updatedMainUrl ? { image: updatedMainUrl } : {}),
+                  ...(updatedVarUrls.size > 0 && Array.isArray(cur.variants)
+                    ? {
+                        variants: cur.variants.map((vv) =>
+                          updatedVarUrls.has(vv.id) ? { ...vv, image: updatedVarUrls.get(vv.id)! } : vv
+                        ),
+                      }
+                    : {}),
+                  updatedAt: new Date().toISOString(),
+                };
+                writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, list);
+                if (typeof window !== 'undefined') {
+                  window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+                }
+                CloudflareService.syncAllToCloudflare().catch(() => {});
+              }
+            }
+          } catch (uploadErr) {
+            console.warn('Product photo R2 upload note:', uploadErr);
+          }
+        })();
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
       }
@@ -4185,7 +4252,49 @@ export const StorageService = {
     return success;
   },
 
+  replaceProductImageUrls(
+    updates: Array<{ productId: string; image?: string; variantImages?: Record<string, string> }>
+  ): boolean {
+    if (!Array.isArray(updates) || updates.length === 0) return false;
+    const map = new Map(updates.map((u) => [u.productId, u]));
+    const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
+    let changed = false;
+    const next = (products || []).map((p) => {
+      const upd = map.get(p.id);
+      if (!upd) return p;
+      let prodChanged = false;
+      let nextImage = p.image;
+      if (upd.image && upd.image !== p.image) {
+        nextImage = upd.image;
+        prodChanged = true;
+      }
+      let nextVariants = p.variants;
+      if (upd.variantImages && Array.isArray(p.variants)) {
+        nextVariants = p.variants.map((v) => {
+          const vUrl = upd.variantImages![v.id];
+          if (vUrl && vUrl !== v.image) {
+            prodChanged = true;
+            return { ...v, image: vUrl };
+          }
+          return v;
+        });
+      }
+      if (!prodChanged) return p;
+      changed = true;
+      return { ...p, image: nextImage, variants: nextVariants, updatedAt: new Date().toISOString() };
+    });
+    if (changed) {
+      writeToStorage(STORAGE_KEYS.INVENTORY_PRODUCTS, next);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('brivu_inventory_changed'));
+      }
+    }
+    return changed;
+  },
+
   deleteInventoryProduct(id: string): void {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return;
     this.recordDeletedProductId(id);
     const products = readFromStorage<InventoryProduct[]>(STORAGE_KEYS.INVENTORY_PRODUCTS, []);
     const remaining = (products || []).filter((p) => p.id !== id);
@@ -6206,6 +6315,8 @@ export const StorageService = {
   },
 
   deleteInventorySale(id: string, restoreStock: boolean = true): void {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return;
     const sales = readFromStorage<InventorySale[]>(STORAGE_KEYS.INVENTORY_SALES, []);
     const saleToDelete = sales.find((s) => s.id === id);
     if (saleToDelete && restoreStock && saleToDelete.productId) {
@@ -6547,6 +6658,8 @@ export const StorageService = {
   },
 
   deleteInventoryExpense(id: string): void {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return;
     const expenses = readFromStorage<InventoryExpense[]>(STORAGE_KEYS.INVENTORY_EXPENSES, []).filter((e) => e.id !== id);
     writeToStorage(STORAGE_KEYS.INVENTORY_EXPENSES, expenses);
   },
@@ -6810,6 +6923,8 @@ export const StorageService = {
   },
 
   deleteInventoryDebt(id: string, skipFacilitySync = false): void {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return;
     const allDebts = readFromStorage<InventoryDebt[]>(STORAGE_KEYS.INVENTORY_DEBTS, []);
     const target = allDebts.find((d) => d.id === id);
     const debts = allDebts.filter((d) => d.id !== id);
@@ -7102,6 +7217,8 @@ export const StorageService = {
   },
 
   deleteProductCategory(id: string): void {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return;
     const existingCats = readFromStorage<ProductCategory[]>(STORAGE_KEYS.PRODUCT_CATEGORIES, []);
     const target = existingCats.find((c) => c.id === id);
     const fallbackParent = target?.parentCategoryId;
@@ -7186,6 +7303,8 @@ export const StorageService = {
   },
 
   deleteCustomer(id: string): boolean {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return false;
     const customers = readFromStorage<Customer[]>(STORAGE_KEYS.CUSTOMERS, []);
     const filtered = customers.filter((c) => c.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.CUSTOMERS, filtered);
@@ -7427,6 +7546,8 @@ export const StorageService = {
   },
 
   deleteWorker(id: string): boolean {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return false;
     const workers = readFromStorage<BusinessWorker[]>(STORAGE_KEYS.WORKERS, []);
     const filtered = workers.filter((w) => w.id !== id);
     const ok = writeToStorage(STORAGE_KEYS.WORKERS, filtered);
@@ -7708,6 +7829,8 @@ export const StorageService = {
   },
 
   deleteStaffSale(id: string): boolean {
+    const adminAccess = this.getActiveAdminAccess();
+    if (adminAccess.isAssignedAdmin && !adminAccess.permissions.delete) return false;
     const records = this.getStaffSales();
     const target = records.find((r) => r.id === id);
     const filtered = records.filter((r) => r.id !== id);
@@ -11490,17 +11613,17 @@ export const StorageService = {
     const daysSinceInstall = this.getDaysSinceInstall();
     const subscribed = this.isSubscribed();
 
-    // Free trial lasts for exactly 7 days
-    const isFreeTrial = daysSinceInstall <= 7;
+    // Free trial lasts for exactly 7 days and only applies when NOT actively subscribed
+    const isFreeTrial = !subscribed && daysSinceInstall <= 7;
     // Grace period lasts for exactly 7 days after free trial (day 8 to 14)
-    const isGracePeriod = !isFreeTrial && daysSinceInstall <= 14 && !subscribed;
+    const isGracePeriod = !subscribed && !isFreeTrial && daysSinceInstall <= 14;
     // Expired without subscription (above 7 days since install and not subscribed)
     const isExpired = daysSinceInstall > 7 && !subscribed;
     // Grace period expired without subscription (above 14 days)
     const isGracePeriodExpired = daysSinceInstall > 14 && !subscribed;
 
-    const remainingTrialDays = Math.max(0, 7 - daysSinceInstall);
-    const remainingGraceDays = Math.max(0, 14 - daysSinceInstall);
+    const remainingTrialDays = subscribed ? 0 : Math.max(0, 7 - daysSinceInstall);
+    const remainingGraceDays = subscribed ? 0 : Math.max(0, 14 - daysSinceInstall);
 
     return {
       daysSinceInstall,
@@ -14450,28 +14573,28 @@ export const StorageService = {
     const access = this.getActiveAdminAccess();
     if (access.isOwner) return true;
     if (access.isAssignedAdmin) return Boolean(access.permissions.view);
-    return true;
+    return false;
   },
 
   canAdminAdd(): boolean {
     const access = this.getActiveAdminAccess();
     if (access.isOwner) return true;
     if (access.isAssignedAdmin) return Boolean(access.permissions.add);
-    return true;
+    return false;
   },
 
   canAdminEdit(): boolean {
     const access = this.getActiveAdminAccess();
     if (access.isOwner) return true;
     if (access.isAssignedAdmin) return Boolean(access.permissions.edit);
-    return true;
+    return false;
   },
 
   canAdminDelete(): boolean {
     const access = this.getActiveAdminAccess();
     if (access.isOwner) return true;
     if (access.isAssignedAdmin) return Boolean(access.permissions.delete);
-    return true;
+    return false;
   },
 
   canDeleteRecord(workerPermKey?: OrderPermissionKey): boolean {
