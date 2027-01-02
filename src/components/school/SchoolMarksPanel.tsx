@@ -75,11 +75,14 @@ import {
   entryMatchesYear,
   examTypeAppliesToClass,
   examTypeAppliesToSubject,
+  filterAssessmentsForReportBreakdown,
   formatCleanNumber,
   formatFinalMark,
   formatRawMark,
+  formatReportScaleLabel,
   getAssessmentWeightValidation,
   getDefaultCompetenciesForLevel,
+  getReportExamColumns,
   groupReportCardAssessments,
   inferEducationLevel,
   isCbcScale,
@@ -93,6 +96,7 @@ import {
   resolveScaleForClassOrLevel,
   resolveScaleForLevel,
   scaleUsesPoints,
+  shortExamColumnLabel,
 } from './schoolGradingUtils';
 import {
   downloadConsolidatedClassPdf,
@@ -714,7 +718,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
 
   const filteredReportCardAssessments = useMemo(() => {
     if (assessExamFilter === 'all') return reportCardAssessments;
-    return filteredReportAssessments;
+    return filteredReportAssessments.filter((a) => a.includeInReportCard);
   }, [assessExamFilter, reportCardAssessments, filteredReportAssessments]);
 
   const consolidatedAssessments = useMemo(() => {
@@ -2782,61 +2786,114 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
           </div>
 
           {/* Connected Report Filter Bar */}
-          <div className={`${schoolCardCls} flex flex-wrap items-center justify-between gap-2`}>
-            <div className="space-y-0.5 min-w-0">
-              <p className="text-xs font-extrabold text-slate-900 dark:text-white">
-                Filtered Records &amp; Report Visibility
-              </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                {filterTermName} · {activeYearLabel} · {selectedClassLabel} ·{' '}
-                {assessExamFilter === 'all'
-                  ? 'All Exam Types'
-                  : assessExamFilter.startsWith(LEGACY_PREFIX)
-                  ? assessExamFilter.slice(LEGACY_PREFIX.length)
-                  : assessExamFilter.startsWith(EXAM_TYPE_PREFIX)
-                  ? customExamTypes.find((et) => `${EXAM_TYPE_PREFIX}${et.id}` === assessExamFilter)?.name || 'Custom Exam'
-                  : customAssessments.find((a) => a.id === assessExamFilter)?.name || 'Selected Assessment'}{' '}
-                · {assessSubjectFilter === 'all' ? 'All Subjects' : assessSubjectFilter}
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(selectedClassKey !== 'all' || assessExamFilter !== 'all' || assessSubjectFilter !== 'all') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedClassKey('all');
-                    setAssessExamFilter('all');
-                    setAssessSubjectFilter('all');
-                  }}
-                  className={schoolSecondaryBtnCls}
-                >
-                  Show All
-                </button>
-              )}
-              {adminPerms.edit && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleBatchSetFilteredReportVisibility(true)}
-                    className={schoolSecondaryBtnCls}
-                    title="Mark all currently filtered assessments and exam types to appear on report cards"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-[#0E6A33] dark:text-emerald-400" />
-                    <span>Show on Report</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleBatchSetFilteredReportVisibility(false)}
-                    className={schoolSecondaryBtnCls}
-                    title="Hide all currently filtered assessments and exam types from report cards"
-                  >
-                    <EyeOff className="w-3.5 h-3.5" />
-                    <span>Hide from Report</span>
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
+          {(() => {
+            const visibilityFlags: boolean[] = [
+              ...filteredCustomAssessments.map((a) => Boolean(a.includeInReportCard)),
+              ...filteredCustomExamTypes.map((et) => Boolean(et.includeInReportCard)),
+              ...filteredLegacyExamTypes.map((stdType) => Boolean(resolveLegacyReportFlag(stdType))),
+            ];
+            const totalVis = visibilityFlags.length;
+            const visibleCount = visibilityFlags.filter(Boolean).length;
+            const hiddenCount = totalVis - visibleCount;
+            const allShown = totalVis > 0 && hiddenCount === 0;
+            const allHidden = totalVis > 0 && visibleCount === 0;
+            const isMixed = totalVis > 0 && visibleCount > 0 && hiddenCount > 0;
+            return (
+              <div
+                className={`${schoolCardCls} flex flex-wrap items-center justify-between gap-2 transition-colors ${
+                  allShown
+                    ? '!border-emerald-300 dark:!border-emerald-700/80 !bg-emerald-50/50 dark:!bg-emerald-950/25'
+                    : allHidden
+                    ? '!border-slate-300 dark:!border-slate-600 !border-dashed !bg-slate-100/80 dark:!bg-slate-800/45'
+                    : ''
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                      Filtered Records &amp; Report Visibility
+                    </p>
+                    {allShown && (
+                      <SchoolBadge
+                        label={totalVis === 1 ? 'Active on Report' : `Active (${visibleCount})`}
+                        tone="emerald"
+                      />
+                    )}
+                    {allHidden && (
+                      <SchoolBadge
+                        label={totalVis === 1 ? 'Muted · Hidden' : `Muted (${hiddenCount})`}
+                        tone="slate"
+                      />
+                    )}
+                    {isMixed && (
+                      <SchoolBadge
+                        label={`${visibleCount} shown · ${hiddenCount} hidden`}
+                        tone="amber"
+                      />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {filterTermName} · {activeYearLabel} · {selectedClassLabel} ·{' '}
+                    {assessExamFilter === 'all'
+                      ? 'All Exam Types'
+                      : assessExamFilter.startsWith(LEGACY_PREFIX)
+                      ? assessExamFilter.slice(LEGACY_PREFIX.length)
+                      : assessExamFilter.startsWith(EXAM_TYPE_PREFIX)
+                      ? customExamTypes.find((et) => `${EXAM_TYPE_PREFIX}${et.id}` === assessExamFilter)?.name || 'Custom Exam'
+                      : customAssessments.find((a) => a.id === assessExamFilter)?.name || 'Selected Assessment'}{' '}
+                    · {assessSubjectFilter === 'all' ? 'All Subjects' : assessSubjectFilter}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(selectedClassKey !== 'all' || assessExamFilter !== 'all' || assessSubjectFilter !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedClassKey('all');
+                        setAssessExamFilter('all');
+                        setAssessSubjectFilter('all');
+                      }}
+                      className={schoolSecondaryBtnCls}
+                    >
+                      Show All
+                    </button>
+                  )}
+                  {adminPerms.edit && (
+                    <>
+                      <button
+                        type="button"
+                        aria-pressed={allShown}
+                        onClick={() => handleBatchSetFilteredReportVisibility(true)}
+                        className={
+                          allShown
+                            ? 'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-[#0E6A33] text-white border border-[#0E6A33] shadow-sm transition cursor-pointer'
+                            : `${schoolSecondaryBtnCls} ${allHidden ? 'opacity-70 hover:opacity-100' : ''}`
+                        }
+                        title="Mark all currently filtered assessments and exam types to appear on report cards"
+                      >
+                        <Eye className={`w-3.5 h-3.5 ${allShown ? 'text-white' : 'text-[#0E6A33] dark:text-emerald-400'}`} />
+                        <span>Show on Report</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={allHidden}
+                        onClick={() => handleBatchSetFilteredReportVisibility(false)}
+                        className={
+                          allHidden
+                            ? 'inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900 border border-slate-700 dark:border-slate-200 shadow-sm transition cursor-pointer'
+                            : `${schoolSecondaryBtnCls} ${allShown ? 'opacity-70 hover:opacity-100' : ''}`
+                        }
+                        title="Hide all currently filtered assessments and exam types from report cards"
+                      >
+                        <EyeOff className={`w-3.5 h-3.5 ${allHidden ? 'text-white dark:text-slate-900' : ''}`} />
+                        <span>Hide from Report</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Assessments & Recorded Exam Results List */}
           {filteredCustomAssessments.length === 0 && filteredRecordedExamAssessments.length === 0 ? (
@@ -2874,7 +2931,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               {filteredCustomAssessments.map((a) => {
                 const stats = getFilteredMarkStats(a);
                 return (
-                  <div key={a.id} className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3`}>
+                  <div
+                    key={a.id}
+                    className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3 transition ${
+                      a.includeInReportCard
+                        ? 'border-l-4 !border-l-[#0E6A33] dark:!border-l-emerald-500'
+                        : 'opacity-75 !bg-slate-50/90 dark:!bg-slate-900/50 !border-dashed !border-slate-300 dark:!border-slate-700'
+                    }`}
+                  >
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{a.name}</h4>
@@ -2952,11 +3016,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       {adminPerms.edit && (
                         <button
                           type="button"
+                          aria-pressed={Boolean(a.includeInReportCard)}
                           onClick={() => handleToggleIncludeInReportCard(a)}
                           className={`p-2 rounded-lg transition cursor-pointer ${
                             a.includeInReportCard
-                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              ? 'bg-[#0E6A33] text-white shadow-xs hover:bg-[#0B5529]'
+                              : 'bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900 shadow-xs hover:bg-slate-600 dark:hover:bg-slate-300'
                           }`}
                           title={
                             a.includeInReportCard
@@ -3005,7 +3070,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     ? `${EXAM_TYPE_PREFIX}${a.customExamTypeId}`
                     : `${LEGACY_PREFIX}${a.legacyExamType || a.name}`;
                 return (
-                  <div key={a.id} className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3`}>
+                  <div
+                    key={a.id}
+                    className={`${schoolCardCls} flex flex-col sm:flex-row sm:items-center gap-3 transition ${
+                      a.includeInReportCard
+                        ? 'border-l-4 !border-l-[#0E6A33] dark:!border-l-emerald-500'
+                        : 'opacity-75 !bg-slate-50/90 dark:!bg-slate-900/50 !border-dashed !border-slate-300 dark:!border-slate-700'
+                    }`}
+                  >
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h4 className="text-sm font-extrabold text-slate-900 dark:text-white">{a.name}</h4>
@@ -3057,11 +3129,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       {adminPerms.edit && (
                         <button
                           type="button"
+                          aria-pressed={Boolean(a.includeInReportCard)}
                           onClick={() => handleToggleIncludeInReportCard(a)}
                           className={`p-2 rounded-lg transition cursor-pointer ${
                             a.includeInReportCard
-                              ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
-                              : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              ? 'bg-[#0E6A33] text-white shadow-xs hover:bg-[#0B5529]'
+                              : 'bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900 shadow-xs hover:bg-slate-600 dark:hover:bg-slate-300'
                           }`}
                           title={
                             a.includeInReportCard
@@ -3140,7 +3213,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       legacyExamType: stdType,
                     });
                     return (
-                      <div key={stdType} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        key={stdType}
+                        className={`py-2 px-2 -mx-2 rounded-xl flex flex-wrap items-center justify-between gap-2 transition ${
+                          isOnReport
+                            ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
+                            : 'opacity-70 bg-slate-50/70 dark:bg-slate-800/30'
+                        }`}
+                      >
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <span className="text-xs font-extrabold text-slate-900 dark:text-white">{stdType}</span>
                           <SchoolBadge label="100m" tone="cyan" />
@@ -3172,11 +3252,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                           {adminPerms.edit && (
                             <button
                               type="button"
+                              aria-pressed={isOnReport}
                               onClick={() => handleToggleLegacyExamReportCard(stdType)}
                               className={`p-2 rounded-lg transition cursor-pointer ${
                                 isOnReport
-                                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                  ? 'bg-[#0E6A33] text-white shadow-xs hover:bg-[#0B5529]'
+                                  : 'bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900 shadow-xs hover:bg-slate-600 dark:hover:bg-slate-300'
                               }`}
                               title={isOnReport ? 'Shown on report cards — click to hide' : 'Hidden from report cards — click to show'}
                             >
@@ -3205,7 +3286,14 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
               ) : (
                 <div className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredCustomExamTypes.map((et) => (
-                    <div key={et.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center gap-2.5">
+                    <div
+                      key={et.id}
+                      className={`py-2.5 px-2 -mx-2 rounded-xl flex flex-col sm:flex-row sm:items-center gap-2.5 transition ${
+                        et.includeInReportCard
+                          ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
+                          : 'opacity-70 bg-slate-50/70 dark:bg-slate-800/30'
+                      }`}
+                    >
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-xs font-extrabold text-slate-900 dark:text-white">{et.name}</span>
@@ -3247,11 +3335,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                           <>
                             <button
                               type="button"
+                              aria-pressed={Boolean(et.includeInReportCard)}
                               onClick={() => handleToggleCustomExamTypeReportCard(et)}
                               className={`p-2 rounded-lg transition cursor-pointer ${
                                 et.includeInReportCard
-                                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100'
-                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                  ? 'bg-[#0E6A33] text-white shadow-xs hover:bg-[#0B5529]'
+                                  : 'bg-slate-700 dark:bg-slate-200 text-white dark:text-slate-900 shadow-xs hover:bg-slate-600 dark:hover:bg-slate-300'
                               }`}
                               title={
                                 et.includeInReportCard
@@ -3512,7 +3601,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   </>
                 ) : filteredReportCardAssessments.length > 0 ? (
                   <>
-                    <strong>{filteredReportCardAssessments.length}</strong> assessment breakdown item
+                    <strong>{filteredReportCardAssessments.length}</strong> exam / assessment item
                     {filteredReportCardAssessments.length === 1 ? '' : 's'} shown on report cards in{' '}
                     <strong>{selectedClassLabel}</strong> ({filterTermName} · {activeYearLabel}).
                   </>
@@ -3801,7 +3890,8 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       const currentBandsKey = JSON.stringify(normalizeBands(currentScopeScale.bands));
                       const activePreset = SCALE_PRESETS.find(
                         (preset) =>
-                          preset.name === currentScopeScale.name &&
+                          (preset.name === currentScopeScale.name ||
+                            (preset.key === 'nursery' && /^nursery(\s*\(0[–-]100\))?$/i.test(currentScopeScale.name))) &&
                           Boolean(preset.numericOnly) === Boolean(currentScopeScale.numericOnly) &&
                           Boolean(preset.hidePoints) === Boolean(currentScopeScale.hidePoints) &&
                           JSON.stringify(normalizeBands(preset.bands)) === currentBandsKey
@@ -3856,6 +3946,42 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     })()}
                 </div>
 
+                {scaleScope === 'default' && (() => {
+                  const overrideRecs = scaleRecords.filter(
+                    (r) =>
+                      Boolean(r.schoolMeta?.classId) ||
+                      (r.schoolMeta?.educationLevel && r.schoolMeta.educationLevel !== 'default')
+                  );
+                  if (overrideRecs.length === 0) return null;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200">
+                      <span>
+                        <strong>{overrideRecs.length}</strong> level or class override
+                        {overrideRecs.length === 1 ? '' : 's'} currently override this global scale.
+                      </span>
+                      {adminPerms.edit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            for (const rec of overrideRecs) {
+                              deleteSchoolRecord(rec.id, {
+                                module: 'Marks & Grading',
+                                action: 'deleted',
+                                summary: `Cleared override scale "${rec.title}" to use Global Default "${currentScopeScale.name}"`,
+                              });
+                            }
+                            showToast(`All classes now use ${currentScopeScale.name}.`);
+                            reload();
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-extrabold transition cursor-pointer shrink-0"
+                        >
+                          Apply {currentScopeScale.name} to All
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {currentScopeScale.bands.map((b, idx) => (
                     <div
@@ -3908,7 +4034,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     (r) => r.schoolMeta?.classId === cls.id || r.schoolMeta?.educationLevel === `class:${cls.id}`
                   );
                   const matchedPreset = classOverrideRec
-                    ? SCALE_PRESETS.find((p) => p.name === classOverrideRec.title)?.key || 'custom'
+                    ? SCALE_PRESETS.find(
+                        (p) =>
+                          p.name === classOverrideRec.title ||
+                          (p.key === 'nursery' && /^nursery(\s*\(0[–-]100\))?$/i.test(classOverrideRec.title || ''))
+                      )?.key || 'custom'
                     : 'inherit';
 
                   return (
@@ -4785,7 +4915,12 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
         const reportScoredSubjects = reportRow
           ? reportRow.subjectResults.filter((sr) => sr.finalPercent !== null)
           : [];
-        const reportAnyLinkedAssess = reportScoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
+        const reportExamCols = reportRow
+          ? getReportExamColumns(reportRow, filteredReportCardAssessments)
+          : [];
+        const reportShowExamCols = reportExamCols.length >= 2;
+        const reportAnyLinkedAssess =
+          !reportShowExamCols && reportScoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
         const reportAnyTopic03 =
           reportIsCbc && reportScoredSubjects.some((sr) => sr.topicScore03Avg !== null);
         return (
@@ -4793,10 +4928,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
             open={Boolean(reportRow)}
             title={
               reportIsNursery
-                ? 'Nursery Progress Report'
+                ? 'Progress Report'
                 : reportIsCbc
                 ? 'Competency-Based Learner Report Card'
-                : 'Terminal Academic Report Card'
+                : 'Academic Report Card'
             }
             subtitle={reportRow ? `${reportRow.student.title} · ${filterTermName} · ${activeYearLabel}` : ''}
             maxWidthClass="max-w-2xl"
@@ -4815,10 +4950,10 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     </p>
                     <p className="text-[10.5px] font-bold text-slate-600 dark:text-slate-300 mt-1 uppercase tracking-wide">
                       {reportIsNursery
-                        ? 'Nursery Progress Report'
+                        ? 'Progress Report'
                         : reportIsCbc
                         ? 'Competency-Based Learner Report Card'
-                        : 'Terminal Academic Report Card'}
+                        : 'Academic Report Card'}
                     </p>
                     <p className="text-[10px] text-slate-400 mt-0.5">
                       {activeYearLabel} · {filterTermName}
@@ -4847,13 +4982,25 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                       <thead>
                         <tr className="bg-emerald-50 dark:bg-emerald-950/50 text-[#0E6A33] dark:text-emerald-300 text-[10.5px]">
                           <th className="text-left px-2 py-1.5 rounded-l-lg">Subject</th>
+                          {reportShowExamCols &&
+                            reportExamCols.map((col) => (
+                              <th
+                                key={col.id}
+                                title={col.name}
+                                className="text-center px-1.5 py-1.5 whitespace-nowrap"
+                              >
+                                {shortExamColumnLabel(col.name)}
+                              </th>
+                            ))}
                           {reportAnyLinkedAssess && (
                             <th className="text-center px-2 py-1.5">Assess</th>
                           )}
                           {reportAnyTopic03 && (
                             <th className="text-center px-2 py-1.5">AoI /3</th>
                           )}
-                          <th className="text-center px-2 py-1.5">{reportIsNursery ? 'Mark / 100' : 'Mark'}</th>
+                          <th className="text-center px-2 py-1.5 whitespace-nowrap">
+                            {reportShowExamCols ? 'Final' : reportIsNursery ? 'Mark / 100' : 'Mark'}
+                          </th>
                           {!reportIsNursery && (
                             <>
                               <th className="text-center px-2 py-1.5">Grade</th>
@@ -4871,6 +5018,23 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                             <td className="px-2 py-1.5 font-bold align-top">
                               <span>{sr.subject}</span>
                             </td>
+                            {reportShowExamCols &&
+                              reportExamCols.map((col) => {
+                                const cell = sr.byAssessment[col.id];
+                                const val = cell
+                                  ? cell.maxMarks === 100
+                                    ? formatCleanNumber(cell.rawScore)
+                                    : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
+                                  : '—';
+                                return (
+                                  <td
+                                    key={col.id}
+                                    className="px-1.5 py-1.5 text-center text-[11px] text-slate-700 dark:text-slate-200 align-top whitespace-nowrap tabular-nums"
+                                  >
+                                    {val}
+                                  </td>
+                                );
+                              })}
                             {reportAnyLinkedAssess && (
                               <td className="px-2 py-1.5 text-center text-[10.5px] text-slate-500 align-top whitespace-nowrap">
                                 {sr.linkedAssessmentCount > 0
@@ -4885,7 +5049,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                                 {sr.topicScore03Avg !== null ? sr.topicScore03Avg.toFixed(1) : '—'}
                               </td>
                             )}
-                            <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap">
+                            <td className="px-2 py-1.5 text-center font-bold align-top whitespace-nowrap tabular-nums">
                               {formatFinalMark(sr)}
                             </td>
                             {!reportIsNursery && (
@@ -4941,9 +5105,11 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     </div>
                   </div>
 
-                  {/* Separate section: Assessment Breakdown (only when enabled assessments have recorded marks) */}
+                  {/* Separate section: Assessment Breakdown (A–E/CBC scales or when user added custom assessments) */}
                   {(() => {
-                    const groupedSelected = groupReportCardAssessments(filteredReportCardAssessments)
+                    const groupedSelected = groupReportCardAssessments(
+                      filterAssessmentsForReportBreakdown(filteredReportCardAssessments, reportRow.scale)
+                    )
                       .map((period) => ({
                         ...period,
                         categories: period.categories
@@ -5104,7 +5270,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                   {reportIsCbc ? (
                     <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1">
                       <p className="text-[9.5px] font-bold uppercase tracking-wide text-slate-500 text-center">
-                        Grading Key · {reportRow.scale.name}
+                        Grading Key · {formatReportScaleLabel(reportRow.scale)}
                       </p>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-[9.5px] text-slate-500 dark:text-slate-400">
                         {reportRow.scale.bands.map((b, i) => (
@@ -5119,7 +5285,7 @@ export const SchoolMarksPanel: React.FC<SchoolMarksPanelProps> = ({
                     </div>
                   ) : (
                     <p className="text-[9.5px] text-center text-slate-400 pt-1">
-                      Scale: {reportRow.scale.name} ·{' '}
+                      Scale: {formatReportScaleLabel(reportRow.scale)} ·{' '}
                       {reportRow.scale.bands
                         .map((b) =>
                           reportIsNursery

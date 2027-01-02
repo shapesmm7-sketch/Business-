@@ -8,14 +8,18 @@ import {
   ConsolidatedStudentRow,
   CustomAssessment,
   GradingScaleConfig,
+  filterAssessmentsForReportBreakdown,
   formatCleanNumber,
   formatFinalMark,
   formatRawMark,
+  formatReportScaleLabel,
+  getReportExamColumns,
   groupReportCardAssessments,
   isCbcScale,
   resolveGrade,
   resolveNcdcIdentifier,
   scaleUsesPoints,
+  shortExamColumnLabel,
 } from './schoolGradingUtils';
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -79,10 +83,10 @@ function renderReportCardPage(
     doc,
     business,
     isNursery
-      ? 'NURSERY PROGRESS REPORT'
+      ? 'PROGRESS REPORT'
       : isCbc
       ? 'COMPETENCY-BASED LEARNER REPORT CARD'
-      : 'TERMINAL ACADEMIC REPORT CARD',
+      : 'ACADEMIC REPORT CARD',
     `${academicYear ? `Academic Year ${academicYear} · ` : ''}${termName}`
   );
 
@@ -118,12 +122,45 @@ function renderReportCardPage(
   y += 8.5;
 
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
-  const anyLinkedAssess = scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
+  const examCols = getReportExamColumns(row, reportCardAssessments);
+  const showExamCols = examCols.length >= 2;
+  const anyLinkedAssess = !showExamCols && scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
   const anyHasTopic03 = isCbc && scoredSubjects.some((sr) => sr.topicScore03Avg !== null);
 
+  const tableLeft = 14;
+  const tableRight = pageW - 14;
+  const tableW = tableRight - tableLeft;
+
+  const examFontSize = examCols.length >= 5 ? 7.2 : showExamCols ? 8.0 : 8.8;
+  const remarkMinW = isCbc ? 38 : isNursery ? 34 : 26;
+  const finalW = showExamCols ? (isNursery ? 16 : 14) : 20;
+  const gradeW = isNursery ? 0 : 12;
+  const ptsW = usesPoints ? 10 : 0;
+  const aoiW = anyHasTopic03 ? 12 : 0;
+  const subjW = showExamCols
+    ? examCols.length >= 5
+      ? 34
+      : examCols.length >= 4
+      ? 38
+      : 44
+    : 60;
+  const availForExams = showExamCols
+    ? Math.max(20, tableW - subjW - aoiW - finalW - gradeW - ptsW - remarkMinW)
+    : 0;
+  const examColW = showExamCols ? Math.floor((availForExams / examCols.length) * 10) / 10 : 0;
+  const examXs = showExamCols
+    ? examCols.map((_, idx) => tableLeft + subjW + idx * examColW + examColW / 2)
+    : [];
+
   const assessX = 76;
-  const aoiX = anyLinkedAssess ? 97 : 82;
-  const markX = isNursery
+  const aoiX = showExamCols
+    ? tableLeft + subjW + availForExams + aoiW / 2
+    : anyLinkedAssess
+    ? 97
+    : 82;
+  const markX = showExamCols
+    ? tableLeft + subjW + availForExams + aoiW + finalW / 2
+    : isNursery
     ? anyLinkedAssess
       ? 110
       : 94
@@ -136,26 +173,41 @@ function renderReportCardPage(
     : anyLinkedAssess
     ? 103
     : 86;
-  const gradeX = markX + 20;
-  const ptsX = gradeX + 15;
-  const remarkX = isNursery ? markX + 24 : usesPoints ? ptsX + 12 : gradeX + 13;
+  const gradeX = showExamCols ? markX + finalW / 2 + gradeW / 2 : markX + 20;
+  const ptsX = showExamCols ? gradeX + gradeW / 2 + ptsW / 2 : gradeX + 15;
+  const remarkX = showExamCols
+    ? isNursery
+      ? markX + finalW / 2 + 2
+      : usesPoints
+      ? ptsX + ptsW / 2 + 2
+      : gradeX + gradeW / 2 + 2
+    : isNursery
+    ? markX + 24
+    : usesPoints
+    ? ptsX + 12
+    : gradeX + 13;
 
   // Table header
   doc.setFillColor(234, 246, 236);
-  doc.rect(14, y - 4.8, pageW - 28, 7.5, 'F');
+  doc.rect(tableLeft, y - 4.8, tableW, 7.5, 'F');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.8);
+  doc.setFontSize(showExamCols ? examFontSize : 8.8);
   doc.setTextColor(14, 106, 51);
   doc.text('Subject', 16, y);
+  if (showExamCols) {
+    examCols.forEach((col, idx) => {
+      doc.text(shortExamColumnLabel(col.name).slice(0, 9), examXs[idx], y, { align: 'center' });
+    });
+  }
   if (anyLinkedAssess) {
     doc.text('Assess', assessX, y, { align: 'center' });
   }
   if (anyHasTopic03) {
     doc.text('AoI /3', aoiX, y, { align: 'center' });
   }
-  doc.text(isNursery ? 'Mark / 100' : 'Mark', markX, y, { align: 'center' });
+  doc.text(showExamCols ? 'Final' : isNursery ? 'Mark / 100' : 'Mark', markX, y, { align: 'center' });
   if (isNursery) {
-    doc.text('Performance Remark', remarkX, y);
+    doc.text(showExamCols ? 'Remark' : 'Performance Remark', remarkX, y);
   } else if (!usesPoints) {
     doc.text('Grade', gradeX, y, { align: 'center' });
     doc.text(isCbc ? 'Achievement & Descriptor' : 'Remark', remarkX, y);
@@ -167,15 +219,29 @@ function renderReportCardPage(
   y += 7;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.8);
+  doc.setFontSize(showExamCols ? examFontSize : 8.8);
   doc.setTextColor(30, 30, 30);
+
+  const maxSubjChars = showExamCols ? (examCols.length >= 5 ? 16 : 20) : 30;
+  const maxRemarkChars = showExamCols ? 18 : 34;
 
   for (const sr of scoredSubjects) {
     if (y > pageH - 58) {
       doc.addPage();
       y = 18;
     }
-    doc.text(sr.subject.slice(0, 30), 16, y);
+    doc.text(sr.subject.slice(0, maxSubjChars), 16, y);
+    if (showExamCols) {
+      examCols.forEach((col, idx) => {
+        const cell = sr.byAssessment[col.id];
+        const cellText = cell
+          ? cell.maxMarks === 100
+            ? formatCleanNumber(cell.rawScore)
+            : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
+          : '—';
+        doc.text(cellText, examXs[idx], y, { align: 'center' });
+      });
+    }
     if (anyLinkedAssess) {
       const assessTag =
         sr.linkedAssessmentCount > 0
@@ -194,36 +260,36 @@ function renderReportCardPage(
     doc.text(formatFinalMark(sr), markX, y, { align: 'center' });
     if (isNursery) {
       doc.setFont('helvetica', 'normal');
-      doc.text((sr.grade?.remark || '—').slice(0, 42), remarkX, y);
+      doc.text((sr.grade?.remark || '—').slice(0, showExamCols ? maxRemarkChars : 42), remarkX, y);
       doc.setDrawColor(232, 232, 232);
-      doc.line(14, y + 2, pageW - 14, y + 2);
+      doc.line(tableLeft, y + 2, tableRight, y + 2);
       y += 7;
     } else if (!usesPoints) {
       doc.text(sr.grade?.grade || '—', gradeX, y, { align: 'center' });
-      const remarkText = sr.grade?.remark || '—';
+      const remarkText = (sr.grade?.remark || '—').slice(0, showExamCols ? maxRemarkChars : 32);
       doc.setFont('helvetica', 'bold');
       doc.text(remarkText, remarkX, y);
       doc.setFont('helvetica', 'normal');
       let rowH = 7;
       if (isCbc && sr.grade?.descriptor) {
-        doc.setFontSize(7.2);
+        doc.setFontSize(6.8);
         doc.setTextColor(85, 85, 85);
-        const descLines = doc.splitTextToSize(sr.grade.descriptor, pageW - remarkX - 15);
-        doc.text(descLines, remarkX, y + 3.6);
-        rowH = Math.max(7.5, 4.5 + descLines.length * 3.1);
-        doc.setFontSize(8.8);
+        const descLines = doc.splitTextToSize(sr.grade.descriptor, Math.max(20, tableRight - remarkX - 1));
+        doc.text(descLines, remarkX, y + 3.4);
+        rowH = Math.max(7.5, 4.4 + descLines.length * 2.9);
+        doc.setFontSize(showExamCols ? examFontSize : 8.8);
         doc.setTextColor(30, 30, 30);
       }
       doc.setDrawColor(232, 232, 232);
-      doc.line(14, y + rowH - 4.5, pageW - 14, y + rowH - 4.5);
+      doc.line(tableLeft, y + rowH - 4.5, tableRight, y + rowH - 4.5);
       y += rowH;
     } else {
       doc.text(sr.grade?.grade || '—', gradeX, y, { align: 'center' });
       doc.setFont('helvetica', 'normal');
       doc.text(String(sr.grade?.points ?? 0), ptsX, y, { align: 'center' });
-      doc.text((sr.grade?.remark || '—').slice(0, 30), remarkX, y);
+      doc.text((sr.grade?.remark || '—').slice(0, showExamCols ? maxRemarkChars : 30), remarkX, y);
       doc.setDrawColor(232, 232, 232);
-      doc.line(14, y + 2, pageW - 14, y + 2);
+      doc.line(tableLeft, y + 2, tableRight, y + 2);
       y += 7;
     }
   }
@@ -258,8 +324,8 @@ function renderReportCardPage(
   doc.setTextColor(20, 20, 20);
   y += 10.5;
 
-  // Separate section: Assessment Breakdown (only when enabled assessments have recorded marks)
-  const selectedAssessList = (reportCardAssessments || []).filter((a) => a.includeInReportCard);
+  // Separate section: Assessment Breakdown (A–E/CBC scales or when user added custom assessments)
+  const selectedAssessList = filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale);
   const groupedPeriods = groupReportCardAssessments(selectedAssessList);
   const periodsWithMarks = groupedPeriods
     .map((group) => ({
@@ -500,7 +566,7 @@ function renderIndividualAssessmentPage(
   doc.text(`Class: ${row.student.subtitle || '—'}`, pageW - 15, y, { align: 'right' });
   y += 5.5;
   doc.text(`ID: ${row.student.codeOrRef || '—'}`, 15, y);
-  doc.text(`Grading System: ${row.scale.name}`, pageW - 15, y, { align: 'right' });
+  doc.text(`Grading System: ${formatReportScaleLabel(row.scale)}`, pageW - 15, y, { align: 'right' });
   y += 8;
 
   // Table header
@@ -967,10 +1033,11 @@ export async function downloadReportCardsExcel(params: {
 
   const anyUsesPoints = rows.some((r) => scaleUsesPoints(r.scale));
   const anyIsCbc = rows.some((r) => isCbcScale(r.scale));
-  const selectedAssessList = (reportCardAssessments || []).filter((a) => a.includeInReportCard);
-  const groupedSelected = groupReportCardAssessments(selectedAssessList);
 
   for (const row of rows) {
+    const groupedSelected = groupReportCardAssessments(
+      filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale)
+    );
     const usesPts = scaleUsesPoints(row.scale);
     const isCbc = isCbcScale(row.scale);
     const base: Record<string, string | number> = {
@@ -983,12 +1050,21 @@ export async function downloadReportCardsExcel(params: {
       Term: termName,
       'Grading Scale': row.scale.name,
     };
+    const examCols = getReportExamColumns(row, reportCardAssessments);
     for (const sr of row.subjectResults) {
       if (sr.finalPercent === null) continue;
+      if (examCols.length >= 2) {
+        for (const col of examCols) {
+          const cell = sr.byAssessment[col.id];
+          base[`${sr.subject} (${shortExamColumnLabel(col.name)})`] = cell
+            ? formatRawMark(cell.rawScore, cell.maxMarks)
+            : '—';
+        }
+      }
       const markLabel = formatFinalMark(sr);
       const topicTag =
         isCbc && sr.topicScore03Avg !== null ? `, T:${sr.topicScore03Avg.toFixed(1)}/3` : '';
-      base[sr.subject] = row.scale.numericOnly
+      base[examCols.length >= 2 ? `${sr.subject} (Final)` : sr.subject] = row.scale.numericOnly
         ? `${markLabel} (${sr.grade?.remark || ''})`
         : isCbc
         ? `${markLabel} (${sr.grade?.grade || ''} · ${sr.grade?.remark || ''}${topicTag})`
@@ -1183,11 +1259,11 @@ export function buildReportCardEscPosBytes(params: {
   pushText(sep);
   boldOn();
   pushText(
-    isNursery ? 'NURSERY PROGRESS REPORT CARD' : isCbc ? 'CBC ACADEMIC REPORT CARD' : 'FINAL TERM REPORT CARD'
+    isNursery ? 'PROGRESS REPORT CARD' : isCbc ? 'CBC ACADEMIC REPORT CARD' : 'ACADEMIC REPORT CARD'
   );
   boldOff();
   pushText(toAsciiPrinterText(`${academicYear ? `${academicYear} | ` : ''}${termName}`));
-  pushText(toAsciiPrinterText(row.scale.name));
+  pushText(toAsciiPrinterText(formatReportScaleLabel(row.scale)));
   pushText(sep);
 
   // Learner Info
@@ -1210,6 +1286,7 @@ export function buildReportCardEscPosBytes(params: {
   pushText(sep);
 
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
+  const thermalExamCols = getReportExamColumns(row, reportCardAssessments);
   for (const sr of scoredSubjects) {
     const markStr = formatFinalMark(sr);
     const rightCol = isNursery
@@ -1218,6 +1295,23 @@ export function buildReportCardEscPosBytes(params: {
       ? `${markStr} ${sr.grade?.grade || ''} (${sr.grade?.points ?? 0}pt)`
       : `${markStr} ${sr.grade?.grade || ''}`;
     pushText(padTwoCols(sr.subject, rightCol, width));
+    if (thermalExamCols.length >= 2) {
+      const parts = thermalExamCols.map((col) => {
+        const cell = sr.byAssessment[col.id];
+        const v = cell
+          ? cell.maxMarks === 100
+            ? formatCleanNumber(cell.rawScore)
+            : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
+          : '-';
+        return `${shortExamColumnLabel(col.name)}:${v}`;
+      });
+      const joined = parts.join(' | ');
+      if (joined.length <= width - 2) {
+        pushText(`  ${toAsciiPrinterText(joined)}`);
+      } else {
+        for (const p of parts) pushText(`  ${toAsciiPrinterText(p)}`);
+      }
+    }
     if (sr.grade?.remark) {
       pushText(`  ${toAsciiPrinterText(sr.grade.remark).slice(0, width - 2)}`);
     }
@@ -1239,8 +1333,8 @@ export function buildReportCardEscPosBytes(params: {
   pushText(padTwoCols('OVERALL', overallLabel, width));
   boldOff();
 
-  // Selected individual assessments (when any are chosen & scored)
-  const selectedAssessList = (reportCardAssessments || []).filter((a) => a.includeInReportCard);
+  // Selected individual assessments (A–E/CBC scales or when user added custom assessments)
+  const selectedAssessList = filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale);
   const assessLines: Array<{ subject: string; name: string; result: string; extra?: string }> = [];
   for (const a of selectedAssessList) {
     for (const sr of row.subjectResults) {
@@ -1314,17 +1408,32 @@ export function buildReportCardPrintableHtml(params: {
   const isCbc = isCbcScale(row.scale);
   const usesPoints = scaleUsesPoints(row.scale);
   const scoredSubjects = row.subjectResults.filter((sr) => sr.finalPercent !== null);
-  const anyLinkedAssess = scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
+  const examCols = getReportExamColumns(row, reportCardAssessments);
+  const showExamCols = examCols.length >= 2;
+  const anyLinkedAssess = !showExamCols && scoredSubjects.some((sr) => sr.linkedAssessmentCount > 0);
   const anyHasTopic03 = isCbc && scoredSubjects.some((sr) => sr.topicScore03Avg !== null);
   const contactLine = [business.address, business.phone, business.email].filter(Boolean).join(' · ');
   const reportTitle = isNursery
-    ? 'Nursery Progress Report'
+    ? 'Progress Report'
     : isCbc
     ? 'Competency-Based Learner Report Card'
-    : 'Terminal Academic Report Card';
+    : 'Academic Report Card';
 
   const subjectRowsHtml = scoredSubjects
     .map((sr) => {
+      const examCellsHtml = showExamCols
+        ? examCols
+            .map((col) => {
+              const cell = sr.byAssessment[col.id];
+              const v = cell
+                ? cell.maxMarks === 100
+                  ? formatCleanNumber(cell.rawScore)
+                  : `${formatCleanNumber(cell.rawScore)}/${formatCleanNumber(cell.maxMarks)}`
+                : '—';
+              return `<td class="center">${escapeHtml(v)}</td>`;
+            })
+            .join('')
+        : '';
       const assessTag =
         sr.linkedAssessmentCount > 0
           ? sr.calculationMode === 'weighted'
@@ -1336,6 +1445,7 @@ export function buildReportCardPrintableHtml(params: {
       return `
         <tr>
           <td><strong>${escapeHtml(sr.subject)}</strong></td>
+          ${examCellsHtml}
           ${anyLinkedAssess ? `<td class="center">${escapeHtml(assessTag)}</td>` : ''}
           ${
             anyHasTopic03
@@ -1351,7 +1461,7 @@ export function buildReportCardPrintableHtml(params: {
     })
     .join('');
 
-  const selectedAssessList = (reportCardAssessments || []).filter((a) => a.includeInReportCard);
+  const selectedAssessList = filterAssessmentsForReportBreakdown(reportCardAssessments, row.scale);
   const groupedSelected = groupReportCardAssessments(selectedAssessList)
     .map((period) => ({
       ...period,
@@ -1573,9 +1683,10 @@ export function buildReportCardPrintableHtml(params: {
       <thead>
         <tr>
           <th>Subject</th>
+          ${showExamCols ? examCols.map((col) => `<th class="center">${escapeHtml(shortExamColumnLabel(col.name))}</th>`).join('') : ''}
           ${anyLinkedAssess ? '<th class="center">Assessments</th>' : ''}
           ${anyHasTopic03 ? '<th class="center">AoI /3</th>' : ''}
-          <th class="center">${isNursery ? 'Mark / 100' : 'Mark'}</th>
+          <th class="center">${showExamCols ? 'Final' : isNursery ? 'Mark / 100' : 'Mark'}</th>
           ${isNursery ? '' : '<th class="center">Grade</th>'}
           ${usesPoints ? '<th class="center">Pts</th>' : ''}
           <th>${isCbc ? 'Achievement &amp; Descriptor' : 'Performance Remark'}</th>

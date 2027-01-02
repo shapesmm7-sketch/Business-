@@ -134,8 +134,8 @@ export const SCALE_PRESETS: {
 }[] = [
   {
     key: 'nursery',
-    name: 'Nursery (0–100)',
-    shortLabel: 'Nursery (0–100)',
+    name: '0–100 Scale',
+    shortLabel: '0–100 Numeric',
     numericOnly: true,
     hidePoints: false,
     scaleKind: 'numeric',
@@ -499,6 +499,19 @@ export function scaleUsesPoints(scale?: Partial<GradingScaleConfig> | null): boo
   return !scale.numericOnly && !scale.hidePoints && !isCbcScale(scale);
 }
 
+/**
+ * Formats a grading scale name for display on learner report cards without
+ * automatically stamping education level labels like "Nursery" onto 0–100 reports.
+ */
+export function formatReportScaleLabel(scale?: Partial<GradingScaleConfig> | null): string {
+  const raw = String(scale?.name || '').trim();
+  if (!raw) return scale?.numericOnly ? '0–100 Scale' : '';
+  if (scale?.numericOnly && /^nursery(\s*\(0[–-]100\))?$/i.test(raw)) {
+    return '0–100 Scale';
+  }
+  return raw;
+}
+
 const LEGACY_CBC_D_BY =
   'Demonstrates a minimum level of competency by applying the acquired knowledge and skills in real life situations.';
 const LEGACY_CBC_E_BY =
@@ -568,9 +581,10 @@ export function resolveScaleForLevel(
   if (levelMatch) return levelMatch;
 
   if (level === 'nursery') {
-    // Nursery defaults cleanly to Nursery (0–100) unless user explicitly saved a Nursery scale
+    const defaultMatch = parsed.find((s) => (!s.educationLevel || s.educationLevel === 'default') && !s.classId);
+    if (defaultMatch) return { ...defaultMatch, educationLevel: level };
     return {
-      name: 'Nursery (0–100)',
+      name: '0–100 Scale',
       educationLevel: 'nursery',
       numericOnly: true,
       hidePoints: false,
@@ -1033,7 +1047,7 @@ export function buildTermAssessments(params: {
     const vKey = `${vTermPrefix}${baseKey}`;
     if (!virtualMap.has(vKey)) {
       const explicitReportFlag = legacyReportCardInclusion?.[baseKey] ?? legacyReportCardInclusion?.[vKey];
-      const defaultReportFlag = false;
+      const defaultReportFlag = true;
       virtualMap.set(vKey, {
         id: vKey,
         name: examType,
@@ -1384,6 +1398,59 @@ export interface GroupedReportCardAssessments {
     category: string;
     assessments: CustomAssessment[];
   }[];
+}
+
+/**
+ * Filters assessments eligible for the "Assessment Breakdown" section on a report card.
+ * - Only items enabled for report cards (`includeInReportCard`) qualify.
+ * - On Uganda's New Curriculum (A–E / CBC) grading scale, all enabled assessments & exam types may appear.
+ * - On all other grading scales, standard/virtual exam types are excluded so simple reports only
+ *   include an assessment breakdown when the user explicitly added custom assessments.
+ */
+export function filterAssessmentsForReportBreakdown(
+  assessments: CustomAssessment[] | undefined,
+  scale?: Partial<GradingScaleConfig> | null
+): CustomAssessment[] {
+  const enabled = (assessments || []).filter((a) => a.includeInReportCard);
+  if (enabled.length === 0) return [];
+  if (isCbcScale(scale)) return enabled;
+  return enabled.filter((a) => !a.isLegacyVirtual);
+}
+
+/**
+ * Produces a concise column header for an exam type / assessment shown in a report card table.
+ */
+export function shortExamColumnLabel(name: string): string {
+  const clean = String(name || '').trim();
+  const lower = clean.toLowerCase();
+  if (/^beginning\s+of\s+term$/.test(lower) || lower === 'bot') return 'BOT';
+  if (/^mid[\s-]*term$/.test(lower) || lower === 'mid') return 'Mid';
+  if (/^end\s+of\s+term$/.test(lower) || lower === 'eot') return 'EOT';
+  if (/^pre[\s-]*mock$/.test(lower)) return 'Pre-Mock';
+  if (/^mock$/.test(lower)) return 'Mock';
+  if (/^diagnostic$/.test(lower)) return 'Diag';
+  if (/^class\s+work$/.test(lower)) return 'CW';
+  if (/^home\s*work$/.test(lower)) return 'HW';
+  if (clean.length <= 10) return clean;
+  return `${clean.slice(0, 9)}…`;
+}
+
+/**
+ * Returns the side-by-side exam/assessment columns to show inside a learner's main
+ * report card table when 2 or more enabled items have recorded marks for that learner.
+ * Returns an empty array when 0 or 1 item has marks so single-exam reports stay simple.
+ */
+export function getReportExamColumns(
+  row: ConsolidatedStudentRow,
+  assessments: CustomAssessment[] | undefined
+): CustomAssessment[] {
+  if (!assessments || assessments.length === 0) return [];
+  const enabled = assessments.filter((a) => a.includeInReportCard);
+  const withMarks = enabled.filter((a) =>
+    row.subjectResults.some((sr) => sr.finalPercent !== null && Boolean(sr.byAssessment[a.id]))
+  );
+  if (withMarks.length < 2) return [];
+  return withMarks;
 }
 
 /**
